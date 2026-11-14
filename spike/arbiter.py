@@ -1,0 +1,149 @@
+"""Per-tab control arbiter - RFC-013 spike.
+
+Implements the RFC-013 section 5 locked invariants as far as a
+single-process spike exercises them:
+
+1. Control unit = tab.
+2. Operator sovereignty: operator_seize is legal whenever a tab is
+   agent-held; the agent must always yield.
+3. Transitions are explicit named events, appended to a JSONL event log in
+   fact shape (ts, seq, event, tab, actor, from, to) - Core integration
+   comes later; this is the vocabulary dry-run.
+4. Arbitration is local - no network, no Core round-trip.
+5. The arbiter is the only path to the browser for agent INPUT: all agent
+   input goes through Arbiter.guarded, which enforces the gating.
+   Introspection (read-only evaluate) is deliberately NOT gated: control
+   gates input, not reads.
+
+The operator is never physically locked out: nothing here intercepts real
+OS input - control is agent-side gating + visual signaling only.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+OPERATOR = "operator"
+AGENT = "agent"
+
+
+@dataclass
+class TabControl:
+    tab_id: int
+    label: str
+    state: str = OPERATOR
+    pending_request: bool = False
+
+
+class Arbiter:
+    """Per-tab control state machine with a fact-shaped event log."""
+
+    def __init__(self, event_log, on_transition=None):
+        self.tabs = {}
+        self.event_log = Path(event_log)
+        self.on_transition = on_transition
+        self._seq = 0
+
+    # ------------------------------------------------------------------ setup
+
+    def register_tab(self, tab_id, label):
+        self.tabs[tab_id] = TabControl(tab_id=tab_id, label=label)
+        self._log("register_tab", tab_id, actor="daemon", frm=OPERATOR, to=OPERATOR)
+
+    # ------------------------------------------------------------ transitions
+
+    def agent_request(self, tab_id, actor="agent"):
+        t = self.tabs[tab_id]
+        if t.state != OPERATOR:
+            return self._refuse_transition(tab_id, actor, "agent_request",
+                                           "tab held by " + t.state)
+        if t.pending_request:
+            return self._refuse_transition(tab_id, actor, "agent_request",
+                                           "request already pending")
+        t.pending_request = True
+        self._log("agent_request", tab_id, actor=actor, to="requested")
+        self._notify(tab_id)
+        return True
+
+    def operator_grant(self, tab_id, actor="operator"):
+        t = self.tabs[tab_id]
+        if t.state != OPERATOR:
+            return self._refuse_transition(tab_id, actor, "operator_grant",
+                                           "tab held by " + t.state)
+        t.pending_request = False
+        t.state = AGENT
+        self._log("operator_grant", tab_id, actor=actor, frm=OPERATOR, to=AGENT)
+        self._notify(tab_id)
+        return True
+
+    def operator_seize(self, tab_id, actor="operator"):
+        t = self.tabs[tab_id]
+        if t.state != AGENT:
+            return self._refuse_transition(tab_id, actor, "operator_seize",
+                                           "tab already operator-held")
+        t.state = OPERATOR
+        t.pending_request = False
+        self._log("operator_seize", tab_id, actor=actor, frm=AGENT, to=OPERATOR)
+        self._notify(tab_id)
+        return True
+
+    def agent_release(self, tab_id, actor="agent"):
+        t = self.tabs[tab_id]
+        if t.state != AGENT:
+            return self._refuse_transition(tab_id, actor, "agent_release",
+                                           "tab not agent-held")
+        t.state = OPERATOR
+        self._log("agent_release", tab_id, actor=actor, frm=AGENT, to=OPERATOR)
+        self._notify(tab_id)
+        return True
+
+    # --------------------------------------------------------------- refusals
+
+    def _refuse_transition(self, tab_id, actor, attempt, reason):
+        self._log("transition_refused", tab_id, actor=actor,
+                  attempt=attempt, reason=reason)
+        return False
+
+    def _notify(self, tab_id):
+        if self.on_transition:
+            self.on_transition(tab_id)
+
+    # ----------------------------------------------------------------- gating
+
+    def guarded(self, tab_id, page, action, description=""):
+        """Dispatch ONE agent input action iff the tab is agent-held.
+
+        action is a zero-arg callable performing Playwright calls; the gate
+        is checked per call, so a mid-flight seize takes effect at the next
+        dispatched action.
+        """
+        if self.tabs[tab_id].state != AGENT:
+            self._log("dispatch_refused", tab_id, actor="agent",
+                      reason="held by " + self.tabs[tab_id].state)
+            return False
+        action()
+        return True
+
+    # ------------------------------------------------------------- event log
+
+    def _log(self, event, tab_id, actor, frm=None, to=None, **extra):
+        self._seq += 1
+        label = self.tabs[tab_id].label if tab_id in self.tabs else "?"
+        rec = {"ts": round(time.time(), 3), "seq": self._seq, "event": event,
+               "tab": tab_id, "label": label, "actor": actor}
+        if frm is not None:
+            rec["from"] = frm
+        if to is not None:
+            rec["to"] = to
+        if extra:
+            rec.update(extra)
+        with self.event_log.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        span = "%s -> %s" % (frm, to) if (frm and to) else (to or frm or "")
+        reason = extra.get("reason", "")
+        suffix = " (%s)" % reason if reason else ""
+        print("  [%03d] %-20s tab=%d %-26s actor=%s%s"
+              % (self._seq, event, tab_id, span, actor, suffix))
