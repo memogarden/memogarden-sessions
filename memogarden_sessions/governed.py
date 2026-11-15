@@ -255,6 +255,60 @@ class GovernedSession:
 
         return await self.agent_dispatch(tab_id, action, "click " + selector)
 
+    async def agent_paste(self, tab_id, selector):
+        """Paste the OS clipboard into a field WITHOUT the secret crossing
+        the agent/daemon boundary: navigator.clipboard.readText() runs
+        inside the browser; only the character count comes back. Bypasses
+        sites that block paste events (no paste event is dispatched).
+        Main frame first, then iframes (bank login widgets often embed).
+        """
+        page = self.page_for(tab_id)
+
+        async def action():
+            js = """async (cfg) => {
+                const el = document.querySelector(cfg.sel);
+                if (!el) throw new Error('no element ' + cfg.sel);
+                el.focus();
+                const text = await navigator.clipboard.readText();
+                el.value = text;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return text.length;
+            }"""
+            origin = page.url
+            try:
+                await self.context.grant_permissions(
+                    ["clipboard-read", "clipboard-write"], origin=origin)
+            except Exception:
+                pass
+            result = None
+            try:
+                result = await page.evaluate(js, {"sel": selector})
+            except Exception as main_err:
+                last = main_err
+                for frame in page.frames:
+                    if frame is page.main_frame:
+                        continue
+                    try:
+                        result = await frame.evaluate(js, {"sel": selector})
+                        break
+                    except Exception as e:
+                        last = e
+                else:
+                    try:
+                        self.context.clear_permissions()
+                    except Exception:
+                        pass
+                    raise last
+            try:
+                self.context.clear_permissions()
+            except Exception:
+                pass
+            return "pasted %d chars" % result
+
+        return await self.agent_dispatch(
+            tab_id, action, "paste clipboard into " + selector)
+
     async def read_content(self, tab_id):
         """Introspection - deliberately UNGATED: control gates input,
         not reads (RFC-013 §5)."""

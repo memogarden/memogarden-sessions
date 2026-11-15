@@ -283,6 +283,12 @@ class Daemon:
     async def cmd_click(self, req):
         return await self._gov(req).agent_click(int(req["tab"]), req["selector"])
 
+    async def cmd_paste(self, req):
+        # clipboard -> field INSIDE the browser; the daemon/agent only
+        # learn the character count, never the secret
+        return await self._gov(req).agent_paste(int(req["tab"]),
+                                                req["selector"])
+
     async def cmd_content(self, req):
         # ungated introspection - control gates input, not reads
         return await self._gov(req).read_content(int(req["tab"]))
