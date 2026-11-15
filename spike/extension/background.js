@@ -1,9 +1,9 @@
 // Applies per-tab control state as tab-group colors:
-//   agent    -> group "MG agent"   (green)
-//   request  -> group "MG request" (yellow, blinking)
+//   agent    -> group "🤖 agent"   (green)
+//   request  -> group "🤖 request" (yellow, blinking)
 //   operator -> ungrouped (no decoration)
-const AGENT_GROUP = 'MG agent';
-const REQUEST_GROUP = 'MG request';
+const AGENT_GROUP = '🤖 agent';
+const REQUEST_GROUP = '🤖 request';
 
 async function groupOf(title) {
   const groups = await chrome.tabGroups.query({ title });

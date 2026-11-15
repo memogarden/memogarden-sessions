@@ -7,13 +7,14 @@ companion extension; only open Chromium builds accept one at launch).
 Playwright's pinned Chromium honors it; Arch's chromium package would too.
 
 One persistent user-data-dir, one window, N tabs - the session entity the
-RFC-013 daemon will own. Control state is SIGNALLED on the tab strip:
+RFC-013 daemon will own. Control state is SIGNALLED on the tab strip via
+the companion extension (spike/extension/): agent-held = green group,
+pending request = blinking yellow group, operator-held = ungrouped (no
+decoration - you know which tab you're on).
 
-- tab-group colors via the companion extension (spike/extension/):
-  agent-held = green group, pending request = blinking yellow group,
-  operator-held = ungrouped (no decoration - you know which tab you're on)
-- favicon dot via CDP as a redundant per-tab signal (backup only once
-  the strips work)
+Favicons are deliberately NOT touched: Chrome does not revert a tab icon
+when the injected <link> is removed (it keeps the last icon it saw), so a
+cleared favicon dot just lingers. The strip is the whole signal.
 
 Agent-held tabs also get a transparent soft-lock pane: it swallows the
 operator's physical keyboard/pointer input (inadvertent keystrokes), and
@@ -35,24 +36,6 @@ HERE = Path(__file__).resolve().parent
 EXTENSION_DIR = HERE / "extension"
 DEFAULT_PROFILE = HERE / "out" / "profile"
 DEFAULT_PAGES = HERE / "pages"
-
-FAVICON_JS = """(color) => {
-  const old = document.getElementById('__mg_fav');
-  if (old) old.remove();
-  if (!color) return;
-  const c = document.createElement('canvas');
-  c.width = 32; c.height = 32;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(16, 16, 14, 0, Math.PI * 2);
-  ctx.fill();
-  const link = document.createElement('link');
-  link.id = '__mg_fav';
-  link.rel = 'icon';
-  link.href = c.toDataURL('image/png');
-  document.head.appendChild(link);
-}"""
 
 PANE_JS = """() => {
   if (document.getElementById('__mg_pane')) return;
@@ -105,12 +88,8 @@ PANE_REMOVE_JS = """() => {
   if (t) t.remove();
 }"""
 
-# state -> (favicon color, control attribute for the extension bridge)
-STATE_SIGNAL = {
-    "agent": ("#16a34a", "agent"),
-    "request": ("#eab308", "request"),
-    "operator": (None, "operator"),
-}
+# control attribute written for the extension bridge (shared DOM)
+CONTROL_ATTR = {"agent": "agent", "request": "request", "operator": "operator"}
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -161,6 +140,10 @@ class Session:
             ignore_default_args=["--enable-automation"],
             no_viewport=True,
         )
+        # the persistent context auto-creates one about:blank page - close it
+        for page in list(self._context.pages):
+            if page.url == "about:blank":
+                page.close()
         return self
 
     def __exit__(self, *exc):
@@ -207,11 +190,10 @@ class Session:
         state = t.state
         if t.pending_request:
             state = "request"
-        color, attr = STATE_SIGNAL[state]
         try:
-            page.evaluate(FAVICON_JS, color)
             page.evaluate(
-                "() => { document.documentElement.dataset.mgControl = %r; }" % attr)
+                "() => { document.documentElement.dataset.mgControl = %r; }"
+                % CONTROL_ATTR[state])
             if t.state == "agent":
                 page.evaluate(PANE_JS)
             else:
