@@ -37,8 +37,8 @@ BANKS = {
     },
     "uob": {
         "session": "uob",
-        "url": "https://ibanking.uob.com.sg",
-        "note": "UOB login = username + password + OTP (page redirects to the PIB portal).",
+        "url": "https://pib.uob.com.sg",
+        "note": "UOB login = username + password + OTP (pib = the refreshed Personal Internet Banking portal).",
     },
 }
 
