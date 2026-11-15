@@ -1,0 +1,109 @@
+# HANDOVER — browser session host, 2026-11-15/16 night
+
+Debrief for the next session picking this up. Design of record:
+[RFC-013](../plan/rfc_013_browser_session_host_v1.md) + §12 spike findings +
+§12.6 deferred list. Verb surface schema: [schemas/sessions.yaml](../schemas/sessions.yaml)
+(root repo). Read those before changing anything in `memogarden_sessions/`.
+
+## Where things stand
+
+- `memogarden-sessions` **main @ 29ae598**; worktree
+  `~/memogarden/wt/memogarden/sessions-spike` on `feat/session-lifecycle`
+  (== main), awt-registered (`session=sessions-host`), daemon stopped.
+- Both live sessions (`dbs`, `uob`) **dehydrated** in the DEFAULT root
+  (`~/.local/share/memogarden/sessions/`), daemon stopped. The `uob/downloads/`
+  dir holds the first real Exhibit-A artifact:
+  `PERSONAL CREDIT CARD STATEMENT_Nov 2026.pdf` (8 pages, verified).
+- Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
+  verb surface + resolved/remaining gaps).
+
+## What exists (all merged)
+
+| Layer | What | Where |
+|---|---|---|
+| Spike (reference, frozen) | co-control feel iterations | `spike/` |
+| Lifecycle v0 | create/open/close/list; custody manifest; SIGTERM close + cache purge; stale recovery | `memogarden_sessions/store.py`, `runtime.py`, `cli.py` |
+| Daemon v0 | asyncio unix-socket (`<root>/daemon.sock`), governed sessions, autospawn, toast-commandeer polling, SIGTERM = graceful shutdown | `daemon.py` |
+| Co-control | per-tab arbiter + fact-shaped JSONL (`events.jsonl`), tab-strip signaling extension, soft-lock pane + in-browser Commandeer | `arbiter.py`, `extension/`, `governed.py` |
+| Agent verbs | navigate/fill/click/paste/type_clipboard (gated) + content/elements/inspect_listeners/snapshot/wait_for/downloads/tabs/new_tab/close_tab/screenshot (ungated) | `governed.py`, `agent_client.py` |
+| Extensions | CDN CRX fetch (store refuses unbranded chromium) + per-session `extra_extensions` | `fetch_extensions.py` (scenarios/), store/runtime/governed |
+| Scenarios | exhibit_a (mock-bank handover), real_bank (DBS/UOB runbook), uob_statement, verb smoke pattern | `scenarios/` |
+
+## Live findings from the real-bank run (all encoded in code comments; do not rediscover)
+
+1. **Navigation discipline**: `page.goto` of an authed SPA deep-link TRIPPED
+   UOB's session-integrity defense and logged the operator out. On authed
+   banking sites: **in-app clicks only**; `navigate` for entry/public URLs.
+   Navigation policy = open design question (RFC-013 §12.6).
+2. **Keystroke-buffer auth** (UOB): the password element has only an
+   `invalid` listener; the DOCUMENT tracks keydown/keyup/paste/change — the
+   app reads a keystroke buffer, not the DOM value. `type_clipboard` feeds
+   TRUSTED keystrokes (isTrusted=true, 45ms) from daemon memory; the secret
+   never reaches the agent (char count only).
+3. **Chromium drops trusted input to background tabs** → `bring_to_front()`
+   before ALL trusted dispatch (typing, paste). Silent failure otherwise.
+4. **Chromium crash-classifies every programmatic close** (SIGTERM, CDP
+   Browser.close, context.close). Restore works from the recovery path via
+   `--restore-last-session` + hidden crash bubble. Close path = SIGTERM to
+   the MAIN browser process (cmdline has the profile dir AND no `--type=`).
+5. **Restored tabs never fire Playwright "page" events** (created before the
+   subscription) — `launch()` adopts ALL pre-existing pages.
+6. **Web Store refuses inline installs on unbranded chromium** — extensions
+   come from Google's update2 CDN as CRX3 (header + zip) via
+   `scenarios/fetch_extensions.py`. Harvested: 1Password 8.12.44.33,
+   Bitwarden 2026.10.2 in `~/.local/share/memogarden/extensions/`.
+7. **Clipboard is gated twice** (1Password ~90s auto-clear; Plasma/Wayland
+   grants only to focused receivers) — hence type-from-daemon-memory, and
+   the designed-but-unused `type_file` fallback (printf secret > /tmp file).
+8. DBS digibank is an SPA whose login widget is an embedded component —
+   invisible to main-frame `content` reads. The snapshot verb (all frames)
+   is the answer; verify it on DBS next session.
+
+## Gotchas for the next agent
+
+- Daemon serves the ROOT its env points at. CLI commands without
+  `MEMOGARDEN_SESSIONS_ROOT` check the DEFAULT root — a stale daemon on a
+  /tmp root survives a "daemon stop". Kill via `<root>/daemon.pid` +
+  `find_browser_pid` SIGTERM.
+- **Every daemon restart = browser restart = bank auth loss** (the daemon
+  owns the CDP pipe). Batch verb changes; never restart mid-banking.
+- Read verbs race navigations: use `wait_for` (or retry loops) after clicks.
+- Snapshot refs die on navigation — re-snapshot after any page change.
+- `agent_dispatch` returns True/False and discards inner return strings —
+  surface details via events or explicit checks if a caller needs them.
+- Content reads of AUTHENTICATED pages pull real account data into the
+  agent transcript — ask the operator first (standing rule).
+
+## Open items (priority order, all discussed with the operator)
+
+1. **MCP adapter** — verbs are now stable enough to formalize; thin stdio
+   server over the same daemon handlers (tool-per-verb). This makes the
+   session host a native tool in ZCode agent sessions.
+2. **Core document-facts wiring** — the captured UOB statement PDF is the
+   first Exhibit-A artifact; wire `downloads/` captures into Core document
+   facts → statement pipeline (extraction + reconciliation).
+3. **Navigation policy encoding** — entry-only goto vs allowlist (§12.6).
+4. **Operator UI surface** — send/grant/commandeer + the operator→agent
+   "I'm done, take over" affordance (user explicitly deferred; UI + protocol).
+5. **Toast-button live verification** — committed (daemon polls the pane
+   flag every 0.5s) but never clicked in a live governed session.
+6. Parked: Blink+V8 custom shell (user's long-term ambition, tension with
+   the §3 never-fork guardrail — recorded, not adopted).
+
+## Commands cheat sheet
+
+```bash
+cd ~/memogarden/wt/memogarden/sessions-spike
+.venv/bin/python -m memogarden_sessions.cli create|open|close|list ...
+.venv/bin/python -m memogarden_sessions.cli open <name> --governed [url]
+.venv/bin/python -m memogarden_sessions.cli tabs|send|grant|commandeer|release ...
+.venv/bin/python -m memogarden_sessions.cli daemon start|stop
+.venv/bin/python -m scenarios.exhibit_a [--auto]     # mock-bank handover
+.venv/bin/python -m scenarios.real_bank --bank dbs|uob
+.venv/bin/python -m scenarios.fetch_extensions       # re-harvest updates
+.venv/bin/python -m pytest tests/ -q
+```
+
+Env: `MEMOGARDEN_SESSIONS_ROOT` (default `~/.local/share/memogarden/sessions/`),
+`MEMOGARDEN_CHROMIUM` (default: newest pinned playwright build; branded
+Chrome is disqualified — blocks --load-extension).
