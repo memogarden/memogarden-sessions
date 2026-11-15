@@ -227,6 +227,12 @@ class GovernedSession:
         async def action():
             import shutil
             import subprocess
+            origin = page.url
+            try:
+                await self.context.grant_permissions(
+                    ["clipboard-read", "clipboard-write"], origin=origin)
+            except Exception:
+                pass
             secret = None
             for cmd in (["wl-paste", "--no-newline"],
                         ["xclip", "-selection", "clipboard", "-o"],
@@ -234,12 +240,22 @@ class GovernedSession:
                 if shutil.which(cmd[0]):
                     out = subprocess.run(cmd, capture_output=True,
                                          text=True, timeout=5)
-                    if out.returncode == 0:
+                    if out.returncode == 0 and out.stdout.strip():
                         secret = out.stdout.rstrip("\n")
                         break
             if not secret:
-                raise RuntimeError(
-                    "clipboard empty or unreadable (need wl-paste/xclip/xsel)")
+                # no OS clipboard tool - read through the page's own
+                # clipboard API (permission granted above); the text still
+                # only reaches daemon memory, never the agent
+                try:
+                    secret = await page.evaluate(
+                        "async () => await navigator.clipboard.readText()")
+                except Exception as exc:
+                    raise RuntimeError(
+                        "clipboard unreadable: no wl-paste/xclip/xsel and "
+                        "page clipboard API refused (%s)" % exc)
+            if not secret:
+                raise RuntimeError("clipboard is empty")
 
             # focus the field, then trusted keystrokes through the browser
             await page.evaluate(
@@ -251,6 +267,10 @@ class GovernedSession:
             await page.keyboard.type(secret, delay=45)
             n = len(secret)
             secret = None  # drop it from daemon memory immediately
+            try:
+                self.context.clear_permissions()
+            except Exception:
+                pass
             return "typed %d chars (trusted keystrokes)" % n
 
         return await self.agent_dispatch(
