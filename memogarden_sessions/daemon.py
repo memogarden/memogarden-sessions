@@ -289,9 +289,20 @@ class Daemon:
         return await self._gov(req).agent_paste(int(req["tab"]),
                                                 req["selector"])
 
+    async def cmd_type_clipboard(self, req):
+        # trusted keystrokes from the OS clipboard, fed in daemon memory;
+        # the daemon/agent only learn the character count, never the secret
+        return await self._gov(req).agent_type_clipboard(int(req["tab"]),
+                                                         req["selector"])
+
     async def cmd_content(self, req):
         # ungated introspection - control gates input, not reads
         return await self._gov(req).read_content(int(req["tab"]))
+
+    async def cmd_inspect_listeners(self, req):
+        # ungated introspection (read-only DevTools query)
+        return await self._gov(req).inspect_listeners(int(req["tab"]),
+                                                      req["selector"])
 
     async def cmd_elements(self, req):
         # ungated introspection: interactive elements + stable indices

@@ -61,6 +61,18 @@ class AgentClient:
         return self._req({"cmd": "click", "name": name, "tab": tab,
                           "selector": selector})
 
+    def paste(self, name, tab, selector):
+        """Clipboard -> field inside the browser; only the char count
+        returns. Secret never crosses the agent/daemon boundary."""
+        return self._req({"cmd": "paste", "name": name, "tab": tab,
+                          "selector": selector})
+
+    def type_clipboard(self, name, tab, selector):
+        """Trusted keystrokes from the OS clipboard (defeats keystroke-
+        tracking forms); secret lives in daemon memory only."""
+        return self._req({"cmd": "type_clipboard", "name": name, "tab": tab,
+                          "selector": selector})
+
     # ------------------------------------------------------ control requests
 
     def request_tab(self, name, tab):

@@ -16,6 +16,7 @@ API cannot do. Favicons are never touched (RFC-013 §12.2).
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from memogarden_sessions.arbiter import AGENT, Arbiter
@@ -172,6 +173,88 @@ class GovernedSession:
         except Exception as exc:
             print("[daemon] download capture failed (%s): %s" % (name, exc),
                   flush=True)
+
+    async def inspect_listeners(self, tab_id, selector):
+        """DevTools-grade introspection: event listeners attached to the
+        element, the document, and the window - plus whether the field
+        currently holds a value (did our programmatic set stick?)."""
+        page = self.page_for(tab_id)
+        cdp = await self.context.new_cdp_session(page)
+        try:
+            out = {}
+            ev = await cdp.send("Runtime.evaluate", {
+                "expression": "(() => { const el = document.querySelector(%s);"
+                              " return el ? el.value.length : -1; })()"
+                              % json.dumps(selector),
+                "returnByValue": True,
+            })
+            out["value_len_now"] = ev.get("result", {}).get("value")
+
+            targets = [
+                ("element", "document.querySelector(%s)" % json.dumps(selector)),
+                ("document", "document"),
+                ("window", "window"),
+            ]
+            for label, expr in targets:
+                result = await cdp.send("Runtime.evaluate",
+                                        {"expression": expr,
+                                         "returnByValue": False})
+                obj_id = result.get("result", {}).get("objectId")
+                if not obj_id:
+                    out[label] = "not found"
+                    continue
+                listeners = await cdp.send(
+                    "DOMDebugger.getEventListeners", {"objectId": obj_id})
+                out[label] = sorted({l.get("type")
+                                     for l in listeners.get("listeners", [])})
+            return out
+        finally:
+            try:
+                await cdp.detach()
+            except Exception:
+                pass
+
+    async def agent_type_clipboard(self, tab_id, selector):
+        """Defeat keystroke-tracking forms (UOB): type TRUSTED key events
+        (CDP Input pipeline, isTrusted=true) character by character, with
+        the daemon reading the OS clipboard and feeding characters in
+        daemon memory. The secret never crosses to the agent, and is
+        never logged. Keystroke listeners at document/window level fire
+        naturally, so the app's own buffer builds up like real typing.
+        """
+        page = self.page_for(tab_id)
+
+        async def action():
+            import shutil
+            import subprocess
+            secret = None
+            for cmd in (["wl-paste", "--no-newline"],
+                        ["xclip", "-selection", "clipboard", "-o"],
+                        ["xsel", "-b", "-o"]):
+                if shutil.which(cmd[0]):
+                    out = subprocess.run(cmd, capture_output=True,
+                                         text=True, timeout=5)
+                    if out.returncode == 0:
+                        secret = out.stdout.rstrip("\n")
+                        break
+            if not secret:
+                raise RuntimeError(
+                    "clipboard empty or unreadable (need wl-paste/xclip/xsel)")
+
+            # focus the field, then trusted keystrokes through the browser
+            await page.evaluate(
+                """(cfg) => {
+                    const el = document.querySelector(cfg);
+                    if (!el) throw new Error('no element ' + cfg);
+                    el.focus();
+                }""", selector)
+            await page.keyboard.type(secret, delay=45)
+            n = len(secret)
+            secret = None  # drop it from daemon memory immediately
+            return "typed %d chars (trusted keystrokes)" % n
+
+        return await self.agent_dispatch(
+            tab_id, action, "type clipboard into " + selector)
 
     async def close(self, timeout: float = 15.0):
         """Close the browser via SIGTERM (complete crash-classified
