@@ -1,28 +1,32 @@
-"""Headed Chrome session for the spike (google-chrome-stable via channel='chrome').
+"""Headed session for the spike, on Playwright's pinned Chromium build.
+
+Base-browser finding (feel round 2): branded google-chrome-stable blocks
+--load-extension, so the companion extension never loads there - branded
+Chrome is DISQUALIFIED as the session browser (the daemon must ship a
+companion extension; only open Chromium builds accept one at launch).
+Playwright's pinned Chromium honors it; Arch's chromium package would too.
 
 One persistent user-data-dir, one window, N tabs - the session entity the
 RFC-013 daemon will own. Control state is SIGNALLED on the tab strip:
 
-- tab-group colors via a tiny companion extension (spike/extension/):
+- tab-group colors via the companion extension (spike/extension/):
   agent-held = green group, pending request = blinking yellow group,
   operator-held = ungrouped (no decoration - you know which tab you're on)
-- favicon dot via CDP as a redundant per-tab signal
+- favicon dot via CDP as a redundant per-tab signal (backup only once
+  the strips work)
 
 Agent-held tabs also get a transparent soft-lock pane: it swallows the
 operator's physical keyboard/pointer input (inadvertent keystrokes), and
 the first interception raises a toast with a Commandeer button. It does
 NOT obstruct the agent, whose dispatch on locked tabs uses the Runtime
 path (direct DOM actions, no hit-tested Input events).
-
-The tab strip itself is not scriptable via CDP; a shipped extension is
-the composition-safe hook. The daemon owns the browser process, so
-loading it at launch is part of the session shape, not a user install.
 """
 
 import functools
 import http.server
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -134,6 +138,8 @@ class Session:
         self._context = None
         self._httpd = None
         self._base_url = None
+        self.extension_ok = False
+        self._extension_probe_done = False
         arbiter.on_transition = self.refresh_tab
 
     def __enter__(self):
@@ -143,7 +149,6 @@ class Session:
         self._pw = sync_playwright().start()
         self._context = self._pw.chromium.launch_persistent_context(
             str(self._profile),
-            channel="chrome",
             headless=False,
             args=[
                 "--start-maximized",
@@ -172,11 +177,32 @@ class Session:
         self.refresh_tab(tab_id)
         return tab_id, page
 
+    def _probe_extension(self, page):
+        """Functional probe: the extension's content script announces itself
+        on the shared DOM (data-mg-bridge). Service-worker listings are a
+        timing-sensitive blindspot - MV3 workers spawn lazily and may predate
+        CDP attachment, so presence is confirmed via injection instead."""
+        self._extension_probe_done = True
+        for _ in range(16):
+            try:
+                if page.evaluate(
+                        "() => document.documentElement.getAttribute('data-mg-bridge')"):
+                    self.extension_ok = True
+                    print("  companion extension live - tab-strip signaling armed")
+                    return
+            except Exception:
+                pass
+            time.sleep(0.25)
+        print("  WARNING: extension content script not detected -"
+              " tab strips unavailable, favicon dots only")
+
     def refresh_tab(self, tab_id):
         """Re-apply all per-tab signaling for the current control state."""
         page = self.pages.get(tab_id)
         if page is None:
             return
+        if not self._extension_probe_done:
+            self._probe_extension(page)
         t = self.arbiter.tabs[tab_id]
         state = t.state
         if t.pending_request:

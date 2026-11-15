@@ -4,6 +4,8 @@
 // tab-group APIs. Polling a DOM attribute is the only channel that
 // crosses the isolated-world boundary without native messaging.
 (() => {
+  // announce injection - the daemon's load probe reads this shared-DOM flag
+  document.documentElement.setAttribute('data-mg-bridge', '1');
   let last = null;
   setInterval(() => {
     const state = document.documentElement.getAttribute('data-mg-control') || 'operator';
