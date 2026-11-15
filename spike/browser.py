@@ -33,7 +33,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
-EXTENSION_DIR = HERE / "extension"
+EXTENSION_DIR = HERE.parent / "memogarden_sessions" / "extension"
 DEFAULT_PROFILE = HERE / "out" / "profile"
 DEFAULT_PAGES = HERE / "pages"
 
