@@ -109,6 +109,17 @@ class Arbiter:
         self._notify(tab_id)
         return True
 
+    def unregister_tab(self, tab_id, actor="daemon", reason="tab closed"):
+        """Log a tab leaving the session (user closed it). Not a control
+        transition - a bookkeeping event, still fact-shaped."""
+        if tab_id not in self.tabs:
+            return False
+        frm = self.tabs[tab_id].state
+        self._log("unregister_tab", tab_id, actor=actor,
+                  frm=frm, to="closed", reason=reason)
+        del self.tabs[tab_id]
+        return True
+
     # --------------------------------------------------------------- refusals
 
     def _refuse_transition(self, tab_id, actor, attempt, reason):

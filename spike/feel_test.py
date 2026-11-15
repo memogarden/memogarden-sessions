@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 from spike.agent import Agent
-from spike.arbiter import AGENT, Arbiter
+from memogarden_sessions.arbiter import AGENT, Arbiter
 from spike.browser import Session
 
 HERE = Path(__file__).resolve().parent

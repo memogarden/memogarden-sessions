@@ -47,4 +47,31 @@ Key constraints (from RFC-013, see there for full list):
 - Single-flight: profile lock + pid/cmdline identity check; stale open state
   (crash) recovers automatically on the next command.
 - Unit tests: `.venv/bin/python -m pytest tests/`
-- Spike reference (co-control mechanics the daemon will adopt): `spike/README.md`.
+- Spike reference (co-control mechanics the daemon adopted): `spike/README.md`.
+
+### Governed sessions (daemon v0)
+
+```bash
+.venv/bin/python -m memogarden_sessions open finances --governed   # auto-spawns the daemon
+.venv/bin/python -m memogarden_sessions tabs finances              # tab ids + control states
+.venv/bin/python -m memogarden_sessions send finances 2            # agent requests a tab
+.venv/bin/python -m memogarden_sessions grant finances 2           # operator approves
+.venv/bin/python -m memogarden_sessions commandeer finances 2 --reason "why"  # operator override
+.venv/bin/python -m memogarden_sessions release finances 2         # agent yields
+.venv/bin/python -m memogarden_sessions daemon start               # foreground (debug)
+.venv/bin/python -m memogarden_sessions daemon stop                # closes governed sessions
+```
+
+- Daemon = asyncio + async Playwright, one per user; unix socket
+  `<root>/daemon.sock` (filesystem perms are the access control, no ports).
+  Auto-spawned on the first `--governed` command; logs to `<root>/daemon.log`.
+- Close semantics: SIGTERM to the MAIN browser process (the one without
+  `--type=`; Chromium child processes also carry `--user-data-dir`) gives a
+  complete crash-classified snapshot — restore verified. CDP teardown
+  (context.close alone) is avoided; all programmatic closes are crash-
+  classified by Chromium, only user window-close is "clean" (RFC-013 §12.6).
+- Restore: `--restore-last-session` + adopted-at-launch tabs (restored tabs
+  never fire "page" events — they exist before the subscription).
+- Control events append to `<session>/events.jsonl` in fact shape (§12.1).
+- Content-script signaling (strips/pane) works on http(s) pages; `file://`
+  pages lack extension access, so no strips there (arbiter still works).

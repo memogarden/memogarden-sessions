@@ -1,0 +1,257 @@
+"""Governed sessions: the daemon's view of a live, co-controlled browser.
+
+Wraps one user-data-dir (from the store) in an async-Playwright persistent
+context and wires in everything the spike proved: the per-tab arbiter,
+tab-strip signaling via the companion extension, and the soft-lock pane.
+
+Unlike the spike's fixed tabs, real sessions have users opening and
+closing tabs freely - every page entering or leaving the context is
+registered or unregistered on the arbiter, with the fact logged.
+
+Playwright is async because the daemon is a single asyncio loop: page
+events must pump while the daemon idles between commands, which the sync
+API cannot do. Favicons are never touched (RFC-013 §12.2).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from memogarden_sessions.arbiter import Arbiter
+from memogarden_sessions.runtime import sigterm_and_wait
+from memogarden_sessions.store import Session, cmdline_contains
+
+EXTENSION_DIR = Path(__file__).resolve().parent / "extension"
+
+PANE_JS = """() => {
+  if (document.getElementById('__mg_pane')) return;
+  const pane = document.createElement('div');
+  pane.id = '__mg_pane';
+  pane.style.cssText = 'position:fixed;inset:0;z-index:2147483646;'
+    + 'background:transparent;cursor:not-allowed;';
+  document.body.appendChild(pane);
+
+  const showToast = () => {
+    if (document.getElementById('__mg_toast')) return;
+    const toast = document.createElement('div');
+    toast.id = '__mg_toast';
+    toast.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;'
+      + 'display:flex;gap:10px;align-items:center;padding:10px 14px;border-radius:8px;'
+      + 'background:rgba(15,23,42,.92);color:#e2e8f0;'
+      + 'font:500 13px system-ui,sans-serif;box-shadow:0 2px 12px rgba(0,0,0,.4);';
+    toast.appendChild(document.createTextNode('\\uD83E\\uDD16 agent-held \\u2014 input intercepted'));
+    const btn = document.createElement('button');
+    btn.textContent = 'Commandeer';
+    btn.style.cssText = 'padding:4px 10px;border:0;border-radius:6px;'
+      + 'background:#6d28d9;color:#fff;font:600 12px system-ui;cursor:pointer;';
+    btn.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.__mg_commandeer_request = true;
+      toast.remove();
+    };
+    toast.appendChild(btn);
+    document.body.appendChild(toast);
+    setTimeout(() => { const t = document.getElementById('__mg_toast'); if (t) t.remove(); }, 3000);
+  };
+
+  const swallow = (ev) => { ev.preventDefault(); ev.stopPropagation(); showToast(); };
+  ['pointerdown', 'mousedown', 'dblclick', 'contextmenu', 'wheel', 'touchstart']
+    .forEach((t) => pane.addEventListener(t, swallow, true));
+  const keySwallow = (ev) => { ev.preventDefault(); ev.stopPropagation(); showToast(); };
+  window.addEventListener('keydown', keySwallow, true);
+  window.addEventListener('keypress', keySwallow, true);
+  pane.__mg_cleanup = () => {
+    window.removeEventListener('keydown', keySwallow, true);
+    window.removeEventListener('keypress', keySwallow, true);
+  };
+}"""
+
+PANE_REMOVE_JS = """() => {
+  const p = document.getElementById('__mg_pane');
+  if (p) { if (p.__mg_cleanup) p.__mg_cleanup(); p.remove(); }
+  const t = document.getElementById('__mg_toast');
+  if (t) t.remove();
+}"""
+
+
+def _label_for(url: str) -> str:
+    tail = url.rsplit("/", 1)[-1] or url
+    return (tail or "tab")[:24]
+
+
+class GovernedSession:
+    """One live browser governed by an arbiter. Created per `open`."""
+
+    def __init__(self, store_session: Session, pw):
+        self.s = store_session
+        self.pw = pw
+        self.context = None
+        self.pages = {}  # tab_id -> page
+        self._next_id = 1
+        self.extension_ok = False
+        self.arbiter = Arbiter(
+            self.s.dir / "events.jsonl", on_transition=self._schedule_refresh)
+
+    # ------------------------------------------------------------ lifecycle
+
+    async def launch(self, urls=()):
+        # NOTE: URLs are never passed as launch args - Playwright forbids
+        # page-opening arguments in launch_persistent_context. Also: closing
+        # the context's auto-created blank page would close the (one-window)
+        # browser - so the blank page is ADOPTED as the first tab instead
+        # (urls[0] is navigated into it), never closed.
+        args = [
+            "--start-maximized",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--hide-crash-restore-bubble",
+            # explicit restore: pref-driven restore proved unreliable under
+            # playwright launch; this switch makes reopen deterministic
+            "--restore-last-session",
+            "--disable-extensions-except=" + str(EXTENSION_DIR),
+            "--load-extension=" + str(EXTENSION_DIR),
+        ]
+        self.context = await self.pw.chromium.launch_persistent_context(
+            str(self.s.profile),
+            headless=False,
+            args=args,
+            ignore_default_args=["--enable-automation"],
+            no_viewport=True,
+        )
+        self.context.on("page", self._on_page)
+
+        # Adopt EVERY page that already exists here - restored-session tabs
+        # are created during browser startup, BEFORE this subscription, and
+        # never fire "page" events (verified: they showed up as
+        # UNREGISTERED pages). Only pages created from now on arrive via
+        # the event.
+        initial = list(self.context.pages)
+        for page in initial:
+            await self._adopt(page)
+        first = initial[0] if initial else await self.context.new_page()
+        if not urls and len(initial) > 1:
+            # restore brought real tabs home; drop the auto-created blank
+            # (safe - it is not the last page, so the browser stays alive)
+            for page in initial:
+                if page.url in ("about:blank", "chrome://new-tab-page/"):
+                    try:
+                        await page.close()
+                    except Exception:
+                        pass
+                    break
+        if urls:
+            try:
+                await first.goto(urls[0], wait_until="load")
+            except Exception:
+                pass
+        for url in urls[1:]:
+            page = await self.context.new_page()  # adopted via the event
+            try:
+                await page.goto(url, wait_until="load")
+            except Exception:
+                pass
+
+    async def close(self, timeout: float = 15.0):
+        """Close the browser via SIGTERM (complete crash-classified
+        snapshot - see runtime.sigterm_and_wait), then dispose the
+        Playwright context. context.close() alone is NOT used: its CDP
+        teardown closes pages one-by-one, producing a PARTIAL session
+        snapshot (verified: restore then returned 1 of 2 tabs)."""
+        pid = self.s.read_manifest().get("pid")
+        if pid and cmdline_contains(pid, str(self.s.profile)):
+            sigterm_and_wait(pid, str(self.s.profile), timeout)
+        if self.context is not None:
+            try:
+                await self.context.close()
+            except Exception:
+                pass
+            self.context = None
+
+    # ------------------------------------------------------------------ tabs
+
+    def _on_page(self, page):
+        asyncio.ensure_future(self._adopt(page))
+
+    async def _adopt(self, page):
+        if any(p is page for p in self.pages.values()):
+            return  # already adopted (event + manual path can overlap)
+        tab_id = self._next_id
+        self._next_id += 1
+        self.pages[tab_id] = page
+        self.arbiter.register_tab(tab_id, _label_for(page.url))
+        page.on("close", lambda _page, t=tab_id: self._drop(t))
+        await self.refresh_tab(tab_id)
+
+    def _drop(self, tab_id):
+        if tab_id in self.pages:
+            del self.pages[tab_id]
+            self.arbiter.unregister_tab(tab_id)
+
+    async def tab_states(self):
+        out = []
+        adopted = {}
+        for tab_id, page in self.pages.items():
+            adopted[id(page)] = tab_id
+        for tab_id, page in sorted(self.pages.items()):
+            t = self.arbiter.tabs.get(tab_id)
+            try:
+                title = await page.title()
+            except Exception:
+                title = "?"
+            out.append({
+                "tab": tab_id,
+                "title": title[:40] or _label_for(page.url),
+                "url": page.url,
+                "state": t.state if t else "?",
+                "pending": bool(t and t.pending_request),
+            })
+        for page in self.context.pages:
+            if id(page) not in adopted:
+                # invariant check: a live page we never registered
+                out.append({
+                    "tab": None,
+                    "title": "UNREGISTERED PAGE",
+                    "url": page.url,
+                    "state": "?",
+                    "pending": False,
+                })
+        return out
+
+    # ------------------------------------------------------------- signaling
+
+    def _schedule_refresh(self, tab_id):
+        asyncio.ensure_future(self.refresh_tab(tab_id))
+
+    async def refresh_tab(self, tab_id):
+        page = self.pages.get(tab_id)
+        if page is None:
+            return
+        t = self.arbiter.tabs.get(tab_id)
+        if t is None:
+            return
+        state = "request" if t.pending_request else t.state
+        try:
+            if page.url.startswith(("http://", "https://", "file://")):
+                await self._check_extension(page)
+            await page.evaluate(
+                "() => { document.documentElement.dataset.mgControl = %r; }" % state)
+            if t.state == "agent":
+                await page.evaluate(PANE_JS)
+            else:
+                await page.evaluate(PANE_REMOVE_JS)
+        except Exception:
+            pass  # pages navigate/crash constantly; signaling is best-effort
+
+    async def _check_extension(self, page):
+        if self.extension_ok:
+            return
+        try:
+            v = await page.evaluate(
+                "() => document.documentElement.getAttribute('data-mg-bridge')")
+        except Exception:
+            return
+        if v:
+            self.extension_ok = True
+            print("[daemon] companion extension live - tab-strip signaling armed")

@@ -50,6 +50,29 @@ def find_chromium() -> Path:
         "no chromium found - set MEMOGARDEN_CHROMIUM or pacman -S chromium")
 
 
+def find_browser_pid(profile: Path):
+    """The MAIN browser process for this profile dir.
+
+    Chromium child processes (renderers, GPU, utility) also carry
+    --user-data-dir in their cmdline; the main browser process is the one
+    WITHOUT --type=. Must be the main process: governed close sends it
+    SIGTERM, and a helper hit would leave the browser alive, closing later
+    via CDP teardown (which snapshots the session only partially).
+    """
+    needle = str(profile)
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        text = raw.decode(errors="replace")
+        if needle in text and "--type=" not in text:
+            return int(entry.name)
+    return None
+
+
 def open_session(session: Session, urls=()) -> int:
     """Launch the session's browser detached; returns its pid."""
     if session.is_running():
@@ -68,6 +91,9 @@ def open_session(session: Session, urls=()) -> int:
         "--no-first-run",
         "--no-default-browser-check",
         "--hide-crash-restore-bubble",
+        # explicit restore: pref-driven restore proved unreliable under
+        # some launch modes; this switch makes reopen deterministic
+        "--restore-last-session",
         "--load-extension=" + str(EXTENSION_DIR),
         "--disable-extensions-except=" + str(EXTENSION_DIR),
     ] + list(urls)
@@ -78,33 +104,42 @@ def open_session(session: Session, urls=()) -> int:
     return proc.pid
 
 
-def close_session(session: Session, timeout: float = CLOSE_TIMEOUT) -> int:
-    """SIGTERM the browser, purge cache, mark dehydrated. Returns the
-    approximate bytes of cache reclaimed.
+def sigterm_and_wait(pid: int, needle: str, timeout: float) -> bool:
+    """SIGTERM the browser and wait for exit. Returns True if it exited in
+    time. Chromium classifies every programmatic close as a crash; SIGTERM
+    is chosen as the uniform close path (verified: sessions restore fully
+    from its recovery snapshot)."""
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not cmdline_contains(pid, needle):
+            return True
+        time.sleep(0.2)
+    os.kill(pid, signal.SIGKILL)
+    return False
 
-    Known polish item: Chrome classifies a SIGTERM exit as a crash, so the
-    session lands in Sessions/Session_* recovery files instead of
-    Sessions/Last Session. Restore STILL WORKS (restore_on_startup=1 +
-    hidden crash bubble read the recovery path - verified empirically),
-    but a graceful CDP ``Browser.close`` over --remote-debugging-pipe
-    would give a clean exit classification; deferred to the daemon phase,
-    where the daemon owns a live CDP connection anyway.
+
+def close_session(session: Session, timeout: float = CLOSE_TIMEOUT) -> int:
+    """Close the session's browser, purge cache, mark dehydrated. Returns
+    the approximate bytes of cache reclaimed.
+
+    Exit classification (finding, 2026-11-15): Chromium classifies EVERY
+    programmatic close as a crash - SIGTERM, CDP Browser.close, and
+    Playwright context.close() all land the session in Sessions/Session_*
+    recovery files, never Sessions/Last Session (only a user-initiated
+    window close is "clean"). Restore still works from the recovery path
+    (restore_on_startup=1 + --restore-last-session + hidden bubble;
+    verified repeatedly), and SIGTERM specifically snapshots the complete
+    session, so it is the chosen close path everywhere.
     """
     if not session.is_running():
         session.recover_stale()
         raise SessionError("session %r is not open" % session.name)
     pid = session.read_manifest()["pid"]
-
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not cmdline_contains(pid, str(session.profile)):
-            break
-        time.sleep(0.2)
-    else:
-        # stubborn browser - force it; restore state comes from the last
+    exited = sigterm_and_wait(pid, str(session.profile), timeout)
+    if not exited:
+        # stubborn browser - forced; restore state comes from the last
         # periodic snapshot, and the cache is purged regardless
-        os.kill(pid, signal.SIGKILL)
         time.sleep(0.5)
 
     freed = session.purge_cache()
