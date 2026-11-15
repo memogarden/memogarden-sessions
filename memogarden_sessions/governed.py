@@ -225,6 +225,10 @@ class GovernedSession:
         page = self.page_for(tab_id)
 
         async def action():
+            # CRITICAL (verified live on UOB): trusted keyboard events are
+            # DROPPED for background tabs - bring the target tab to the
+            # front before typing or the keystrokes vanish silently.
+            await page.bring_to_front()
             import shutil
             import subprocess
             origin = page.url
@@ -368,6 +372,9 @@ class GovernedSession:
         page = self.page_for(tab_id)
 
         async def action():
+            # trusted input (keyboard) only lands on the ACTIVE tab -
+            # bring ours forward so dispatch isn't dropped
+            await page.bring_to_front()
             js = """async (cfg) => {
                 const el = document.querySelector(cfg.sel);
                 if (!el) throw new Error('no element ' + cfg.sel);
