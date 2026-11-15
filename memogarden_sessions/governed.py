@@ -102,6 +102,9 @@ class GovernedSession:
         # the context's auto-created blank page would close the (one-window)
         # browser - so the blank page is ADOPTED as the first tab instead
         # (urls[0] is navigated into it), never closed.
+        ext_dirs = [str(EXTENSION_DIR)] + list(
+            self.s.read_manifest().get("extra_extensions", []))
+        joined = ",".join(ext_dirs)
         args = [
             "--start-maximized",
             "--no-first-run",
@@ -110,8 +113,8 @@ class GovernedSession:
             # explicit restore: pref-driven restore proved unreliable under
             # playwright launch; this switch makes reopen deterministic
             "--restore-last-session",
-            "--disable-extensions-except=" + str(EXTENSION_DIR),
-            "--load-extension=" + str(EXTENSION_DIR),
+            "--disable-extensions-except=" + joined,
+            "--load-extension=" + joined,
         ]
         self.context = await self.pw.chromium.launch_persistent_context(
             str(self.s.profile),

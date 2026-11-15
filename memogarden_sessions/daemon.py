@@ -31,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 
+from memogarden_sessions.arbiter import AGENT
 from memogarden_sessions.governed import GovernedSession
 from memogarden_sessions.runtime import find_browser_pid
 from memogarden_sessions.store import Session, default_root, list_sessions
@@ -120,12 +121,41 @@ class Daemon:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, self._begin_stop)
         print("[daemon] serving at %s (pid %d)" % (sock, os.getpid()), flush=True)
+        last_poll = 0.0
         try:
             while not self.stopping:
+                now = asyncio.get_running_loop().time()
+                if now - last_poll >= 0.5:
+                    last_poll = now
+                    await self._poll_commandeer_requests()
                 await asyncio.sleep(0.2)
         finally:
             server.close()
             await self._shutdown()
+
+    async def _poll_commandeer_requests(self):
+        """The soft-lock pane's Commandeer button sets a page flag; the
+        daemon polls agent-held pages for it (this is what makes the
+        in-browser override work outside the spike's feel loop)."""
+        for name, gov in list(self.gov.items()):
+            for tab_id, page in list(gov.pages.items()):
+                t = gov.arbiter.tabs.get(tab_id)
+                if t is None or t.state != AGENT:
+                    continue
+                try:
+                    wants = await page.evaluate(
+                        "() => window.__mg_commandeer_request === true")
+                except Exception:
+                    continue
+                if wants:
+                    try:
+                        await page.evaluate(
+                            "() => { window.__mg_commandeer_request = false; }")
+                    except Exception:
+                        pass
+                    gov.arbiter.operator_commandeer(
+                        tab_id, actor="operator",
+                        reason="in-browser override button")
 
     def _begin_stop(self):
         self.stopping = True

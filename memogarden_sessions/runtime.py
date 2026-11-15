@@ -84,6 +84,9 @@ def open_session(session: Session, urls=()) -> int:
     chrome = find_chromium()
     session.log_path.parent.mkdir(parents=True, exist_ok=True)
     log = session.log_path.open("w")
+    ext_dirs = [str(EXTENSION_DIR)] + list(
+        session.read_manifest().get("extra_extensions", []))
+    joined = ",".join(ext_dirs)
     cmd = [
         str(chrome),
         "--user-data-dir=" + str(session.profile),
@@ -94,8 +97,8 @@ def open_session(session: Session, urls=()) -> int:
         # explicit restore: pref-driven restore proved unreliable under
         # some launch modes; this switch makes reopen deterministic
         "--restore-last-session",
-        "--load-extension=" + str(EXTENSION_DIR),
-        "--disable-extensions-except=" + str(EXTENSION_DIR),
+        "--load-extension=" + joined,
+        "--disable-extensions-except=" + joined,
     ] + list(urls)
     proc = subprocess.Popen(
         cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

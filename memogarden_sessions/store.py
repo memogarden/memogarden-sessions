@@ -37,6 +37,20 @@ CACHE_DIRS = (
     "ShaderCache",
 )
 
+# nag suppression, empirically grown (2026-11-15): sessions should not beg
+# you to save passwords (a password-manager extension owns that), sign in
+# to Google, or sit through promos. Re-asserted at every clean close.
+NAG_PREFS = {
+    "credentials_enable_service": False,
+    "credentials_enable_service_passwords_management": False,
+    "signin": {"allowed": False},
+    "sync_promo": {"show_on_first_run_allowed": False},
+    "privacy_sandbox": {
+        "m1": {"row_notice_acknowledged": True},
+        "restricted_notice_acknowledged": True,
+    },
+}
+
 
 class SessionError(Exception):
     pass
@@ -98,11 +112,14 @@ class Session:
         if s.exists():
             raise SessionError("session %r already exists" % name)
         (s.profile / "Default").mkdir(parents=True)
-        # "continue where you left off" - the whole reopen-fidelity premise
-        (s.profile / "Default" / "Preferences").write_text(json.dumps({
+        # "continue where you left off" - the whole reopen-fidelity premise;
+        # plus nag suppression from day one (see NAG_PREFS)
+        prefs = {
             "session": {"restore_on_startup": 1},
             "profile": {"exit_type": "Normal"},
-        }))
+        }
+        prefs.update(NAG_PREFS)
+        (s.profile / "Default" / "Preferences").write_text(json.dumps(prefs))
         s.write_manifest({
             "name": name,
             "created_at": _now_iso(),
@@ -110,6 +127,7 @@ class Session:
             "machine": socket.gethostname(),
             "state": "dehydrated",
             "pid": None,
+            "extra_extensions": [],
         })
         return s
 
@@ -153,13 +171,15 @@ class Session:
 
     def mark_clean_exit(self) -> None:
         """Reset Chromium's exit_type so the next open never sees crash
-        state (SIGTERM is clean enough, but Chrome may still record
-        'Crashed'; restore_on_startup=1 restores regardless - this just
-        keeps the profile honest)."""
+        state, and re-assert nag prefs (profiles created before the
+        NAG_PREFS era pick them up this way). Runs after browser exit -
+        never while Chromium holds the file."""
         prefs_path = self.profile / "Default" / "Preferences"
         try:
             prefs = json.loads(prefs_path.read_text())
             prefs.setdefault("profile", {})["exit_type"] = "Normal"
+            for key, val in NAG_PREFS.items():
+                prefs[key] = val
             prefs_path.write_text(json.dumps(prefs))
         except (OSError, ValueError):
             pass
