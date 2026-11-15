@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import time
 from pathlib import Path
 
 from memogarden_sessions.arbiter import AGENT, Arbiter
@@ -74,6 +76,80 @@ PANE_REMOVE_JS = """() => {
   if (p) { if (p.__mg_cleanup) p.__mg_cleanup(); p.remove(); }
   const t = document.getElementById('__mg_toast');
   if (t) t.remove();
+}"""
+
+# ---- snapshot / act-by-ref -------------------------------------------------
+# The walker runs in EVERY frame (cross-origin included - CDP frame evaluate
+# does not respect same-origin, which is exactly how bank login widgets become
+# visible). Elements are marked with data-mg-ref attributes; action verbs
+# address refs as [data-mg-ref="f1e12"] attribute selectors, so refs are the
+# single addressing scheme across frames.
+
+SNAPSHOT_JS = """(prefix) => {
+  document.querySelectorAll('[data-mg-ref]').forEach(
+    (el) => el.removeAttribute('data-mg-ref'));
+  const out = [];
+  const els = document.querySelectorAll(
+    'a,button,input,select,textarea,[role],[onclick],[ng-click],'
+    + 'h1,h2,h3,iframe,label,[contenteditable],mat-card');
+  els.forEach((el) => {
+    if (out.length >= 150) return;
+    const tag = el.tagName.toLowerCase();
+    const ref = prefix + 'e' + (out.length + 1);
+    el.setAttribute('data-mg-ref', ref);
+    let role = el.getAttribute('role') || tag;
+    if (tag === 'input') {
+      role = el.type === 'password' ? 'textbox(secret)'
+        : (el.type === 'checkbox' ? 'checkbox' : 'textbox');
+    } else if (tag === 'a') {
+      role = 'link';
+    } else if (tag.startsWith('h')) {
+      role = 'heading';
+    } else if (tag === 'iframe') {
+      role = 'frame';
+    }
+    const name = (el.getAttribute('aria-label')
+      || el.getAttribute('placeholder')
+      || el.getAttribute('title')
+      || (el.innerText || '').trim()
+      || '').slice(0, 60);
+    const value = (tag === 'input' || tag === 'textarea')
+      ? (el.value || '').slice(0, 40) : '';
+    out.push({
+      ref,
+      role,
+      name,
+      value,
+      href: tag === 'a' ? (el.getAttribute('href') || '').slice(0, 70) : '',
+    });
+  });
+  return out;
+}"""
+
+CLEAR_REFS_JS = """() => {
+  document.querySelectorAll('[data-mg-ref]').forEach(
+    (el) => el.removeAttribute('data-mg-ref'));
+}"""
+
+FILL_JS = """(cfg) => {
+  const el = document.querySelector(cfg.sel);
+  if (!el) throw new Error('no element ' + cfg.sel);
+  el.focus();
+  el.value = cfg.val;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}"""
+
+CLICK_JS = """(cfg) => {
+  const el = document.querySelector(cfg.sel);
+  if (!el) throw new Error('no element ' + cfg.sel);
+  el.click();
+}"""
+
+FOCUS_JS = """(cfg) => {
+  const el = document.querySelector(cfg.sel);
+  if (!el) throw new Error('no element ' + cfg.sel);
+  el.focus();
 }"""
 
 
@@ -214,7 +290,7 @@ class GovernedSession:
             except Exception:
                 pass
 
-    async def agent_type_clipboard(self, tab_id, selector):
+    async def agent_type_clipboard(self, tab_id, target):
         """Defeat keystroke-tracking forms (UOB): type TRUSTED key events
         (CDP Input pipeline, isTrusted=true) character by character, with
         the daemon reading the OS clipboard and feeding characters in
@@ -223,6 +299,7 @@ class GovernedSession:
         naturally, so the app's own buffer builds up like real typing.
         """
         page = self.page_for(tab_id)
+        sel = self._selector_for(target)
 
         async def action():
             # CRITICAL (verified live on UOB): trusted keyboard events are
@@ -262,12 +339,7 @@ class GovernedSession:
                 raise RuntimeError("clipboard is empty")
 
             # focus the field, then trusted keystrokes through the browser
-            await page.evaluate(
-                """(cfg) => {
-                    const el = document.querySelector(cfg);
-                    if (!el) throw new Error('no element ' + cfg);
-                    el.focus();
-                }""", selector)
+            await self._eval_frames(page, FOCUS_JS, {"sel": sel})
             await page.keyboard.type(secret, delay=45)
             n = len(secret)
             secret = None  # drop it from daemon memory immediately
@@ -278,7 +350,7 @@ class GovernedSession:
             return "typed %d chars (trusted keystrokes)" % n
 
         return await self.agent_dispatch(
-            tab_id, action, "type clipboard into " + selector)
+            tab_id, action, "type clipboard into " + target)
 
     async def close(self, timeout: float = 15.0):
         """Close the browser via SIGTERM (complete crash-classified
@@ -304,6 +376,33 @@ class GovernedSession:
             raise RuntimeError("no tab %r in this session" % tab_id)
         return page
 
+    @staticmethod
+    def _selector_for(target):
+        """Unified addressing: refs (`ref:e12` or bare `e12`/`f1e3` as
+        returned by snapshot) -> the marked attribute selector; anything
+        else passes through as a plain CSS selector."""
+        if target.startswith("ref:"):
+            target = target[4:]
+        if re.match(r"^(f\d+)?e\d+$", target):
+            return '[data-mg-ref="%s"]' % target
+        return target
+
+    async def _eval_frames(self, page, js, arg):
+        """Evaluate in the main frame first; on failure, every other frame.
+        Cross-origin frames included (CDP frame evaluate ignores same-origin
+        - that is how bank login widgets become reachable). Returns
+        (result, frame_url); raises the last error if every frame fails."""
+        last = None
+        ordered = [page.main_frame] + \
+            [f for f in page.frames if f is not page.main_frame]
+        for frame in ordered:
+            try:
+                result = await frame.evaluate(js, arg)
+                return result, frame.url
+            except Exception as exc:
+                last = exc
+        raise last
+
     async def agent_dispatch(self, tab_id, coro_fn, description):
         """Gated agent dispatch, async form of Arbiter.guarded: runs
         coro_fn() iff the tab is agent-held; refuses + logs otherwise."""
@@ -323,36 +422,23 @@ class GovernedSession:
         return await self.agent_dispatch(tab_id, action,
                                          "navigate " + url[:40])
 
-    async def agent_fill(self, tab_id, selector, value):
+    async def agent_fill(self, tab_id, target, value):
         page = self.page_for(tab_id)
+        sel = self._selector_for(target)
 
         async def action():
-            # Runtime path (direct DOM) - pane-safe by design
-            await page.evaluate(
-                """(cfg) => {
-                    const el = document.querySelector(cfg.sel);
-                    if (!el) throw new Error('no element ' + cfg.sel);
-                    el.focus();
-                    el.value = cfg.val;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                }""",
-                {"sel": selector, "val": value},
-            )
+            # Runtime path (direct DOM) - pane-safe by design; frames looped
+            await self._eval_frames(page, FILL_JS,
+                                    {"sel": sel, "val": value})
 
-        return await self.agent_dispatch(tab_id, action, "fill " + selector)
+        return await self.agent_dispatch(tab_id, action, "fill " + target)
 
-    async def agent_click(self, tab_id, selector):
+    async def agent_click(self, tab_id, target):
         page = self.page_for(tab_id)
+        sel = self._selector_for(target)
 
         async def action():
-            await page.evaluate(
-                """(cfg) => {
-                    const el = document.querySelector(cfg.sel);
-                    if (!el) throw new Error('no element ' + cfg.sel);
-                    el.click();
-                }""",
-                {"sel": selector},
-            )
+            await self._eval_frames(page, CLICK_JS, {"sel": sel})
             # a click often navigates; settle so subsequent reads/acts
             # see the new page instead of racing it
             try:
@@ -360,16 +446,17 @@ class GovernedSession:
             except Exception:
                 pass
 
-        return await self.agent_dispatch(tab_id, action, "click " + selector)
+        return await self.agent_dispatch(tab_id, action, "click " + target)
 
-    async def agent_paste(self, tab_id, selector):
+    async def agent_paste(self, tab_id, target):
         """Paste the OS clipboard into a field WITHOUT the secret crossing
         the agent/daemon boundary: navigator.clipboard.readText() runs
         inside the browser; only the character count comes back. Bypasses
         sites that block paste events (no paste event is dispatched).
-        Main frame first, then iframes (bank login widgets often embed).
+        All frames searched (main frame first).
         """
         page = self.page_for(tab_id)
+        sel = self._selector_for(target)
 
         async def action():
             # trusted input (keyboard) only lands on the ACTIVE tab -
@@ -385,31 +472,12 @@ class GovernedSession:
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 return text.length;
             }"""
-            origin = page.url
             try:
                 await self.context.grant_permissions(
-                    ["clipboard-read", "clipboard-write"], origin=origin)
+                    ["clipboard-read", "clipboard-write"], origin=page.url)
             except Exception:
                 pass
-            result = None
-            try:
-                result = await page.evaluate(js, {"sel": selector})
-            except Exception as main_err:
-                last = main_err
-                for frame in page.frames:
-                    if frame is page.main_frame:
-                        continue
-                    try:
-                        result = await frame.evaluate(js, {"sel": selector})
-                        break
-                    except Exception as e:
-                        last = e
-                else:
-                    try:
-                        self.context.clear_permissions()
-                    except Exception:
-                        pass
-                    raise last
+            result, _frame = await self._eval_frames(page, js, {"sel": sel})
             try:
                 self.context.clear_permissions()
             except Exception:
@@ -417,7 +485,7 @@ class GovernedSession:
             return "pasted %d chars" % result
 
         return await self.agent_dispatch(
-            tab_id, action, "paste clipboard into " + selector)
+            tab_id, action, "paste clipboard into " + target)
 
     async def read_content(self, tab_id):
         """Introspection - deliberately UNGATED: control gates input,
@@ -430,6 +498,57 @@ class GovernedSession:
             return {"title": title, "url": page.url, "text": text}
         except Exception as exc:
             return {"error": str(exc)}
+
+    async def snapshot(self, tab_id):
+        """Accessibility-ish tree with STABLE element refs (ungated
+        introspection). Walks EVERY frame - cross-origin included, which is
+        how bank login widgets become visible. Refs are frame-qualified
+        (e12 = main frame, f1e3 = frame 1) and valid until the next
+        snapshot or navigation. Act on them with target='ref:e12' on any
+        dispatch verb; the walker marks elements with data-mg-ref
+        attributes and the verbs address them as attribute selectors.
+        """
+        page = self.page_for(tab_id)
+        entries = []
+        for fi, frame in enumerate(page.frames):
+            if frame.url == "about:blank":
+                continue
+            prefix = "" if frame is page.main_frame else "f%d" % fi
+            try:
+                entries.extend(await frame.evaluate(SNAPSHOT_JS, prefix))
+            except Exception:
+                continue  # chrome:// and dead frames are skipped
+        return entries
+
+    async def wait_for(self, tab_id, text=None, selector=None, timeout=10.0):
+        """Ungated: poll every frame until text or selector appears."""
+        page = self.page_for(tab_id)
+        sel = self._selector_for(selector) if selector else None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for frame in page.frames:
+                try:
+                    if sel and await frame.evaluate(
+                            "(s) => !!document.querySelector(s)", sel):
+                        return {"found": True, "via": "selector"}
+                    if text and await frame.evaluate(
+                            "(t) => (document.body ? document.body.innerText"
+                            + " : '').includes(t)", text):
+                        return {"found": True, "via": "text"}
+                except Exception:
+                    continue
+            await asyncio.sleep(0.3)
+        return {"found": False, "timeout": timeout}
+
+    async def screenshot(self, tab_id, full_page=False):
+        """Visual verification: PNG saved into the session's screenshots/
+        dir; returns the path (multimodal agents can Read it)."""
+        page = self.page_for(tab_id)
+        sdir = self.s.dir / "screenshots"
+        sdir.mkdir(parents=True, exist_ok=True)
+        path = sdir / ("shot-%s.png" % time.strftime("%H%M%S"))
+        await page.screenshot(path=str(path), full_page=full_page)
+        return {"path": str(path), "bytes": path.stat().st_size}
 
     # ------------------------------------------------- element enumeration
 

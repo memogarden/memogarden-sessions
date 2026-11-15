@@ -46,20 +46,51 @@ class AgentClient:
         """Ungated introspection: page title/url/text."""
         return self._req({"cmd": "content", "name": name, "tab": tab})
 
+    def snapshot(self, name, tab):
+        """Ungated: a11y-ish tree with element refs, ALL frames. Act on
+        refs with target='ref:eN'; refs valid until next snapshot/nav."""
+        return self._req({"cmd": "snapshot", "name": name, "tab": tab})
+
+    def wait_for(self, name, tab, text=None, selector=None, timeout=10):
+        """Ungated: poll every frame for text or selector."""
+        payload = {"cmd": "wait_for", "name": name, "tab": tab,
+                   "timeout": timeout}
+        if text:
+            payload["text"] = text
+        if selector:
+            payload["target"] = selector
+        return self._req(payload)
+
+    def screenshot(self, name, tab, full_page=False):
+        """PNG into the session's screenshots/ dir; returns the path."""
+        return self._req({"cmd": "screenshot", "name": name, "tab": tab,
+                          "full_page": full_page})
+
+    def new_tab(self, name, url=None):
+        """Branch out a new tab (agent-held, Exhibit B); returns its id."""
+        return self._req({"cmd": "new_tab", "name": name, "url": url})
+
+    def close_tab(self, name, tab):
+        """Close an agent-held tab."""
+        return self._req({"cmd": "close_tab", "name": name, "tab": tab})
+
     # ------------------------------------------------- gated agent dispatch
 
     def navigate(self, name, tab, url):
-        """Returns True, or False when refused (tab not agent-held)."""
+        """Returns True, or False when refused (tab not agent-held).
+        ENTRY/PUBLIC URLs only on authed sites - deep-linking authed SPA
+        routes trips session-integrity defenses (verified live on UOB)."""
         return self._req({"cmd": "navigate", "name": name, "tab": tab,
                           "url": url})
 
-    def fill(self, name, tab, selector, value):
+    def fill(self, name, tab, target, value):
+        """target = CSS selector or 'ref:eN' (from snapshot)."""
         return self._req({"cmd": "fill", "name": name, "tab": tab,
-                          "selector": selector, "value": value})
+                          "target": target, "value": value})
 
-    def click(self, name, tab, selector):
+    def click(self, name, tab, target):
         return self._req({"cmd": "click", "name": name, "tab": tab,
-                          "selector": selector})
+                          "target": target})
 
     def paste(self, name, tab, selector):
         """Clipboard -> field inside the browser; only the char count

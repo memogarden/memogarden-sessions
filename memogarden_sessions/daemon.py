@@ -277,27 +277,79 @@ class Daemon:
         return await self._gov(req).agent_navigate(int(req["tab"]), req["url"])
 
     async def cmd_fill(self, req):
+        # target = CSS selector or 'ref:eN' (from snapshot)
         return await self._gov(req).agent_fill(
-            int(req["tab"]), req["selector"], req.get("value", ""))
+            int(req["tab"]), req.get("target") or req.get("selector"),
+            req.get("value", ""))
 
     async def cmd_click(self, req):
-        return await self._gov(req).agent_click(int(req["tab"]), req["selector"])
+        return await self._gov(req).agent_click(
+            int(req["tab"]), req.get("target") or req.get("selector"))
 
     async def cmd_paste(self, req):
         # clipboard -> field INSIDE the browser; the daemon/agent only
         # learn the character count, never the secret
-        return await self._gov(req).agent_paste(int(req["tab"]),
-                                                req["selector"])
+        return await self._gov(req).agent_paste(
+            int(req["tab"]), req.get("target") or req.get("selector"))
 
     async def cmd_type_clipboard(self, req):
         # trusted keystrokes from the OS clipboard, fed in daemon memory;
         # the daemon/agent only learn the character count, never the secret
-        return await self._gov(req).agent_type_clipboard(int(req["tab"]),
-                                                         req["selector"])
+        return await self._gov(req).agent_type_clipboard(
+            int(req["tab"]), req.get("target") or req.get("selector"))
 
     async def cmd_content(self, req):
         # ungated introspection - control gates input, not reads
         return await self._gov(req).read_content(int(req["tab"]))
+
+    async def cmd_snapshot(self, req):
+        # ungated introspection: a11y-ish tree with element refs, all frames
+        return await self._gov(req).snapshot(int(req["tab"]))
+
+    async def cmd_wait_for(self, req):
+        # ungated: poll every frame for text or selector
+        return await self._gov(req).wait_for(
+            int(req["tab"]), text=req.get("text"),
+            selector=req.get("target") or req.get("selector"),
+            timeout=float(req.get("timeout", 10)))
+
+    async def cmd_new_tab(self, req):
+        gov = self._gov(req)
+        page = await gov.context.new_page()
+        if req.get("url"):
+            try:
+                await page.goto(req["url"], wait_until="load")
+            except Exception:
+                pass
+        tab_id = None
+        for _ in range(10):
+            tab_id = next((t for t, p in gov.pages.items() if p is page), None)
+            if tab_id is not None:
+                break
+            await asyncio.sleep(0.2)
+        if tab_id is None:
+            raise RuntimeError("new tab adoption failed")
+        # Exhibit B: agent-created tabs belong to the branching agent
+        gov.arbiter.operator_grant(tab_id, actor="daemon:new_tab")
+        return {"tab": tab_id}
+
+    async def cmd_close_tab(self, req):
+        gov = self._gov(req)
+        tab_id = int(req["tab"])
+        t = gov.arbiter.tabs.get(tab_id)
+        if t is None:
+            raise RuntimeError("no tab %d" % tab_id)
+        if t.state != AGENT:
+            raise RuntimeError("agents close only agent-held tabs; "
+                               "operators close tabs in the browser")
+        page = gov.pages.get(tab_id)
+        if page:
+            await page.close()  # close event -> unregister_tab fact
+        return {"closed": tab_id}
+
+    async def cmd_screenshot(self, req):
+        return await self._gov(req).screenshot(
+            int(req["tab"]), full_page=bool(req.get("full_page")))
 
     async def cmd_inspect_listeners(self, req):
         # ungated introspection (read-only DevTools query)
