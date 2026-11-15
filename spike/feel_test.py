@@ -1,15 +1,27 @@
 """Human-operator feel test - the point of the spike (RFC-013 section 10).
 
 You are the operator. The agent is a slow ticking loop that fills the form
-on whichever tab you have granted it. Physical input is NEVER blocked -
-type and click in an agent-held tab WHILE it works; both should land.
+on whichever tab you have granted it.
+
+Signaling (no page decoration):
+  - agent-held tab   -> GREEN tab-group strip + green favicon dot
+  - pending request  -> BLINKING YELLOW tab-group strip
+  - operator tabs    -> no decoration
+
+Soft lock: an agent-held tab intercepts your physical keyboard/pointer
+(invisible pane) so stray keystrokes don't disturb the agent. The first
+intercepted input pops a small toast with a "Commandeer" button - click it
+to take the tab back entirely from inside the browser. Browser-level
+shortcuts (Ctrl+W/T) are NOT interceptable - don't fat-finger them on an
+agent-held tab.
 
 Commands (typed into this terminal):
-  send N     agent requests tab N          (then approve with grant N)
-  grant N    approve the pending request on tab N
-  seize N    take tab N back               (works at any moment)
-  status     show per-tab control state
-  quit       close the browser, dump the event-log summary
+  send N            agent requests tab N     (then approve with grant N)
+  grant N           approve the pending request on tab N
+  commandeer N      take tab N back - override for a specific purpose;
+                    optionally append a reason, it is recorded on the event
+  status            show per-tab control state
+  quit              close the browser, dump the event-log summary
 
 Run:  .venv/bin/python -m spike.feel_test
 """
@@ -27,9 +39,9 @@ from spike.browser import Session
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
-PAGES = HERE / "pages"
 
 TICK_SECONDS = 1.6
+OVERRIDE_POLL_SECONDS = 0.4
 
 
 def reader_loop(q):
@@ -51,12 +63,12 @@ def handle(arbiter, agent, line):
             flag = "  (+pending request)" if t.pending_request else ""
             print("  tab %d  %-8s %s%s" % (tid, t.label, t.state, flag))
         return None
-    if cmd == "help":
+    if cmd in ("h", "help"):
         print(__doc__)
         return None
-    if cmd in ("send", "grant", "seize"):
-        if len(parts) != 2 or not parts[1].isdigit():
-            print("  usage: %s <tab>" % cmd)
+    if cmd in ("send", "grant", "commandeer"):
+        if len(parts) < 2 or not parts[1].isdigit():
+            print("  usage: %s <tab>%s" % (cmd, " [reason...]" if cmd == "commandeer" else ""))
             return None
         tab_id = int(parts[1])
         if tab_id not in arbiter.tabs:
@@ -68,9 +80,10 @@ def handle(arbiter, agent, line):
         elif cmd == "grant":
             arbiter.operator_grant(tab_id)
         else:
-            arbiter.operator_seize(tab_id)
+            reason = " ".join(parts[2:]) or None
+            arbiter.operator_commandeer(tab_id, reason=reason)
         return None
-    print("  commands: send N | grant N | seize N | status | help | quit")
+    print("  commands: send N | grant N | commandeer N [reason] | status | help | quit")
     return None
 
 
@@ -83,20 +96,22 @@ def main():
     agent = Agent(arbiter)
 
     with Session(arbiter) as session:
-        t1, p1 = session.open_tab((PAGES / "form.html").as_uri(), "lab-1")
-        t2, p2 = session.open_tab((PAGES / "form2.html").as_uri(), "lab-2")
-        t3, p3 = session.open_tab((PAGES / "article.html").as_uri(), "reading")
+        t1, p1 = session.open_tab("form.html", "lab-1")
+        t2, p2 = session.open_tab("form2.html", "lab-2")
+        t3, p3 = session.open_tab("article.html", "reading")
 
         print()
         print("=" * 72)
         print("FEEL TEST - you are the operator.")
         print("  tabs: %d = lab-1   %d = lab-2   %d = reading" % (t1, t2, t3))
         print("  suggested sequence:")
-        print("    send %d   -> watch the amber badge   -> grant %d" % (t1, t1))
-        print("    let it fill the form a few times, then: seize %d mid-fill" % t1)
-        print("    while it holds a tab, type into that same tab with your keyboard:")
-        print("    your input and the agent's input both land (never locked out)")
-        print("  commands: send N | grant N | seize N | status | help | quit")
+        print("    send %d  -> watch the BLINKING YELLOW strip  -> grant %d" % (t1, t1))
+        print("    the strip turns GREEN while it fills the form every ~1.6s")
+        print("    type/click on tab %d while the agent works: your input is" % t1)
+        print("    intercepted (soft lock) and a toast offers 'Commandeer'")
+        print("    take it back from the toast, or: commandeer %d some reason" % t1)
+        print("    meanwhile tab %d stays clean and yours - no decoration" % t2)
+        print("  commands: send N | grant N | commandeer N [reason] | status | help | quit")
         print("=" * 72)
         print()
 
@@ -105,6 +120,7 @@ def main():
 
         tick = 0
         next_tick = time.monotonic() + TICK_SECONDS
+        next_override_poll = time.monotonic() + OVERRIDE_POLL_SECONDS
         running = True
         try:
             while running:
@@ -117,6 +133,23 @@ def main():
                     pass
 
                 now = time.monotonic()
+
+                # in-browser override: the pane's Commandeer button sets a
+                # flag on the page; poll for it and fire the transition
+                if now >= next_override_poll:
+                    next_override_poll = now + OVERRIDE_POLL_SECONDS
+                    for tab_id in sorted(session.pages):
+                        page = session.pages[tab_id]
+                        try:
+                            wants = page.evaluate(
+                                "() => window.__mg_commandeer_request === true")
+                        except Exception:
+                            wants = False
+                        if wants:
+                            page.evaluate("() => { window.__mg_commandeer_request = false; }")
+                            arbiter.operator_commandeer(tab_id, actor="operator",
+                                                        reason="in-browser override button")
+
                 if now >= next_tick:
                     next_tick = now + TICK_SECONDS
                     for tab_id in sorted(session.pages):
@@ -137,7 +170,7 @@ def main():
         counts[e["event"]] = counts.get(e["event"], 0) + 1
     print("event log: %d records -> %s" % (len(events), log))
     for name in sorted(counts):
-        print("  %-20s %d" % (name, counts[name]))
+        print("  %-22s %d" % (name, counts[name]))
 
 
 if __name__ == "__main__":

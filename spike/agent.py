@@ -25,14 +25,27 @@ class Agent:
         return ok
 
     def work_chunk(self, tab_id, page, tick):
-        """One visible chunk of work: fill the form field, click Submit."""
+        """One visible chunk of work: fill the form field, click Submit.
+
+        Uses Runtime-level DOM actions rather than Input-domain hit-tested
+        events, so the soft-lock pane on agent-held tabs intercepts the
+        OPERATOR's physical input without obstructing the agent. The real
+        daemon chooses the dispatch path per control state.
+        """
         text = "agent tick %d (%s)" % (tick, time.strftime("%H:%M:%S"))
 
         def action():
-            page.fill("#q", text)
-            page.click("#go")
+            page.evaluate(
+                """(t) => {
+                    const q = document.getElementById('q');
+                    q.value = t;
+                    q.dispatchEvent(new Event('input', { bubbles: true }));
+                    document.getElementById('go').click();
+                }""",
+                text,
+            )
 
-        return self.dispatch(tab_id, page, action, "fill+submit")
+        return self.dispatch(tab_id, page, action, "fill+submit (runtime)")
 
     def read(self, tab_id, page, expr, description):
         """Introspection - allowed regardless of control state."""

@@ -4,8 +4,10 @@ Implements the RFC-013 section 5 locked invariants as far as a
 single-process spike exercises them:
 
 1. Control unit = tab.
-2. Operator sovereignty: operator_seize is legal whenever a tab is
-   agent-held; the agent must always yield.
+2. Operator sovereignty: operator_commandeer is legal whenever a tab is
+   agent-held; the agent must always yield. Commandeer is an override for
+   a specific purpose, not a tug-of-war move - an optional reason is
+   recorded on the event.
 3. Transitions are explicit named events, appended to a JSONL event log in
    fact shape (ts, seq, event, tab, actor, from, to) - Core integration
    comes later; this is the vocabulary dry-run.
@@ -15,8 +17,12 @@ single-process spike exercises them:
    Introspection (read-only evaluate) is deliberately NOT gated: control
    gates input, not reads.
 
-The operator is never physically locked out: nothing here intercepts real
-OS input - control is agent-side gating + visual signaling only.
+The operator is never SILENTLY locked out: agent-held tabs may
+soft-intercept physical input (in-page pane) to prevent inadvertent
+keystrokes, but every interception must surface an immediate override
+path (pane toast with a Commandeer button, or the terminal command).
+Soft locks guard against accidents, not against the operator - they are
+not an access-control mechanism.
 """
 
 from __future__ import annotations
@@ -79,14 +85,17 @@ class Arbiter:
         self._notify(tab_id)
         return True
 
-    def operator_seize(self, tab_id, actor="operator"):
+    def operator_commandeer(self, tab_id, actor="operator", reason=None):
+        """Override for a specific purpose - always legal, agent always yields."""
         t = self.tabs[tab_id]
         if t.state != AGENT:
-            return self._refuse_transition(tab_id, actor, "operator_seize",
+            return self._refuse_transition(tab_id, actor, "operator_commandeer",
                                            "tab already operator-held")
         t.state = OPERATOR
         t.pending_request = False
-        self._log("operator_seize", tab_id, actor=actor, frm=AGENT, to=OPERATOR)
+        extra = {"reason": reason} if reason else {}
+        self._log("operator_commandeer", tab_id, actor=actor,
+                  frm=AGENT, to=OPERATOR, **extra)
         self._notify(tab_id)
         return True
 
