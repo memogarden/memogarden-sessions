@@ -122,8 +122,12 @@ class GovernedSession:
             args=args,
             ignore_default_args=["--enable-automation"],
             no_viewport=True,
+            accept_downloads=True,
         )
         self.context.on("page", self._on_page)
+        self.context.on("download",
+                        lambda dl: asyncio.ensure_future(
+                            self._save_download(dl)))
 
         # Adopt EVERY page that already exists here - restored-session tabs
         # are created during browser startup, BEFORE this subscription, and
@@ -155,6 +159,19 @@ class GovernedSession:
                 await page.goto(url, wait_until="load")
             except Exception:
                 pass
+
+    async def _save_download(self, download):
+        """Downloads land in the session's own dir - the custody-side
+        precursor of the RFC-013 §8 downloads->Soil path."""
+        ddir = self.s.dir / "downloads"
+        ddir.mkdir(parents=True, exist_ok=True)
+        name = download.suggested_filename or "download"
+        try:
+            await download.save_as(str(ddir / name))
+            print("[daemon] download captured: %s" % name, flush=True)
+        except Exception as exc:
+            print("[daemon] download capture failed (%s): %s" % (name, exc),
+                  flush=True)
 
     async def close(self, timeout: float = 15.0):
         """Close the browser via SIGTERM (complete crash-classified
@@ -249,6 +266,54 @@ class GovernedSession:
             return {"title": title, "url": page.url, "text": text}
         except Exception as exc:
             return {"error": str(exc)}
+
+    # ------------------------------------------------- element enumeration
+
+    ENUM_JS = """() => {
+      const els = document.querySelectorAll(
+        'a,button,[role=button],input[type=button],input[type=submit],mat-card');
+      return Array.from(els).slice(0, 100).map((el, i) => ({
+        i,
+        tag: el.tagName.toLowerCase(),
+        text: (el.innerText || '').trim().slice(0, 60),
+        label: (el.getAttribute('aria-label') || el.getAttribute('title') || '').slice(0, 60),
+        href: (el.getAttribute('href') || '').slice(0, 80),
+        cls: ((el.className || '') + '').slice(0, 50),
+      }));
+    }"""
+
+    async def list_elements(self, tab_id):
+        """Ungated introspection: interactive elements with stable
+        per-enumeration indices; click_element_at() re-enumerates and
+        clicks by index, so indices are valid within one page state."""
+        page = self.page_for(tab_id)
+        try:
+            return await page.evaluate(self.ENUM_JS)
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    async def click_element_at(self, tab_id, index):
+        """Gated dispatch: re-enumerate, click the element at `index`."""
+        page = self.page_for(tab_id)
+
+        async def action():
+            clicked = await page.evaluate(
+                """(idx) => {
+                    const els = document.querySelectorAll(
+                      'a,button,[role=button],input[type=button],input[type=submit],mat-card');
+                    const el = els[idx];
+                    if (!el) throw new Error('no element at index ' + idx);
+                    el.click();
+                    return (el.innerText || '').trim().slice(0, 60);
+                }""", index)
+            print("[daemon] clicked [%s]: %s" % (index, clicked), flush=True)
+            try:
+                await page.wait_for_load_state("load", timeout=8000)
+            except Exception:
+                pass
+
+        return await self.agent_dispatch(tab_id, action,
+                                         "click element #%d" % index)
 
     # ------------------------------------------------------------------ tabs
 

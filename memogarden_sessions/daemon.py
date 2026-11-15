@@ -287,6 +287,21 @@ class Daemon:
         # ungated introspection - control gates input, not reads
         return await self._gov(req).read_content(int(req["tab"]))
 
+    async def cmd_elements(self, req):
+        # ungated introspection: interactive elements + stable indices
+        return await self._gov(req).list_elements(int(req["tab"]))
+
+    async def cmd_click_at(self, req):
+        return await self._gov(req).click_element_at(int(req["tab"]),
+                                                     int(req["index"]))
+
+    async def cmd_downloads(self, req):
+        name = req["name"]
+        ddir = self.s_for(name).dir / "downloads"
+        if not ddir.exists():
+            return []
+        return sorted(p.name for p in ddir.iterdir() if p.is_file())
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="memogarden-sessions-daemon")
