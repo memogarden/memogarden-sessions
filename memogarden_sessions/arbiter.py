@@ -122,6 +122,12 @@ class Arbiter:
 
     # --------------------------------------------------------------- refusals
 
+    def refuse_dispatch(self, tab_id, reason):
+        """Public refusal for async dispatch paths (governed.py); the spike's
+        guarded() logs through this too."""
+        self._log("dispatch_refused", tab_id, actor="agent", reason=reason)
+        return False
+
     def _refuse_transition(self, tab_id, actor, attempt, reason):
         self._log("transition_refused", tab_id, actor=actor,
                   attempt=attempt, reason=reason)

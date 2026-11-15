@@ -75,3 +75,21 @@ Key constraints (from RFC-013, see there for full list):
 - Control events append to `<session>/events.jsonl` in fact shape (§12.1).
 - Content-script signaling (strips/pane) works on http(s) pages; `file://`
   pages lack extension access, so no strips there (arbiter still works).
+
+### Exhibit A scenario — login + 2FA handover (the co-control prototype)
+
+```bash
+.venv/bin/python -m scenarios.exhibit_a            # interactive — you are the operator
+.venv/bin/python -m scenarios.exhibit_a --auto     # operator steps scripted (mechanism smoke)
+```
+
+A mock bank (`scenarios/bank_mock.py`, local, credential-free: any non-empty
+login, any 6-digit code) + a scripted agent exercising the daemon's agent
+work verbs: `navigate`/`fill`/`click` (**gated** — refused on operator-held
+tabs, `dispatch_refused` logged) and `content` (**ungated** introspection:
+control gates input, not reads). The full handover loop: agent works the
+login → releases at the 2FA wall → you type the code → `grant` back →
+agent finishes. These verbs are PROVISIONAL — the scenario exists to decide
+what the real agent API keeps. `AgentClient` (`memogarden_sessions/agent_client.py`)
+carries no operator verbs by construction: agents request and yield;
+grant/commandeer are operator-only.

@@ -241,6 +241,22 @@ class Daemon:
     async def cmd_release(self, req):
         return self._gov(req).arbiter.agent_release(int(req["tab"]))
 
+    # ---- agent work verbs (gated: agent dispatch on agent-held tabs only) ----
+
+    async def cmd_navigate(self, req):
+        return await self._gov(req).agent_navigate(int(req["tab"]), req["url"])
+
+    async def cmd_fill(self, req):
+        return await self._gov(req).agent_fill(
+            int(req["tab"]), req["selector"], req.get("value", ""))
+
+    async def cmd_click(self, req):
+        return await self._gov(req).agent_click(int(req["tab"]), req["selector"])
+
+    async def cmd_content(self, req):
+        # ungated introspection - control gates input, not reads
+        return await self._gov(req).read_content(int(req["tab"]))
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="memogarden-sessions-daemon")

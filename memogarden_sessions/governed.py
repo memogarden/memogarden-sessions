@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from memogarden_sessions.arbiter import Arbiter
+from memogarden_sessions.arbiter import AGENT, Arbiter
 from memogarden_sessions.runtime import sigterm_and_wait
 from memogarden_sessions.store import Session, cmdline_contains
 
@@ -168,6 +168,84 @@ class GovernedSession:
             except Exception:
                 pass
             self.context = None
+
+    # ------------------------------------------------- agent work surface
+
+    def page_for(self, tab_id):
+        page = self.pages.get(tab_id)
+        if page is None:
+            raise RuntimeError("no tab %r in this session" % tab_id)
+        return page
+
+    async def agent_dispatch(self, tab_id, coro_fn, description):
+        """Gated agent dispatch, async form of Arbiter.guarded: runs
+        coro_fn() iff the tab is agent-held; refuses + logs otherwise."""
+        t = self.arbiter.tabs.get(tab_id)
+        if t is None or t.state != AGENT:
+            return self.arbiter.refuse_dispatch(
+                tab_id, "held by %s" % (t.state if t else "nobody"))
+        await coro_fn()
+        return True
+
+    async def agent_navigate(self, tab_id, url):
+        page = self.page_for(tab_id)
+
+        async def action():
+            await page.goto(url, wait_until="load")
+
+        return await self.agent_dispatch(tab_id, action,
+                                         "navigate " + url[:40])
+
+    async def agent_fill(self, tab_id, selector, value):
+        page = self.page_for(tab_id)
+
+        async def action():
+            # Runtime path (direct DOM) - pane-safe by design
+            await page.evaluate(
+                """(cfg) => {
+                    const el = document.querySelector(cfg.sel);
+                    if (!el) throw new Error('no element ' + cfg.sel);
+                    el.focus();
+                    el.value = cfg.val;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                }""",
+                {"sel": selector, "val": value},
+            )
+
+        return await self.agent_dispatch(tab_id, action, "fill " + selector)
+
+    async def agent_click(self, tab_id, selector):
+        page = self.page_for(tab_id)
+
+        async def action():
+            await page.evaluate(
+                """(cfg) => {
+                    const el = document.querySelector(cfg.sel);
+                    if (!el) throw new Error('no element ' + cfg.sel);
+                    el.click();
+                }""",
+                {"sel": selector},
+            )
+            # a click often navigates; settle so subsequent reads/acts
+            # see the new page instead of racing it
+            try:
+                await page.wait_for_load_state("load", timeout=8000)
+            except Exception:
+                pass
+
+        return await self.agent_dispatch(tab_id, action, "click " + selector)
+
+    async def read_content(self, tab_id):
+        """Introspection - deliberately UNGATED: control gates input,
+        not reads (RFC-013 §5)."""
+        page = self.page_for(tab_id)
+        try:
+            title = await page.title()
+            text = await page.evaluate(
+                "() => document.body ? document.body.innerText.slice(0, 4000) : ''")
+            return {"title": title, "url": page.url, "text": text}
+        except Exception as exc:
+            return {"error": str(exc)}
 
     # ------------------------------------------------------------------ tabs
 
