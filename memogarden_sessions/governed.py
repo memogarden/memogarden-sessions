@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import re
 import time
 from pathlib import Path
 
 from memogarden_sessions.arbiter import AGENT, Arbiter
 from memogarden_sessions.runtime import sigterm_and_wait
-from memogarden_sessions.store import Session, cmdline_contains
+from memogarden_sessions.store import Session, cmdline_contains, _now_iso
 
 EXTENSION_DIR = Path(__file__).resolve().parent / "extension"
 
@@ -238,17 +239,51 @@ class GovernedSession:
                 pass
 
     async def _save_download(self, download):
-        """Downloads land in the session's own dir - the custody-side
-        precursor of the RFC-013 §8 downloads->Soil path."""
+        """Downloads land in the session's own dir, with the provenance the
+        Core drain needs (RFC-013 §8 / ingestion register C1): a
+        download_captured event carries origin URL, capture time, who held
+        the downloading tab, size and content type. The drain folds this
+        into the Attachment fact's metadata (D2), so nothing here needs to
+        reach Core - cache semantics: this dir drains and empties."""
         ddir = self.s.dir / "downloads"
         ddir.mkdir(parents=True, exist_ok=True)
         name = download.suggested_filename or "download"
         try:
             await download.save_as(str(ddir / name))
-            print("[daemon] download captured: %s" % name, flush=True)
         except Exception as exc:
             print("[daemon] download capture failed (%s): %s" % (name, exc),
                   flush=True)
+            return
+        try:
+            size = (ddir / name).stat().st_size
+        except OSError:
+            size = None
+        try:
+            url = download.url
+        except Exception:
+            url = None
+        mime = mimetypes.guess_type(name)[0]
+        manifest = self.s.read_manifest()
+        self.arbiter.emit(
+            "download_captured",
+            actor=self._download_controller(download),
+            filename=name, url=url, size=size, content_type=mime,
+            captured_at=_now_iso(),
+            session=self.s.name, machine=manifest.get("machine"))
+        print("[daemon] download captured: %s" % name, flush=True)
+
+    def _download_controller(self, download) -> str:
+        """Who held the tab that started this download (operator/agent);
+        'unknown' if the page is no longer registered."""
+        try:
+            page = download.page
+        except Exception:
+            return "unknown"
+        for tab_id, p in self.pages.items():
+            if p is page:
+                control = self.arbiter.tabs.get(tab_id)
+                return control.state if control else "unknown"
+        return "unknown"
 
     async def inspect_listeners(self, tab_id, selector):
         """DevTools-grade introspection: event listeners attached to the

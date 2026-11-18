@@ -51,7 +51,26 @@ class Arbiter:
         self.tabs = {}
         self.event_log = Path(event_log)
         self.on_transition = on_transition
-        self._seq = 0
+        # Seq continues across daemon restarts: the Core drain (RFC-013
+        # ingestion register, item B4) watermarks events by per-session
+        # seq, so a reset would replay already-drained history.
+        self._seq = self._last_seq()
+
+    def _last_seq(self) -> int:
+        """Highest seq already in the log (0 for a fresh file)."""
+        if not self.event_log.exists():
+            return 0
+        seq = 0
+        with self.event_log.open() as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    seq = max(seq, int(json.loads(line).get("seq", 0)))
+                except ValueError:
+                    continue
+        return seq
 
     # ------------------------------------------------------------------ setup
 
@@ -154,6 +173,21 @@ class Arbiter:
         return True
 
     # ------------------------------------------------------------- event log
+
+    def emit(self, event, actor=None, **fields):
+        """Append a SESSION-LEVEL lifecycle event (no tab): RFC-013
+        lifecycle_facts vocabulary - download_captured, and later
+        session_opened/dehydrated and friends. Same envelope as control
+        events minus tab/label/from/to."""
+        self._seq += 1
+        rec = {"ts": round(time.time(), 3), "seq": self._seq, "event": event}
+        if actor:
+            rec["actor"] = actor
+        rec.update(fields)
+        with self.event_log.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print("  [%03d] %s" % (self._seq, event), flush=True)
+        return rec
 
     def _log(self, event, tab_id, actor, frm=None, to=None, **extra):
         self._seq += 1
