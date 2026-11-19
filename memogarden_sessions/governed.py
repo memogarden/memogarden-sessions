@@ -159,6 +159,18 @@ def _label_for(url: str) -> str:
     return (tail or "tab")[:24]
 
 
+# Visit-history edge policy (ingestion register C3, pass-3 defaults): the
+# browser's own chrome and blank tabs are not visits; everything else
+# counts — SPA route changes included (framenavigated fires for them),
+# reloads kept (facts are observations), full URLs incl. query strings.
+SKIP_URL_PREFIXES = ("chrome://", "chrome-error://", "about:", "devtools://",
+                     "view-source:", "edge:")
+
+
+def _visitable_url(url: str) -> bool:
+    return bool(url) and not url.startswith(SKIP_URL_PREFIXES)
+
+
 class GovernedSession:
     """One live browser governed by an arbiter. Created per `open`."""
 
@@ -646,7 +658,47 @@ class GovernedSession:
         self.pages[tab_id] = page
         self.arbiter.register_tab(tab_id, _label_for(page.url))
         page.on("close", lambda _page, t=tab_id: self._drop(t))
+        # Visit history (register C3): restored-session tabs never fire
+        # page events, so their reopening URL is recorded here at adoption;
+        # subsequent navigations arrive via the frame hook below.
+        page.on("framenavigated",
+                lambda frame, p=page, t=tab_id: self._on_frame_navigated(p, t, frame))
+        url = page.url
+        if _visitable_url(url):
+            asyncio.ensure_future(
+                self._emit_visit(page, time.time(), url, "unknown"))
         await self.refresh_tab(tab_id)
+
+    def _on_frame_navigated(self, page, tab_id, frame):
+        """Main-frame navigations only — the visit unit is the page, not
+        its iframes (bank login widgets live in frames and must not
+        pollute history)."""
+        if frame is not page.main_frame:
+            return
+        url = frame.url
+        if not _visitable_url(url):
+            return
+        control = self.arbiter.tabs.get(tab_id)
+        actor = control.state if control else "unknown"
+        asyncio.ensure_future(self._emit_visit(page, time.time(), url, actor))
+
+    async def _emit_visit(self, page, nav_ts, url, actor):
+        """Append a page_visited lifecycle event (register C3: per-
+        navigation PageVisit feedstock). Title is read after a short
+        stabilization — cross-document loads settle, same-document
+        (SPA) returns immediately; failures leave title None."""
+        title = None
+        try:
+            await asyncio.wait_for(
+                page.wait_for_load_state("domcontentloaded"), timeout=3)
+            title = await page.title()
+        except Exception:
+            pass
+        manifest = self.s.read_manifest()
+        self.arbiter.emit(
+            "page_visited", actor=actor, url=url, title=title,
+            visited_at=_now_iso(), nav_ts=round(nav_ts, 3),
+            session=self.s.name, machine=manifest.get("machine"))
 
     def _drop(self, tab_id):
         if tab_id in self.pages:
