@@ -35,6 +35,7 @@ from memogarden_sessions.arbiter import AGENT
 from memogarden_sessions.governed import GovernedSession
 from memogarden_sessions.runtime import find_browser_pid
 from memogarden_sessions.store import Session, default_root, list_sessions
+from memogarden_sessions.trigger import maybe_trigger_after_close
 
 SOCK_NAME = "daemon.sock"
 PID_NAME = "daemon.pid"
@@ -161,6 +162,7 @@ class Daemon:
         self.stopping = True
 
     async def _shutdown(self):
+        closed = []
         for name, gov in list(self.gov.items()):
             try:
                 await gov.close()
@@ -168,9 +170,18 @@ class Daemon:
                 s.purge_cache()
                 s.mark_clean_exit()
                 s.mark_dehydrated()
+                closed.append(name)
             except Exception as exc:
                 print("[daemon] error closing %s: %s" % (name, exc), flush=True)
         self.gov.clear()
+        # Post-close drain trigger (D-2): ask MemoGarden to run the
+        # sessions provider now; fire-and-forget, heartbeat is the
+        # fallback. Never blocks shutdown (INV-4).
+        if closed:
+            try:
+                await maybe_trigger_after_close(self.root, closed)
+            except Exception as exc:
+                print("[daemon] drain trigger error: %s" % exc, flush=True)
         for path in (_sock_path(self.root), self.root / PID_NAME):
             try:
                 path.unlink()
@@ -250,6 +261,12 @@ class Daemon:
         freed = s.purge_cache()
         s.mark_clean_exit()
         s.mark_dehydrated()
+        # Post-close drain trigger (D-2): fire-and-forget, never blocks
+        # the close reply (INV-4); heartbeat is the fallback.
+        try:
+            await maybe_trigger_after_close(self.root, [name])
+        except Exception as exc:
+            print("[daemon] drain trigger error: %s" % exc, flush=True)
         return {"cache_reclaimed": freed}
 
     async def cmd_status(self, req):
