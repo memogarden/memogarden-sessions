@@ -289,6 +289,26 @@ def test_late_reply_does_not_kill_bridge(tmp_path, monkeypatch):
     asyncio.run(main())
 
 
+def test_control_changed_event_syncs_arbiter(tmp_path):
+    """Shell broadcast (operator-UI control) syncs the daemon mirror."""
+    d = BridgeDaemon()
+    conn = BridgeConnection("x", d.arbiter)
+
+    # operator granted from the tab UI: shell broadcasts the new state
+    conn._handle_event({"type": "event", "event": "control_changed",
+                        "tab": 1, "state": AGENT, "action": "grant"})
+    assert d.arbiter.check("x", 1) == AGENT
+
+    # unknown states are ignored (mirror never poisoned)
+    conn._handle_event({"type": "event", "event": "control_changed",
+                        "tab": 2, "state": "weird"})
+    assert d.arbiter.check("x", 2) == OPERATOR
+
+    # tab closed drops the mirror entry
+    conn._handle_event({"type": "event", "event": "tab_closed", "tab": 1})
+    assert d.arbiter.check("x", 1) == OPERATOR
+
+
 def test_frame_stream_roundtrip():
     fs = FrameStream()
     payload = encode_frame({"a": 1}) + encode_frame({"b": "x" * 10})

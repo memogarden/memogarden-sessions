@@ -67,8 +67,13 @@ class BridgeAgent:
 
     # ---- control: request and yield only ----
 
-    def request_tab(self, session: str, tab: int) -> dict:
-        return self._call("request_tab", session=session, tab=tab)
+    def request_tab(self, session: str, tab: int, reason: str | None = None) -> dict:
+        """Request control of a tab. `reason` surfaces to the operator in
+        the tab UI (hover + grant flow) — always say why you want it."""
+        params = {"session": session, "tab": tab}
+        if reason:
+            params["reason"] = reason
+        return self._call("request_tab", **params)
 
     def release(self, session: str, tab: int) -> dict:
         return self._call("release", session=session, tab=tab)
@@ -90,7 +95,7 @@ if __name__ == "__main__":
     if verb == "tabs":
         print(json.dumps(a.tabs(session), indent=2))
     elif verb == "request_tab":
-        print(json.dumps(a.request_tab(session, int(args[1]))))
+        print(json.dumps(a.request_tab(session, int(args[1]), args[2] if len(args) > 2 else None)))
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
     elif verb == "snapshot":

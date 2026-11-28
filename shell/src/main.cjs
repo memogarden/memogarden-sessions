@@ -189,7 +189,18 @@ async function main() {
   // The initial tabs.push() may fire before the renderer finished loading
   // (send-before-subscribe race) — re-push once the chrome UI is live.
   win.webContents.on('did-finish-load', () => tabs.push());
-  surface.ipc.handle('chrome:invoke', (_e, action, args) => tabs.handle(action, args || {}));
+  surface.ipc.handle('chrome:invoke', (_e, action, args) => {
+    // Operator control verbs from the tab UI (grant ✓ / commandeer): the
+    // shell applies them locally (state authority + single writer) and
+    // broadcasts control_changed so the daemon's arbiter mirror syncs.
+    if (action === 'grant_tab') {
+      return bridge.operatorControl(args.id, 'grant', args.reason);
+    }
+    if (action === 'commandeer_tab') {
+      return bridge.operatorControl(args.id, 'commandeer', args.reason || 'operator took back');
+    }
+    return tabs.handle(action, args || {});
+  });
 
   // Accelerators (menu auto-hidden on Linux; accelerators still fire).
   surface.menu.set(surface.menu.build([

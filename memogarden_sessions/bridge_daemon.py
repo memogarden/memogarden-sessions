@@ -171,9 +171,7 @@ class BridgeConnection:
                         if not fut.done():
                             fut.set_result(frame)
                     elif frame.get("type") == "event":
-                        ev = frame.get("event")
-                        if ev == "tab_closed":
-                            self.arbiter.drop_tab(self.session, frame.get("tab"))
+                        self._handle_event(frame)
         except Exception:
             pass
         self.reader = self.writer = None
@@ -185,6 +183,20 @@ class BridgeConnection:
     # per-verb budgets (seconds) — trusted typing later runs longer, so
     # timeouts are per-verb, not one-size
     VERB_TIMEOUTS = {"snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0, "tabs": 5.0, "control": 5.0, "emit-fact": 5.0}
+
+    def _handle_event(self, frame: dict) -> None:
+        """Shell-pushed events: tab lifecycle + control mirror sync."""
+        ev = frame.get("event")
+        if ev == "tab_closed":
+            self.arbiter.drop_tab(self.session, frame.get("tab"))
+        elif ev == "control_changed":
+            # operator-initiated transitions happen shell-side (tab UI
+            # buttons) and broadcast here — the arbiter mirror syncs so
+            # agent gating stays correct
+            t = frame.get("tab")
+            st = frame.get("state")
+            if t is not None and st in (OPERATOR, PENDING, AGENT):
+                self.arbiter.tabs[(self.session, t)] = st
 
     async def request(self, verb: str, params: dict, timeout: float | None = None) -> dict:
         timeout = timeout or self.VERB_TIMEOUTS.get(verb, 10.0)

@@ -20,7 +20,7 @@ class Tabs {
     this.sessionName = sessionName;
     this.machine = machine;
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
-    this.controls = new Map(); // id -> 'operator'|'pending'|'agent' (§12.1 mirror)
+    this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
     this.nextId = 1;
     this.activeId = null;
     win.on('resize', () => this.layout());
@@ -165,11 +165,22 @@ class Tabs {
 
   // ---- §12.1 control mirror (bridged from the daemon's arbiter) ----
 
-  controlOf(id) { return this.controls.get(id) || 'operator'; }
+  controlOf(id) {
+    const c = this.controls.get(id);
+    return (typeof c === 'string') ? c : (c ? c.state : 'operator');
+  }
 
-  setControl(id, state) {
+  controlMeta(id) {
+    const c = this.controls.get(id);
+    if (!c || typeof c === 'string') return { state: c || 'operator', reason: null };
+    return { state: c.state, reason: c.reason || null };
+  }
+
+  setControl(id, state, reason) {
     if (!this.views.has(id)) return;
-    this.controls.set(id, state);
+    const prev = this.controls.get(id);
+    const prevReason = prev && typeof prev === 'object' ? prev.reason : undefined;
+    this.controls.set(id, { state, reason: state === 'pending' ? (reason || prevReason) : undefined });
     this.push();
   }
 
@@ -186,13 +197,15 @@ class Tabs {
     for (const t of this.views.values()) {
       let url = null;
       try { url = t.view.webContents.getURL() || null; } catch {}
+      const meta = this.controlMeta(t.id);
       tabs.push({
         id: t.id,
         title: t.title || url || 'New tab',
         url,
         loading: t.loading,
         active: t.id === this.activeId,
-        control: this.controlOf(t.id),
+        control: meta.state,
+        controlReason: meta.reason,
       });
     }
     return { tabs, activeId: this.activeId, session: this.sessionName };
@@ -299,7 +312,7 @@ class Tabs {
     const byId = new Map(state.tabs.map((t) => [t.id, t]));
     const chromeTabs = state.tabs.map((t) => ({
       id: t.id, title: t.title, url: t.url, loading: t.loading,
-      active: t.active, control: t.control,
+      active: t.active, control: t.control, controlReason: t.controlReason,
       favicon: (byId.get(t.id) ? this.views.get(t.id).favicon : null),
     }));
     this.chromeSend({ tabs: chromeTabs, activeId: this.activeId, session: this.sessionName });

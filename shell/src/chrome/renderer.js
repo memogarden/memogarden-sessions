@@ -18,9 +18,12 @@ function render() {
     el.className = 'tab' + (t.active ? ' active' : '')
       + (t.control === 'agent' ? ' agent-held' : '')
       + (t.control === 'pending' ? ' pending-request' : '');
-    el.title = t.control === 'agent' ? 'Held by agent (commandeer to take back)'
-      : t.control === 'pending' ? 'Agent requesting control (grant via: terrarium grant)'
-      : '';
+    // mouseover context (native tooltip): control state + the agent's reason
+    el.title = t.control === 'agent'
+      ? 'Held by agent' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (⬅ takes it back, reason required)'
+      : t.control === 'pending'
+        ? 'Agent requests control' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (✓ grants, from your side)'
+        : '';
     el.onclick = () => window.terrarium.invoke('activate', { id: t.id });
 
     if (t.favicon) {
@@ -33,6 +36,32 @@ function render() {
     label.textContent = (t.loading ? '⏳ ' : '') + tag + (t.title || 'New tab');
     el.appendChild(label);
 
+    // pending: ✓ grant button — one click hands the tab to the agent
+    if (t.control === 'pending') {
+      const g = document.createElement('button');
+      g.className = 'ctl grant';
+      g.textContent = '✓';
+      g.title = 'Grant control to the agent';
+      g.onclick = (e) => {
+        e.stopPropagation();
+        window.terrarium.invoke('grant_tab', { id: t.id });
+      };
+      el.appendChild(g);
+    }
+
+    // agent-held: ⬅ commandeer button — opens the inline reason input
+    if (t.control === 'agent') {
+      const c = document.createElement('button');
+      c.className = 'ctl commandeer';
+      c.textContent = '⬅';
+      c.title = 'Commandeer (take back — reason required)';
+      c.onclick = (e) => {
+        e.stopPropagation();
+        openCommandeer(t.id);
+      };
+      el.appendChild(c);
+    }
+
     const x = document.createElement('button');
     x.className = 'x';
     x.textContent = '×';
@@ -44,7 +73,41 @@ function render() {
   }
 
   const active = state.tabs.find((t) => t.active);
-  if (document.activeElement !== omni && active) omni.value = active.url || '';
+  if (document.activeElement !== omni && active && document.activeElement !== reasonInput) omni.value = active.url || '';
+}
+
+// ---- commandeer reason input (inline row; sandboxed renderers have no prompt()) ----
+const reasonRow = document.createElement('div');
+reasonRow.id = 'reason-row';
+reasonRow.style.display = 'none';
+const reasonInput = document.createElement('input');
+reasonInput.id = 'reason-input';
+reasonInput.placeholder = 'Reason for commandeering (Enter = take back, Esc = cancel)';
+reasonRow.appendChild(reasonInput);
+document.getElementById('toolbar').after(reasonRow);
+let commandeerTarget = null;
+
+function openCommandeer(tabId) {
+  commandeerTarget = tabId;
+  reasonRow.style.display = 'flex';
+  reasonInput.value = '';
+  reasonInput.focus();
+}
+
+reasonInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && commandeerTarget != null) {
+    const reason = reasonInput.value.trim() || 'operator took back';
+    window.terrarium.invoke('commandeer_tab', { id: commandeerTarget, reason });
+    closeReason();
+  } else if (e.key === 'Escape') {
+    closeReason();
+  }
+});
+
+function closeReason() {
+  commandeerTarget = null;
+  reasonRow.style.display = 'none';
+  reasonInput.value = '';
 }
 
 document.getElementById('newtab').onclick = () => window.terrarium.invoke('new_tab', {});

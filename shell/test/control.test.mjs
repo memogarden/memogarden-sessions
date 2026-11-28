@@ -145,6 +145,48 @@ test('bridge: tabs/snapshot/content/fill gating + emit-fact whitelist, over the 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('operatorControl: UI-initiated grant/commandeer — local transition, fact, control_changed broadcast', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-opctl-'));
+  const controls = new Map([[1, 'operator']]);
+  const log = new EventLog(tmp, 0, 's', 'm');
+  const b = startBridge(tmp, controls, log);
+  await new Promise((r) => setTimeout(r, 120));
+  const sock = net.connect(path.join(tmp, 'shell.sock'));
+  const frames = [];
+  sock.on('data', createFrameSplitter((f) => frames.push(f)));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // operator grants from the tab UI while pending: ok, fact emitted, broadcast sent
+  await req(sock, 'control', { tab: 1, action: 'request', actor: 'agent', reason: 'fill the form' });
+  const g = b.operatorControl(1, 'grant');
+  assert.equal(g.state, 'agent');
+  await new Promise((r) => setTimeout(r, 150)); // broadcast lands async on the socket
+  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const grant = lines.find((r) => r.event === 'operator_grant');
+  assert.ok(grant, 'operator_grant fact emitted');
+  assert.equal(grant.actor, 'operator');
+  assert.ok(frames.some((f) => f.type === 'event' && f.event === 'control_changed' && f.state === 'agent'),
+    'control_changed broadcast for the daemon mirror sync');
+
+  // UI commandeer with reason: fact carries it, tab returns to operator
+  const c = b.operatorControl(1, 'commandeer', 'I need the tab');
+  assert.equal(c.state, 'operator');
+  await new Promise((r) => setTimeout(r, 150));
+  const lines2 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const cmd = lines2.find((r) => r.event === 'operator_commandeer');
+  assert.equal(cmd.reason, 'I need the tab');
+
+  // invalid UI action (grant while operator) refuses with a fact
+  try { b.operatorControl(1, 'grant'); throw new Error('should refuse'); }
+  catch (e) { assert.match(e.message, /requires pending/); }
+  const lines3 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines3.some((r) => r.event === 'transition_refused'));
+
+  sock.destroy();
+  b.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test('FACT_WHITELIST is exactly the §12.1 set', () => {
   assert.deepEqual([...FACT_WHITELIST].sort(), [
     'agent_release', 'agent_request', 'dispatch_refused',

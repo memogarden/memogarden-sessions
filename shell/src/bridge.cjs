@@ -123,18 +123,7 @@ class Bridge {
       case 'control': {
         // The daemon arbiter's decision: mirror state + emit the §12.1 fact
         const { tab, action, actor, reason } = params;
-        const cur = this.tabs.controlOf(tab);
-        const t = transition(cur, action, actor);
-        this.log.emit(t.event, {
-          tab, actor,
-          reason: reason || (t.ok ? undefined : t.reason),
-          from: t.ok ? cur : undefined,
-          to: t.ok ? t.state : undefined,
-          session: this.sessionName, machine: this.machine,
-        });
-        if (t.ok) this.tabs.setControl(tab, t.state);
-        if (!t.ok) { const e = new Error(t.reason); e.refused = true; throw e; }
-        return { state: t.state, event: t.event };
+        return this.applyControl(tab, action, actor, reason, { broadcast: false });
       }
       case 'emit-fact': {
         const { event, fields = {} } = params;
@@ -144,6 +133,38 @@ class Bridge {
       }
       default: throw new Error('unknown verb ' + verb);
     }
+  }
+
+  /**
+   * Apply a §12.1 transition shell-side. Daemon-initiated control requests
+   * come through route('control') with broadcast:false (the daemon already
+   * mirrored its own arbiter). OPERATOR-INITIATED control (tab UI buttons)
+   * calls operatorControl(): the shell is the state authority + single
+   * custody writer, and the daemon's arbiter mirror syncs from the
+   * control_changed broadcast.
+   */
+  applyControl(tab, action, actor, reason, { broadcast }) {
+    const cur = this.tabs.controlOf(tab);
+    const t = transition(cur, action, actor);
+    this.log.emit(t.event, {
+      tab, actor,
+      reason: reason || (t.ok ? undefined : t.reason),
+      from: t.ok ? cur : undefined,
+      to: t.ok ? t.state : undefined,
+      session: this.sessionName, machine: this.machine,
+    });
+    if (t.ok) {
+      this.tabs.setControl(tab, t.state, action === 'request' ? reason : undefined);
+      if (broadcast) {
+        this.broadcast({ type: 'event', event: 'control_changed', tab, state: t.state, action, actor });
+      }
+    }
+    if (!t.ok) { const e = new Error(t.reason); e.refused = true; throw e; }
+    return { state: t.state, event: t.event };
+  }
+
+  operatorControl(tab, action, reason) {
+    return this.applyControl(tab, action, 'operator', reason, { broadcast: true });
   }
 
   /** Shell-side gating (defense in depth — the arbiter already decided). */
