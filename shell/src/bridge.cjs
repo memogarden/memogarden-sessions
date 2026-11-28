@@ -70,6 +70,9 @@ class Bridge {
       conn.on('data', createFrameSplitter((frame) => { if (frame && frame.type === 'req') this.handleReq(frame, conn); }));
       conn.on('error', () => {});
       conn.on('close', () => this.conns.delete(conn));
+      // The connecting daemon owns arbitration: reset the mirror (a fresh
+      // arbiter knows nothing of grants made under a previous daemon).
+      this.tabs.resetControls();
       try { conn.write(encodeFrame({ type: 'event', event: 'hello', session: this.sessionName })); } catch {}
     });
     this.server.listen(this.socketPath);

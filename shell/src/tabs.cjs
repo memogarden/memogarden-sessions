@@ -173,6 +173,13 @@ class Tabs {
     this.push();
   }
 
+  /** A newly connected daemon owns arbitration — a fresh arbiter knows
+   *  nothing of old grants, so the mirror resets to operator on hello. */
+  resetControls() {
+    this.controls.clear();
+    this.push();
+  }
+
   /** Tab summaries for the daemon/agent (push() reuses this). */
   list() {
     const tabs = [];
