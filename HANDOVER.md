@@ -19,6 +19,23 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 - Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
   verb surface + resolved/remaining gaps).
 
+## Terrarium — slice 3a (2026-11-28, main @ a44ce7f): control plane LIVE
+
+The agent control plane is live: `bridge_daemon.py` (daemon.sock + Arbiter,
+repo-resident — run `python3 -m memogarden_sessions.bridge_daemon` from the
+worktree; daemon restart costs NOTHING, it owns no browser handles) +
+shell bridge (`shell/src/bridge.cjs`, per-session 0600 unix socket) +
+`bridge_agent.py` (agent verbs: request/snapshot/fill/click/content/release —
+NO operator verbs by construction) + CLI control verbs (tabs/request/grant/
+commandeer/release/snapshot/content/fill/click). Verified live: request →
+amber blink → grant → green → snapshot/fill/click → release → §12.1 facts
+in events.jsonl. Timeouts: per-verb (10s default) at daemon AND shell;
+late replies never poison the connection. Daemon connect resets the shell
+control mirror. Slice-3b queue: ghost-tab guard (requests against stale ids
+must be refused — agent must re-list tabs after restore), agent withdraw
+(pending→operator), soft lock (before-input-event), trusted typing (M3 gate),
+MCP adapter, downloads→Core, renderer-gone handling.
+
 ## Terrarium — slice 1 (2026-11-28, main @ 0d61818)
 
 The Electron session shell exists: `shell/` (Node, electron pinned 45.5.0).
