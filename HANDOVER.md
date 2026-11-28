@@ -1,8 +1,10 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
 Debrief for the next session picking this up. Design of record:
-[RFC-013](../plan/rfc_013_browser_session_host_v1.md) + §12 spike findings +
-§12.6 deferred list. Verb surface schema: [schemas/sessions.yaml](../schemas/sessions.yaml)
+[RFC-013](../plan/rfc_013_browser_session_host_v1.md) — design kernel only
+since 2026-11-28 (§12 carries decisions; the spike *mechanics* it used to
+carry live in the "Spike mechanics" section below). Verb surface schema:
+[schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
 ## Where things stand
@@ -59,6 +61,51 @@ Debrief for the next session picking this up. Design of record:
    invisible to main-frame `content` reads. The snapshot verb (all frames)
    is the answer; verify it on DBS next session.
 
+## Spike mechanics (parked from RFC-013 §12 — 2026-11-28 doc-layering split)
+
+The RFC keeps the design kernel (§12: vocabulary, tab-strip-only ruling,
+soft-lock invariant, dispatch-path principle, base-browser constraint);
+the how-to lives here.
+
+### Signaling (companion extension, `extension/`)
+
+- MV3 extension, `tabGroups` API: agent-held = green group **"🤖 agent"**,
+  pending request = blinking yellow **"🤖 request"** (550 ms
+  `tabGroups.update` color toggle — the blink also keeps the MV3 service
+  worker alive), operator-held = ungrouped/undecorated.
+- Daemon→extension bridge: the daemon writes
+  `document.documentElement.dataset.mgControl` via CDP; the content
+  script polls the shared DOM (isolated worlds do **not** share `window` —
+  DOM attributes do) and wakes the service worker, which owns the
+  tabGroups APIs.
+- Extension-load probe must be **functional**: content.js sets
+  `data-mg-bridge` on `documentElement`, and the daemon reads that via
+  CDP. `context.service_workers` is a timing-sensitive blindspot — MV3
+  workers may predate CDP attach and never appear in the listing (false
+  negative).
+- Signaling evolution (why it ended here): page badges rejected (obscured
+  page visuals) → favicon dots rejected (Chrome never reverts a tab icon
+  when the injected `<link rel=icon>` is removed — stale green dots
+  lingered after commandeer) → tab-strip groups (works; the strip itself
+  is NOT scriptable via CDP — the launch-loaded extension is the only
+  composition-safe hook).
+- Playwright default args include `--disable-extensions`, yet
+  `--load-extension` extensions still load (the 1Password sign-in tab was
+  the live proof) — do not "fix" that flag combo.
+- Branded chrome-stable silently blocks `--load-extension` →
+  disqualified; open builds only (RFC-013 §12.5).
+
+### Soft lock + commandeer toast
+
+- The transparent pane intercepts Input-domain events (the physical
+  path) — so agent dispatch on locked tabs must use the Runtime path
+  (direct DOM: `evaluate` set value + `el.click()`); the daemon chooses
+  the dispatch path per control state (RFC-013 §12.4).
+- The in-browser Commandeer button sets `window.__mg_commandeer_request`;
+  the daemon polls it (a ~0.5 s loop over agent-held pages — the
+  toast-commandeer polling added to `daemon.py`). The button has never
+  yet been clicked live in a governed session (open item 5).
+
 ## Gotchas for the next agent
 
 - Daemon serves the ROOT its env points at. CLI commands without
@@ -87,8 +134,11 @@ Debrief for the next session picking this up. Design of record:
    "I'm done, take over" affordance (user explicitly deferred; UI + protocol).
 5. **Toast-button live verification** — committed (daemon polls the pane
    flag every 0.5s) but never clicked in a live governed session.
-6. Parked: Blink+V8 custom shell (user's long-term ambition, tension with
-   the §3 never-fork guardrail — recorded, not adopted).
+6. Custom-shell ambition — now recorded as RFC-013 **§13 tentative
+   shell-layering lens + §13.8 substrate steer** (Electron-class embedder
+   first, PySide6/QtWebEngine the noted substitute; the never-fork
+   guardrail survives reinterpreted as never fork the *engine*). The
+   §12.2 companion extension retires in any shell.
 
 ## Commands cheat sheet
 
