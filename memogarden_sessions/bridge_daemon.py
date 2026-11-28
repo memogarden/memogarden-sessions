@@ -78,7 +78,10 @@ class Arbiter:
             await self._refuse(session, tab, actor, reason)
             return False, cur, reason
         self.tabs[key] = t["to"]
-        await self._emit_maybe(session, t["event"], {"tab": tab, "actor": actor})
+        # NO success-fact emission here: the 'control' verb the caller sends
+        # to the shell makes the shell emit the §12.1 fact (single custody
+        # writer, one copy). Emission on this side would duplicate it
+        # (found live 2026-11-28: grant/release landed twice).
         return True, t["to"], None
 
     async def _refuse(self, session: str, tab: int, actor: str, reason: str) -> None:

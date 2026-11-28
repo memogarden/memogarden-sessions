@@ -49,10 +49,9 @@ def test_request_grant_release_happy_path():
 
     out = asyncio.run(main())
     assert [r[1] for r in out] == [PENDING, "agent", OPERATOR]
-    assert [e for (_s, e, _f) in facts] == ["agent_request", "operator_grant", "agent_release"]
-    for (_s, e, f) in facts:
-        assert f["tab"] == 1
-        assert f["actor"] in ("agent", "operator")
+    # success facts are emitted by the SHELL via the 'control' verb (single
+    # writer) — the arbiter emits only refusals; no daemon-side copies
+    assert facts == []
 
 
 def test_commandeer_from_agent_and_pending():
@@ -69,7 +68,7 @@ def test_commandeer_from_agent_and_pending():
         assert ok and state == OPERATOR
 
     asyncio.run(main())
-    assert [e for (_s, e, _f) in events].count("operator_commandeer") == 2
+    assert events == []  # successes ride the shell 'control' verb; refusals only here
 
 
 def test_actor_rules_and_refusal_facts():
