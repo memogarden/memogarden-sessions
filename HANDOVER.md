@@ -19,6 +19,19 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 - Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
   verb surface + resolved/remaining gaps).
 
+## Terrarium — slice 3a UI surface (2026-11-28, main @ 34b08cc): grant/commandeer IN the tab strip
+
+Operator control lives in the tab UI now: pending tabs show ✓ (one click
+grants) + hover tooltip with the agent's request reason; agent-held tabs
+show ⬅ which swaps the omnibox into an amber reason input (Enter/Esc —
+sandboxed renderers have no prompt(), and anything below the 76px chrome
+header renders UNDER the page's WebContentsView overlay — the omnibox slot
+is the right home). Agents pass reasons on request_tab. Architecture:
+operator-initiated control applies SHELL-side (state authority + single
+custody writer) and broadcasts control_changed; the daemon arbiter mirrors
+from it (_handle_event) — no split-brain. Verified live end-to-end: facts
+carry both reasons; post-commandeer agent dispatch refused.
+
 ## Terrarium — slice 3a (2026-11-28, main @ a44ce7f): control plane LIVE
 
 The agent control plane is live: `bridge_daemon.py` (daemon.sock + Arbiter,
