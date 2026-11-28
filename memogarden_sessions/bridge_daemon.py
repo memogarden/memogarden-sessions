@@ -163,7 +163,13 @@ class BridgeConnection:
                     break
                 for frame in fs.feed(chunk):
                     if frame.get("type") == "res" and frame.get("id") in self._pending:
-                        self._pending.pop(frame["id"]).set_result(frame)
+                        fut = self._pending.pop(frame["id"])
+                        # a reply may arrive AFTER its request timed out —
+                        # setting a cancelled future would kill this read
+                        # loop and drop the session bridge (found by the
+                        # operator's 2026-11-28 timeout question)
+                        if not fut.done():
+                            fut.set_result(frame)
                     elif frame.get("type") == "event":
                         ev = frame.get("event")
                         if ev == "tab_closed":
@@ -176,7 +182,12 @@ class BridgeConnection:
                 fut.set_exception(RuntimeError("bridge connection lost"))
         self._pending.clear()
 
-    async def request(self, verb: str, params: dict, timeout: float = 10.0) -> dict:
+    # per-verb budgets (seconds) — trusted typing later runs longer, so
+    # timeouts are per-verb, not one-size
+    VERB_TIMEOUTS = {"snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0, "tabs": 5.0, "control": 5.0, "emit-fact": 5.0}
+
+    async def request(self, verb: str, params: dict, timeout: float | None = None) -> dict:
+        timeout = timeout or self.VERB_TIMEOUTS.get(verb, 10.0)
         await self.ensure()
         self._req_id += 1
         rid = self._req_id

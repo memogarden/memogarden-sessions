@@ -15,6 +15,17 @@ const fs = require('fs');
 const net = require('net');
 const { transition, canDispatch } = require('./control.cjs');
 
+// Timeouts are per-verb and page-bound verbs race the clock (a hung
+// renderer must never wedge the bridge; a late result is discarded —
+// timeout is NOT cancellation, the action may still land in the page).
+const VERB_TIMEOUT_MS = { snapshot: 10000, content: 10000, fill: 10000, click: 10000 };
+function withTimeout(p, ms, label) {
+  return Promise.race([
+    p,
+    new Promise((_, rej) => setTimeout(() => { const e = new Error(label + ' timed out after ' + ms + 'ms'); e.timedOut = true; rej(e); }, ms)),
+  ]);
+}
+
 const FACT_WHITELIST = new Set([
   'agent_request', 'operator_grant', 'operator_commandeer', 'agent_release',
   'dispatch_refused', 'transition_refused',
@@ -96,15 +107,15 @@ class Bridge {
   async route(verb, params) {
     switch (verb) {
       case 'tabs': return this.tabs.list();
-      case 'snapshot': return this.tabs.snapshot(params.tab);
-      case 'content': return { text: await this.tabs.content(params.tab) };
+      case 'snapshot': return withTimeout(this.tabs.snapshot(params.tab), VERB_TIMEOUT_MS.snapshot, 'snapshot');
+      case 'content': return { text: await withTimeout(this.tabs.content(params.tab), VERB_TIMEOUT_MS.content, 'content') };
       case 'fill': {
         this.gate(params.tab);
-        return this.tabs.fill(params.tab, params.target, params.value);
+        return withTimeout(this.tabs.fill(params.tab, params.target, params.value), VERB_TIMEOUT_MS.fill, 'fill');
       }
       case 'click': {
         this.gate(params.tab);
-        return this.tabs.click(params.tab, params.target);
+        return withTimeout(this.tabs.click(params.tab, params.target), VERB_TIMEOUT_MS.click, 'click');
       }
       case 'control': {
         // The daemon arbiter's decision: mirror state + emit the §12.1 fact

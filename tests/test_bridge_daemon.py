@@ -235,6 +235,60 @@ def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
     asyncio.run(main())
 
 
+def test_late_reply_does_not_kill_bridge(tmp_path, monkeypatch):
+    """A reply arriving after its request timed out must NOT kill the
+    session bridge connection (operator question, 2026-11-28)."""
+    fake = FakeShell(tmp_path / "shell.sock")
+    d = BridgeDaemon()
+
+    async def main():
+        conn = BridgeConnection("x", d.arbiter)
+        conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
+        d.bridges["x"] = conn
+        await fake.start()
+        try:
+            # the fake shell answers SLOWLY (600ms) for this verb
+            fake.delay = 0.6
+
+            async def slow_client(reader, writer):
+                fs = FrameStream()
+                while True:
+                    chunk = await reader.read(65536)
+                    if not chunk:
+                        break
+                    for frame in fs.feed(chunk):
+                        if frame.get("type") != "req":
+                            continue
+                        async def reply_later(frame=frame, writer=writer):
+                            await asyncio.sleep(fake.delay)
+                            res = {"type": "res", "id": frame["id"], "ok": True,
+                                   "result": ({"tabs": [{"id": 1}], "activeId": 1, "session": "x"}
+                                              if frame["verb"] == "tabs" else {})}
+                            writer.write(encode_frame(res))
+                            await writer.drain()
+                        asyncio.ensure_future(reply_later())
+            fake._server.close()
+            await fake._server.wait_closed()
+            fake._server = await asyncio.start_unix_server(slow_client, str(fake.path))
+
+            # request times out at the daemon (5s < 600ms? no — use 0.2s budget)
+            try:
+                await conn.request("tabs", {}, timeout=0.2)
+                raise AssertionError("should have timed out")
+            except asyncio.TimeoutError:
+                pass
+            # the slow reply lands late — read loop must survive
+            await asyncio.sleep(0.8)
+            # a subsequent request still works
+            res = await conn.request("tabs", {}, timeout=2.0)
+            assert res["tabs"][0]["id"] == 1
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
 def test_frame_stream_roundtrip():
     fs = FrameStream()
     payload = encode_frame({"a": 1}) + encode_frame({"b": "x" * 10})
