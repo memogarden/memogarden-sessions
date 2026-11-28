@@ -50,7 +50,7 @@ class Tabs {
         try { wc.loadURL(entries[Math.max(0, idx)].url); } catch {}
       });
     } else if (url) {
-      try { wc.loadURL(url); } catch {}
+      wc.loadURL(url).catch((e) => this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
     }
     this.push();
     return id;
@@ -102,6 +102,15 @@ class Tabs {
   close(id) {
     const t = this.views.get(id);
     if (!t) return;
+    // The last closed tab IS the dehydrated state — snapshot its history
+    // before the view disappears, or a close-all loses every tab (found
+    // live 2026-11-28: closing all tabs serialized []).
+    if (this.views.size === 1) {
+      try {
+        const nh = t.view.webContents.navigationHistory;
+        this._lastTabs = [{ entries: nh.getAllEntries().map((e) => ({ url: e.url, title: e.title || '' })), index: nh.getActiveIndex() }];
+      } catch { this._lastTabs = this._lastTabs || []; }
+    }
     this.resolveVisit(t);
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
@@ -130,7 +139,7 @@ class Tabs {
     if (!t) return;
     const url = toURL(input);
     if (!url) return;
-    try { t.view.webContents.loadURL(url).catch(() => {}); } catch {}
+    t.view.webContents.loadURL(url).catch((e) => this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
   }
 
   back() { const t = this.active(); if (t) try { if (t.view.webContents.navigationHistory.canGoBack()) t.view.webContents.navigationHistory.goBack(); } catch {} }
@@ -160,6 +169,7 @@ class Tabs {
   }
 
   serialize() {
+    if (this.views.size === 0) return this._lastTabs || [];
     const tabs = [];
     for (const t of this.views.values()) {
       try {
