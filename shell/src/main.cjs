@@ -152,13 +152,15 @@ async function main() {
     }
   } catch {}
 
-  // Restore tabs (the dehydrated state) or open the requested URL.
+  // Restore the dehydrated tabs AND honor an incoming URL — a link click
+  // must never be swallowed by the restore branch (found live 2026-11-28:
+  // a non-empty manifest.tabs made `xdg-open <url>` restore instead of
+  // navigate). Incoming URL opens last → it is the active tab.
   const url = startUrl || process.env.TERRARIUM_START_URL || null;
   if (Array.isArray(m.tabs) && m.tabs.length) {
     for (const t of m.tabs) tabs.create(null, t);
-  } else {
-    tabs.create(url);
   }
+  if (url) tabs.create(url);
   log.emit('session_opened', { pid: process.pid });
 
   win.once('ready-to-show', () => win.show());
