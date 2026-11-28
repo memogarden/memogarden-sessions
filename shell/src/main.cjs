@@ -21,7 +21,16 @@ function flag(name) {
 
 const sessionName = flag('--mg-session');
 const root = flag('--mg-root');
-const startUrl = flag('--mg-url');
+// Chromium may reorder the spawned command line (switches first, positional
+// values moved to the tail) before/around Node's argv capture — observed
+// live 2026-11-28 (a klauncher link-click landed "New tab" instead of the
+// URL). '--mg-url' adjacency is not trustworthy: extract by scheme shape.
+const startUrl = (() => {
+  const schemeArg = (a) => typeof a === 'string' && /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(a);
+  const v = flag('--mg-url');
+  if (v && schemeArg(v)) return v;
+  return process.argv.find(schemeArg) || null;
+})();
 if (!sessionName || !root) {
   console.error('terrarium shell: --mg-session and --mg-root are required');
   process.exit(2);
@@ -80,6 +89,13 @@ async function main() {
   m.state = 'open';
   m.last_opened_at = nowIso();
   persist.writeManifest(sessionDir, m);
+
+  // One-line argv trace per boot (2026-11-28 argv-reorder diagnosis; keep —
+  // it is cheap and makes future launch-path bugs self-documenting).
+  try {
+    fs.appendFileSync(path.join(sessionDir, 'shell-argv.log'),
+      new Date().toISOString() + ' ' + JSON.stringify(process.argv) + '\n');
+  } catch {}
 
   const log = new EventLog(sessionDir, m.seq || 0, sessionName, os.hostname());
   log.onEmit = (seq) => {
