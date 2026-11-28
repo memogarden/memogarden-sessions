@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Terrarium
+GenericName=Web Browser
+Comment=memogarden-sessions — structured browsing with custody and trajectory facts
+Exec=/usr/bin/terrarium open default %u
+TryExec=/usr/bin/terrarium
+Icon=terrarium
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
+StartupWMClass=terrarium
+StartupNotify=true

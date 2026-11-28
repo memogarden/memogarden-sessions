@@ -66,20 +66,35 @@ const cmds = {
   open(name, rest) {
     if (!name) return usage();
     const d = sdir(name);
-    const m = readManifest(d);
-    if (!m) die('no such session: ' + name + ' (create it first)');
-    if (m.state === 'open' && pidReallyAlive(m.pid)) die('session already open (pid ' + m.pid + ')');
-    if (m.state === 'open') {
+    let m = readManifest(d);
+    if (!m) {
+      // Browser convenience: link-opening must never demand a prior create
+      console.log('auto-creating session ' + name);
+      cmds.create(name);
+      m = readManifest(d);
+    }
+    let forwarding = false;
+    if (m.state === 'open' && pidReallyAlive(m.pid)) {
+      forwarding = true; // second instance forwards argv to the running window and exits
+      console.error('session already open (pid ' + m.pid + ') — forwarding'
+        + (rest[0] ? ' URL to it' : ' (focusing)'));
+    } else if (m.state === 'open') {
       console.error('stale open manifest (pid ' + m.pid + ' gone) — recovering');
       m.state = 'dehydrated'; m.pid = null;
       writeManifest(d, m);
     }
-    const electronPath = require('electron'); // the npm package exports the binary path
-    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT];
+    // dev: the electron npm package exports the binary path; packaged
+    // (/usr/lib/terrarium, no node_modules): the pacman-installed dist,
+    // binary renamed so WM_CLASS / Wayland app_id derive as "terrarium".
+    const electronPath = (() => {
+      try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; }
+    })();
+    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=terrarium'];
     if (rest[0]) args.push('--mg-url', rest[0]);
     const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
     child.unref();
-    console.log('opening ' + name + ' (pid ' + child.pid + ')');
+    console.log((forwarding ? 'forwarded to ' : 'opening ') + name
+      + (forwarding ? '' : ' (pid ' + child.pid + ')'));
   },
 
   close(name) {

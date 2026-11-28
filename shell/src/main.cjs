@@ -30,6 +30,26 @@ const sessionDir = path.join(root, sessionName);
 
 surface.app.setUserData(path.join(sessionDir, 'profile'));
 
+// Browser behavior: links arriving via xdg-open while this session is
+// already open forward to the RUNNING instance as a new tab (per-session
+// lock — the lock file lives in this session's userData, so different
+// sessions still coexist as separate processes). The CLI spawns a second
+// instance for every `open`; only the first acquires the lock.
+const gotLock = surface.electron.app.requestSingleInstanceLock();
+if (!gotLock) {
+  console.error('[terrarium] session ' + sessionName + ' already open — forwarded to the running window');
+  process.exit(0);
+}
+surface.electron.app.on('second-instance', (_e, argv) => {
+  const i = argv.indexOf('--mg-url');
+  const url = i >= 0 ? argv[i + 1] : null;
+  if (url && globalThis.__terrariumTabs) {
+    globalThis.__terrariumTabs.create(url);
+  } else if (globalThis.__terrariumWin) {
+    try { globalThis.__terrariumWin.show(); } catch {}
+  }
+});
+
 let saved = false;
 surface.app.whenReady().then(() => main()).catch((e) => { console.error(e); process.exit(1); });
 
@@ -77,6 +97,7 @@ async function main() {
 
   const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname() });
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
+  globalThis.__terrariumWin = win;   // second-instance focus target
 
   custody.attach(
     surface.session.partition('persist:main'),
