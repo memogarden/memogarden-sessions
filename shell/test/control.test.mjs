@@ -50,6 +50,7 @@ function fakeTabs(controls) {
     setControl: (id, st) => controls.set(id, st),
     gate: () => {},
     list: () => ({ tabs: [{ id: 1, title: 'T', control: controls.get(1) || 'operator' }], activeId: 1, session: 's' }),
+    resetControls: () => controls.clear(),
     snapshot: async (tab) => ({ title: 'T', entries: [{ ref: 'e1', tag: 'a', name: 'link' }] }),
     content: async () => 'hello',
     fill: async (tab, target, value) => { calls.push(['fill', tab, target, value]); return { ok: true, len: value.length }; },
