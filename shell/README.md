@@ -33,6 +33,25 @@ npm run smoke                      # playwright _electron end-to-end (flashes a 
 Root: `$MEMOGARDEN_SESSIONS_ROOT` or `~/.local/share/memogarden/sessions`
 (same root as the Python daemon — layouts are compatible by design).
 
+## Keyboard shortcuts (Chromium-standard set)
+
+| Keys | Action |
+|---|---|
+| Alt+← / Alt+→ | Back / Forward |
+| F5 / Ctrl+R | Reload |
+| Ctrl+Shift+R | Hard reload (ignore cache) |
+| Ctrl+T / Ctrl+W | New tab / Close tab |
+| Ctrl+Shift+T | Reopen last closed tab (in-memory; dies with the shell) |
+| Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
+| Ctrl+1 … Ctrl+8 | Switch to tab 1–8 |
+| Ctrl+9 | Switch to last tab |
+| Ctrl+L / F6 / Alt+D | Focus omnibox |
+| F12 / Ctrl+Shift+I | Page DevTools (detached) |
+
+Not wired (deliberate): Esc-as-stop (would steal Esc from pages — forms,
+dialogs), Ctrl+F find bar (next UI slice), bookmarks/downloads/history
+surfaces.
+
 ## Session layout (custody parity with the composition stage)
 
 ```

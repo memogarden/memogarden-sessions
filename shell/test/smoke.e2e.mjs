@@ -109,6 +109,32 @@ try {
   // (observed: u === [object Object]) — pass data via env, not evaluate args.
   await app.evaluate(() => globalThis.__terrariumTabs.handle('navigate', { input: 'file://' + process.env.TERRARIUM_FIXTURE + '#second' }));
   await sleep(1000);
+
+  // -- Chromium-parity verbs: close → reopen-last-closed → jump
+  const before = await app.evaluate(() => ({
+    n: globalThis.__terrariumTabs.views.size,
+  }));
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('close_tab', { id: globalThis.__terrariumTabs.activeId }));
+  const afterClose = await app.evaluate(() => globalThis.__terrariumTabs.views.size);
+  assert.equal(afterClose, before.n - 1, 'tab closed');
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('reopen_closed', {}));
+  const rc = await app.evaluate(() => ({
+    n: globalThis.__terrariumTabs.views.size,
+    url: globalThis.__terrariumTabs.active().view.webContents.getURL(),
+  }));
+  assert.equal(rc.n, before.n, 'reopen-last-closed restored the tab count');
+  assert.match(rc.url, /fixture\.html#second/, 'reopened tab restored its history URL');
+  console.log('  reopen-closed ok:', rc.url);
+
+  // Ctrl+1-equivalent: jump to the FIRST tab, Ctrl+9-equivalent: last
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('jump', { index: 1 }));
+  const first = await app.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getURL());
+  assert.ok(!first.includes('#second'), 'jump(1) landed on the first tab');
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('jump_last', {}));
+  const last = await app.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getURL());
+  assert.match(last, /#second/, 'jumpLast landed on the last tab');
+  console.log('  jump ok');
+
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');
 

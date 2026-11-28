@@ -202,17 +202,46 @@ async function main() {
     return tabs.handle(action, args || {});
   });
 
-  // Accelerators (menu auto-hidden on Linux; accelerators still fire).
+  // Accelerators — Chromium-standard keymap (menu auto-hidden on Linux;
+  // accelerators still fire, and intercept before page input, exactly the
+  // browser-layer precedence Chromium itself uses).
+  const focusOmni = () => { try { win.webContents.send('chrome:focus-omni'); } catch {} };
+  const gotoTab = (n) => tabs.jumpToIndex(n);
   surface.menu.set(surface.menu.build([
+    {
+      label: 'History',
+      submenu: [
+        { label: 'Back', accelerator: 'Alt+Left', click: () => tabs.back() },
+        { label: 'Forward', accelerator: 'Alt+Right', click: () => tabs.forward() },
+        { type: 'separator' },
+        { label: 'Reload', accelerator: 'F5', click: () => tabs.reload() },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload() },
+        { label: 'Hard reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => tabs.hardReload() },
+      ],
+    },
     {
       label: 'Tabs',
       submenu: [
         { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: () => tabs.create(null) },
         { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: () => tabs.closeActive() },
-        { label: 'Focus omnibox', accelerator: 'CmdOrCtrl+L', click: () => { try { win.webContents.send('chrome:focus-omni'); } catch {} } },
-        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload() },
+        { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: () => tabs.reopenLastClosed() },
+        { type: 'separator' },
         { label: 'Next tab', accelerator: 'Control+Tab', click: () => tabs.cycle(1) },
+        { label: 'Next tab', accelerator: 'Ctrl+PageDown', click: () => tabs.cycle(1) },
         { label: 'Previous tab', accelerator: 'Control+Shift+Tab', click: () => tabs.cycle(-1) },
+        { label: 'Previous tab', accelerator: 'Ctrl+PageUp', click: () => tabs.cycle(-1) },
+        { type: 'separator' },
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+          label: 'Go to tab ' + n, accelerator: 'CmdOrCtrl+' + n, click: () => gotoTab(n),
+        })),
+        { label: 'Go to last tab', accelerator: 'CmdOrCtrl+9', click: () => tabs.jumpLast() },
+        { type: 'separator' },
+        { label: 'Focus omnibox', accelerator: 'CmdOrCtrl+L', click: focusOmni },
+        { label: 'Focus omnibox', accelerator: 'F6', click: focusOmni },
+        { label: 'Focus omnibox', accelerator: 'Alt+D', click: focusOmni },
+        { type: 'separator' },
+        { label: 'Page DevTools', accelerator: 'F12', click: () => tabs.devTools() },
+        { label: 'Page DevTools', accelerator: 'CmdOrCtrl+Shift+I', click: () => tabs.devTools() },
       ],
     },
   ]));

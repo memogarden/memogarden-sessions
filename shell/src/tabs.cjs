@@ -21,6 +21,7 @@ class Tabs {
     this.machine = machine;
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
+    this.closedStack = []; // serialized tabs, newest first (Ctrl+Shift+T reopen; in-memory v0 — dies with the shell)
     this.nextId = 1;
     this.activeId = null;
     win.on('resize', () => this.layout());
@@ -103,15 +104,17 @@ class Tabs {
   close(id) {
     const t = this.views.get(id);
     if (!t) return;
-    // The last closed tab IS the dehydrated state — snapshot its history
-    // before the view disappears, or a close-all loses every tab (found
-    // live 2026-11-28: closing all tabs serialized []).
-    if (this.views.size === 1) {
-      try {
-        const nh = t.view.webContents.navigationHistory;
-        this._lastTabs = [{ entries: nh.getAllEntries().map((e) => ({ url: e.url, title: e.title || '' })), index: nh.getActiveIndex() }];
-      } catch { this._lastTabs = this._lastTabs || []; }
-    }
+    // Snapshot the dying tab BEFORE its view disappears: onto the reopen
+    // stack (Ctrl+Shift+T) always, and into _lastTabs for the final-close
+    // manifest (a close-all loses every tab otherwise — found live
+    // 2026-11-28: closing all tabs serialized []).
+    try {
+      const nh = t.view.webContents.navigationHistory;
+      const snapshot = { entries: nh.getAllEntries().map((e) => ({ url: e.url, title: e.title || '' })), index: nh.getActiveIndex() };
+      this.closedStack.unshift(snapshot);
+      if (this.closedStack.length > 10) this.closedStack.length = 10;
+      if (this.views.size === 1) this._lastTabs = [snapshot];
+    } catch {}
     this.resolveVisit(t);
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
@@ -158,7 +161,12 @@ class Tabs {
       case 'back': this.back(); return true;
       case 'forward': this.forward(); return true;
       case 'reload': this.reload(); return true;
+      case 'hard_reload': this.hardReload(); return true;
       case 'stop': this.stop(); return true;
+      case 'reopen_closed': this.reopenLastClosed(); return true;
+      case 'jump': return this.jumpToIndex(args.index);
+      case 'jump_last': return this.jumpLast();
+      case 'devtools': this.devTools(); return true;
       default: return false;
     }
   }
@@ -283,6 +291,42 @@ class Tabs {
       return { ok: true };
     })()`;
     return t.view.webContents.executeJavaScript(js);
+  }
+
+  // ---- Chromium-parity tab/navigation verbs ----
+
+  jumpToIndex(n) {
+    // Ctrl+1..8: the n-th tab in strip order (insertion order)
+    const ids = [...this.views.keys()];
+    const id = ids[n - 1];
+    if (id != null) this.activate(id);
+    return id != null;
+  }
+
+  jumpLast() {
+    // Ctrl+9: the last tab in strip order
+    const ids = [...this.views.keys()];
+    if (ids.length) this.activate(ids[ids.length - 1]);
+    return ids.length > 0;
+  }
+
+  reopenLastClosed() {
+    // Ctrl+Shift+T: newest closed tab (in-memory stack; a full close
+    // quits the shell, so this only revives tabs while ≥1 tab remains)
+    const snap = this.closedStack.shift();
+    if (!snap) return null;
+    return this.create(null, snap);
+  }
+
+  hardReload() {
+    const t = this.active();
+    if (t) try { t.view.webContents.reloadIgnoringCache(); } catch {}
+  }
+
+  devTools() {
+    // page devtools for the active tab (agent-RPA debugging affordance)
+    const t = this.active();
+    if (t) try { t.view.webContents.openDevTools({ mode: 'detach' }); } catch {}
   }
 
   layout() {
