@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+'use strict';
+// Terrarium CLI — session custody management + fact-proposal rendering.
+// Slice 1: standalone (no daemon, no Core). The shell process owns the
+// manifest while open; this CLI owns create/inspect and spawns the shell.
+const { spawn, spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+let ROOT = process.env.MEMOGARDEN_SESSIONS_ROOT
+  || path.join(os.homedir(), '.local', 'share', 'memogarden', 'sessions');
+
+function usage() {
+  console.log(`terrarium — the memogarden-sessions session shell
+
+  create <name>            new session (profile/, custody dirs, manifest)
+  open <name> [url]        open the session in Terrarium (returns immediately)
+  close <name>             SIGTERM the shell; waits for graceful save
+  list                     sessions in the root
+  items <name> [--out F]   render the memogarden items this session would drain
+
+  --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
+`);
+}
+
+function die(msg) { console.error('terrarium: ' + msg); process.exit(1); }
+function sdir(name) {
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) die('session name must match [A-Za-z0-9._-]');
+  return path.join(ROOT, name);
+}
+function readManifest(d) {
+  try { return JSON.parse(fs.readFileSync(path.join(d, 'session.json'), 'utf8')); }
+  catch { return null; }
+}
+function writeManifest(d, m) {
+  const p = path.join(d, 'session.json'), t = p + '.tmp';
+  fs.writeFileSync(t, JSON.stringify(m, null, 2) + '\n');
+  fs.renameSync(t, p);
+}
+// zombie-aware liveness — shared with the shell via src/persist.cjs
+const { pidReallyAlive } = require('../src/persist.cjs');
+
+const cmds = {
+  create(name) {
+    if (!name) return usage();
+    const d = sdir(name);
+    if (fs.existsSync(d)) die('session exists: ' + name);
+    for (const sub of ['profile', 'downloads', 'screenshots']) {
+      fs.mkdirSync(path.join(d, sub), { recursive: true });
+    }
+    writeManifest(d, {
+      name,
+      created_at: new Date().toISOString().replace(/Z$/, '+00:00'),
+      machine: os.hostname(),
+      state: 'dehydrated',
+      shell: 'terrarium/0.1.0',
+      seq: 0,
+      pid: null,
+      label: null,
+      tabs: [],
+    });
+    console.log('created ' + d);
+  },
+
+  open(name, rest) {
+    if (!name) return usage();
+    const d = sdir(name);
+    const m = readManifest(d);
+    if (!m) die('no such session: ' + name + ' (create it first)');
+    if (m.state === 'open' && pidReallyAlive(m.pid)) die('session already open (pid ' + m.pid + ')');
+    if (m.state === 'open') {
+      console.error('stale open manifest (pid ' + m.pid + ' gone) — recovering');
+      m.state = 'dehydrated'; m.pid = null;
+      writeManifest(d, m);
+    }
+    const electronPath = require('electron'); // the npm package exports the binary path
+    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT];
+    if (rest[0]) args.push('--mg-url', rest[0]);
+    const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
+    child.unref();
+    console.log('opening ' + name + ' (pid ' + child.pid + ')');
+  },
+
+  close(name) {
+    if (!name) return usage();
+    const d = sdir(name);
+    const m = readManifest(d);
+    if (!m) die('no such session: ' + name);
+    if (m.state !== 'open' || !pidReallyAlive(m.pid)) {
+      if (m.state === 'open') { m.state = 'dehydrated'; m.pid = null; writeManifest(d, m); }
+      return console.log('not open');
+    }
+    process.kill(m.pid, 'SIGTERM');
+    const deadline = Date.now() + 15000;
+    const tick = () => {
+      if (!pidReallyAlive(m.pid)) {
+        const cur = readManifest(d);
+        return console.log('closed ' + name + ' (state=' + (cur ? cur.state : '?')
+          + ', seq=' + (cur ? cur.seq : '?') + ')');
+      }
+      if (Date.now() > deadline) {
+        const cur = readManifest(d);
+        let ident = '';
+        try {
+          ident = fs.readFileSync('/proc/' + m.pid + '/cmdline', 'utf8').replace(/\0/g, ' ').trim().slice(0, 160);
+        } catch { ident = '(gone)'; }
+        let state = '';
+        try {
+          const st = fs.readFileSync('/proc/' + m.pid + '/stat', 'utf8');
+          state = ' state=' + st.slice(st.lastIndexOf(')') + 2, st.lastIndexOf(')') + 3);
+        } catch {}
+        die('still running after 15s (pid ' + m.pid + ', manifest state='
+          + (cur ? cur.state : '?') + state + ' cmdline=' + ident + ') — kill -9 ' + m.pid + ' to force');
+      }
+      setTimeout(tick, 300);
+    };
+    setTimeout(tick, 300);
+  },
+
+  list() {
+    if (!fs.existsSync(ROOT)) return console.log('(no sessions root at ' + ROOT + ')');
+    for (const name of fs.readdirSync(ROOT).sort()) {
+      const m = readManifest(path.join(ROOT, name));
+      if (!m) continue;
+      let dl = 0;
+      try { dl = fs.readdirSync(path.join(ROOT, name, 'downloads')).filter((f) => !f.startsWith('.')).length; } catch {}
+      console.log(name.padEnd(16)
+        + ' state=' + String(m.state).padEnd(10)
+        + ' downloads=' + dl
+        + '  last_opened=' + (m.last_opened_at || '-'));
+    }
+  },
+
+  items(name, rest) {
+    if (!name) return usage();
+    const d = sdir(name);
+    if (!readManifest(d)) die('no such session: ' + name);
+    const { renderItems } = require('../src/items');
+    const items = renderItems(d, name, os.hostname());
+    const text = items.map((x) => JSON.stringify(x)).join('\n') + (items.length ? '\n' : '');
+    const oi = rest.indexOf('--out');
+    if (oi >= 0 && rest[oi + 1]) fs.writeFileSync(rest[oi + 1], text);
+    else process.stdout.write(text);
+    console.error('proposed ' + items.length + ' memogarden item(s)'
+      + (oi >= 0 && rest[oi + 1] ? ' -> ' + rest[oi + 1] : ''));
+  },
+};
+
+const args = process.argv.slice(2);
+const pos = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--root') ROOT = args[++i];
+  else pos.push(args[i]);
+}
+const cmd = cmds[pos[0]];
+if (!cmd) { usage(); process.exit(pos.length ? 1 : 0); }
+cmd(pos[1], pos.slice(2));

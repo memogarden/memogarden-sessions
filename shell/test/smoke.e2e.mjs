@@ -1,0 +1,148 @@
+// End-to-end smoke via playwright's experimental Electron driver
+// (test-only dependency — never the runtime path). Flashes a real window.
+// Proves: CLI create → shell opens → file:// page visit → page_visited +
+// download_captured events → graceful close (SIGTERM path) → manifest
+// dehydrated → REOPEN restores the tab (the core promise).
+import { _electron } from 'playwright';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const assert = require('node:assert/strict');
+
+const shellDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terrarium-smoke-'));
+const NAME = 'smoke';
+
+const fixtureHtml = path.join(root, 'fixture.html');
+fs.writeFileSync(fixtureHtml, `<!doctype html><html><head><title>Smoke fixture</title></head>
+<body><h1>terrarium smoke</h1>
+<a id="dl" href="data:text/plain,hello-custody" download="hello.txt">download</a>
+</body></html>`);
+
+function events(name) {
+  try {
+    return fs.readFileSync(path.join(root, name, 'events.jsonl'), 'utf8')
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  } catch { return []; }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Playwright's electron driver exposes WebContentsView contents as pages
+// too — firstWindow() may return a TAB page, not the chrome UI. Find the
+// chrome window explicitly.
+async function chromeWindow(electronApp) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const w = electronApp.windows().find((x) => x.url().includes('chrome/index.html'));
+    if (w) return w;
+    await sleep(300);
+  }
+  throw new Error('chrome UI window not found');
+}
+
+let ok = false;
+try {
+  // -- create
+  const created = spawnSync(process.execPath, ['bin/terrarium.js', 'create', NAME, '--root', root], { cwd: shellDir, encoding: 'utf8' });
+  assert.equal(created.status, 0, 'create failed: ' + created.stderr);
+
+  // -- open with a file:// start URL
+  const app = await _electron.launch({
+    args: ['.', '--mg-session', NAME, '--mg-root', root, '--mg-url', 'file://' + fixtureHtml],
+    cwd: shellDir,
+    env: { ...process.env, TERRARIUM_FIXTURE: fixtureHtml },
+  });
+  const win = await chromeWindow(app);
+  const dbg = [];
+  win.on('console', (m) => dbg.push(m.text()));
+  win.on('pageerror', (e) => dbg.push('PAGEERROR: ' + e.message));
+  try {
+    await win.waitForSelector('.tab.active', { timeout: 15000 });
+  } catch (e) {
+    console.log('DEBUG url:', win.url());
+    console.log('DEBUG content:', (await win.content()).slice(0, 400));
+    console.log('DEBUG console/pageerror:', dbg);
+    throw e;
+  }
+  await sleep(3800); // title budget elapses → page_visited flushes
+
+  let evs = events(NAME);
+  assert.ok(evs.some((e) => e.event === 'session_opened'), 'session_opened emitted');
+  const visit = evs.find((e) => e.event === 'page_visited');
+  assert.ok(visit, 'page_visited emitted for file:// fixture');
+  assert.match(visit.url, /fixture\.html$/);
+  assert.equal(visit.actor, 'operator');
+  assert.equal(visit.title, 'Smoke fixture');
+  console.log('  visit ok:', visit.url);
+
+  // -- custody: click the download link inside the page view
+  await app.evaluate(() => {
+    const t = globalThis.__terrariumTabs.active();
+    t.view.webContents.executeJavaScript('document.getElementById("dl").click()');
+  });
+  const dlPath = path.join(root, NAME, 'downloads', 'hello.txt');
+  for (let i = 0; i < 40 && !fs.existsSync(dlPath); i++) await sleep(250);
+  assert.ok(fs.existsSync(dlPath), 'custody capture wrote downloads/hello.txt');
+  assert.equal(fs.readFileSync(dlPath, 'utf8'), 'hello-custody');
+  await sleep(500);
+  evs = events(NAME);
+  const cap = evs.find((e) => e.event === 'download_captured');
+  assert.ok(cap, 'download_captured emitted');
+  assert.equal(cap.filename, 'hello.txt');
+  assert.equal(cap.size, 13); // 'hello-custody'.length
+  assert.match(cap.url, /^data:text\/plain/);
+  assert.ok(cap.sha256, 'sha256 computed at capture (slice-2 candidate field)');
+  console.log('  custody ok:', cap.filename, cap.size, 'bytes');
+
+  // -- second tab, then graceful close.
+  // NOTE: under an attached playwright debug client the electron process
+  // can linger in teardown AFTER before-quit completes (manifest verified
+  // to dehydrate while the pid lingers; a PW-free SIGTERM closes in ~1s —
+  // test/cli-close.test.mjs covers the operator path). PW's close() drives
+  // the same quit flow, so the save assertions below are equivalent.
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('new_tab', {}));
+  // NB: PW's electronApplication.evaluate object-wraps a plain-string arg
+  // (observed: u === [object Object]) — pass data via env, not evaluate args.
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('navigate', { input: 'file://' + process.env.TERRARIUM_FIXTURE + '#second' }));
+  await sleep(1000);
+  await app.close();
+  console.log('  close ok: manifest dehydrated by before-quit');
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, NAME, 'session.json'), 'utf8'));
+  assert.equal(manifest.state, 'dehydrated');
+  assert.equal(manifest.pid, null);
+  assert.ok(manifest.seq >= 4, 'seq persisted (' + manifest.seq + ')');
+  assert.ok(Array.isArray(manifest.tabs) && manifest.tabs.length === 2, 'tabs serialized for restore');
+
+  // -- reopen: the core promise — tabs come back
+  const app2 = await _electron.launch({
+    args: ['.', '--mg-session', NAME, '--mg-root', root],
+    cwd: shellDir,
+  });
+  const win2 = await chromeWindow(app2);
+  await win2.waitForSelector('.tab.active', { timeout: 15000 });
+  await sleep(1500);
+  const reopened = await app2.evaluate(() => ({
+    tabs: globalThis.__terrariumTabs.views.size,
+    url: globalThis.__terrariumTabs.active().view.webContents.getURL(),
+  }));
+  assert.equal(reopened.tabs, 2, 'both tabs restored');
+  assert.match(reopened.url, /fixture\.html/, 'active tab URL restored');
+  console.log('  reopen ok:', reopened.tabs, 'tabs,', reopened.url);
+
+  await app2.close();
+  ok = true;
+  console.log('SMOKE PASS');
+} finally {
+  if (!ok) {
+    console.log('SMOKE FAILED — session root kept at ' + root);
+    try { if (typeof app !== 'undefined' && app) await app.close(); } catch {}
+    try { if (typeof app2 !== 'undefined' && app2) await app2.close(); } catch {}
+  } else {
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+  }
+}

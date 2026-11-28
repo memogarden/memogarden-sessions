@@ -1,0 +1,56 @@
+'use strict';
+// THE SEAM (docs/architecture-electron-shell.html §6): the only main-process
+// module that imports electron. Everything version-conditioned lives here;
+// the rest of the codebase targets the vocabulary exported below. The
+// renderer preload (chrome-preload.cjs) is exempt: in a renderer context,
+// require('electron') IS the sanctioned API.
+
+const electron = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, Menu } = electron;
+
+module.exports = {
+  electron,
+
+  app: {
+    setUserData(p) { app.setPath('userData', p); },
+    userDataPath() { return app.getPath('userData'); },
+    homePath() { return app.getPath('home'); },
+    whenReady() { return app.whenReady(); },
+    quit() { app.quit(); },
+    on(evt, fn) { app.on(evt, fn); },
+    // Chromium AX-tree rendering for CDP Accessibility introspection
+    // (M5 / integration slice); costs performance, so explicit.
+    setAccessibility(on) { try { app.setAccessibilitySupportEnabled(on); } catch {} },
+  },
+
+  window: {
+    create(opts) { return new BrowserWindow(opts); },
+  },
+
+  view: {
+    create(partition) {
+      return new WebContentsView({
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          partition,
+        },
+      });
+    },
+  },
+
+  session: {
+    partition(name) { return session.fromPartition(name); },
+  },
+
+  ipc: {
+    on(ch, fn) { ipcMain.on(ch, fn); },
+    handle(ch, fn) { ipcMain.handle(ch, fn); },
+  },
+
+  menu: {
+    build(template) { return Menu.buildFromTemplate(template); },
+    set(menu) { Menu.setApplicationMenu(menu); },
+  },
+};

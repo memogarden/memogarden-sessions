@@ -1,0 +1,16 @@
+{
+  "name": "memogarden-terrarium",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Terrarium - the memogarden-sessions Electron session shell (slice 1: browser + fact proposals, sans Core integration)",
+  "main": "src/main.cjs",
+  "scripts": {
+    "test": "node --test test/",
+    "smoke": "node test/smoke.e2e.mjs",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "playwright": "^1.49.0"
+  }
+}

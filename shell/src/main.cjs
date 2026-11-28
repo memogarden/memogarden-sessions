@@ -1,0 +1,176 @@
+'use strict';
+// Terrarium — the memogarden-sessions Electron session shell.
+// Slice 1: the browser + custody + trajectory + fact-proposal output.
+// No daemon, no Core: the memogarden items this session WOULD create are
+// rendered by `terrarium items <name>` (src/items.cjs) for evaluation.
+// One shell process per session; userData = <session>/profile (so the
+// profile dir IS the dehydrated state, and single-flight is one pid check).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const surface = require('./adapter/surface.cjs');
+const { EventLog, nowIso } = require('./events.cjs');
+const custody = require('./custody.cjs');
+const persist = require('./persist.cjs');
+const { Tabs } = require('./tabs.cjs');
+
+function flag(name) {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : null;
+}
+
+const sessionName = flag('--mg-session');
+const root = flag('--mg-root');
+const startUrl = flag('--mg-url');
+if (!sessionName || !root) {
+  console.error('terrarium shell: --mg-session and --mg-root are required');
+  process.exit(2);
+}
+const sessionDir = path.join(root, sessionName);
+
+surface.app.setUserData(path.join(sessionDir, 'profile'));
+
+let saved = false;
+surface.app.whenReady().then(() => main()).catch((e) => { console.error(e); process.exit(1); });
+
+async function main() {
+  let m = persist.readManifest(sessionDir);
+  if (!m) {
+    console.error('terrarium shell: no manifest at ' + sessionDir
+      + ' — run `terrarium create ' + sessionName + '`');
+    surface.electron.app.exit(1); // nothing to save — hard exit skips before-quit
+    return;
+  }
+  if (m.state === 'open' && persist.pidReallyAlive(m.pid) && m.pid !== process.pid) {
+    console.error('terrarium shell: session ' + sessionName + ' already open (pid ' + m.pid + ')');
+    surface.electron.app.exit(1);
+    return;
+  }
+
+  surface.app.setAccessibility(true); // AX tree for the snapshot verb (integration slice)
+
+  m.pid = process.pid;
+  m.state = 'open';
+  m.last_opened_at = nowIso();
+  persist.writeManifest(sessionDir, m);
+
+  const log = new EventLog(sessionDir, m.seq || 0, sessionName, os.hostname());
+  log.onEmit = (seq) => {
+    const cur = persist.readManifest(sessionDir);
+    if (cur) { cur.seq = seq; persist.writeManifest(sessionDir, cur); }
+  };
+
+  const win = surface.window.create({
+    width: 1280,
+    height: 860,
+    minWidth: 720,
+    minHeight: 480,
+    autoHideMenuBar: true,
+    show: false,
+    title: 'Terrarium (' + sessionName + ')',
+    webPreferences: {
+      preload: path.join(__dirname, 'chrome-preload.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+    },
+  });
+
+  const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname() });
+  globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
+
+  custody.attach(
+    surface.session.partition('persist:main'),
+    path.join(sessionDir, 'downloads'),
+    log,
+    'operator'
+  );
+
+  // Extensions: best-effort load from the harvested dir. electron-chrome-
+  // extensions polyfills land with the integration slice (M8 gate).
+  const extDir = process.env.MEMOGARDEN_EXTENSIONS_DIR
+    || path.join(surface.app.homePath(), '.local', 'share', 'memogarden', 'extensions');
+  try {
+    if (fs.existsSync(extDir)) {
+      const ses = surface.session.partition('persist:main');
+      for (const name of fs.readdirSync(extDir).sort()) {
+        const p = path.join(extDir, name);
+        if (fs.statSync(p).isDirectory()) {
+          // session.loadExtension deprecated (E45) in favor of
+          // session.extensions.loadExtension — feature-detect, both here only.
+          const load = (ses.extensions && ses.extensions.loadExtension)
+            ? (q) => ses.extensions.loadExtension(q)
+            : (q) => ses.loadExtension(q);
+          load(p)
+            .then((x) => console.log('[ext] loaded ' + x.name))
+            .catch((e) => console.error('[ext] ' + name + ': ' + e.message));
+        }
+      }
+    }
+  } catch {}
+
+  // Restore tabs (the dehydrated state) or open the requested URL.
+  const url = startUrl || process.env.TERRARIUM_START_URL || null;
+  if (Array.isArray(m.tabs) && m.tabs.length) {
+    for (const t of m.tabs) tabs.create(null, t);
+  } else {
+    tabs.create(url);
+  }
+  log.emit('session_opened', { pid: process.pid });
+
+  win.once('ready-to-show', () => win.show());
+  win.loadFile(path.join(__dirname, 'chrome', 'index.html'));
+  // The initial tabs.push() may fire before the renderer finished loading
+  // (send-before-subscribe race) — re-push once the chrome UI is live.
+  win.webContents.on('did-finish-load', () => tabs.push());
+  surface.ipc.handle('chrome:invoke', (_e, action, args) => tabs.handle(action, args || {}));
+
+  // Accelerators (menu auto-hidden on Linux; accelerators still fire).
+  surface.menu.set(surface.menu.build([
+    {
+      label: 'Tabs',
+      submenu: [
+        { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: () => tabs.create(null) },
+        { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: () => tabs.closeActive() },
+        { label: 'Focus omnibox', accelerator: 'CmdOrCtrl+L', click: () => { try { win.webContents.send('chrome:focus-omni'); } catch {} } },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload() },
+        { label: 'Next tab', accelerator: 'Control+Tab', click: () => tabs.cycle(1) },
+        { label: 'Previous tab', accelerator: 'Control+Shift+Tab', click: () => tabs.cycle(-1) },
+      ],
+    },
+  ]));
+
+  const saveAndQuit = () => {
+    if (saved) return;
+    saved = true;
+    console.error('[terrarium] closing — saving manifest');
+    try {
+      tabs.flushAll();
+      const cur = persist.readManifest(sessionDir) || m;
+      cur.tabs = tabs.serialize();
+      cur.state = 'dehydrated';
+      cur.pid = null;
+      cur.seq = log.seq;
+      cur.last_closed_at = nowIso();
+      persist.writeManifest(sessionDir, cur);
+    } catch (e) {
+      console.error('[terrarium] manifest save failed:', e && e.message);
+    }
+    try {
+      persist.purgeCaches(surface.app.userDataPath());
+    } catch (e) {
+      console.error('[terrarium] cache purge failed:', e && e.message);
+    }
+    log.close();
+    // Everything is persisted (manifest, events, custody) — teardown
+    // ceremony cannot affect state safety, so quit deterministically.
+    // (Chromium close/restore classification is not a thing here: we own
+    // the session model, RFC-013 §10.) A hang after save was observed
+    // under attached debug clients; exit(0) removes the whole class.
+    surface.electron.app.exit(0);
+  };
+
+  surface.app.on('before-quit', saveAndQuit);
+  surface.app.on('window-all-closed', () => surface.app.quit());
+  process.on('SIGTERM', () => surface.app.quit());
+  process.on('SIGINT', () => surface.app.quit());
+}
