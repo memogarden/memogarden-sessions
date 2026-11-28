@@ -19,6 +19,32 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 - Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
   verb surface + resolved/remaining gaps).
 
+## Terrarium — slice 1 (2026-11-28, main @ 0d61818)
+
+The Electron session shell exists: `shell/` (Node, electron pinned 45.5.0).
+Slice 1 = browser + custody + trajectory + fact-proposal output, **sans
+memogarden integration**. Design: `docs/architecture-electron-shell.html`.
+Run: `cd shell && node bin/terrarium.js create|open|close|list|items` —
+`items` renders the Attachment/PageVisit/SessionEvent/Session-entity
+proposals field-for-field in importer shapes. Tests: 17 units + PW smoke +
+PW-free CLI-close test (`npm test`, `npm run smoke`).
+
+Slice-1 findings worth knowing before integration:
+- **Drain mismatch found live**: daemon `_save_download` emits `actor=`
+  but `importer._fact` reads `event.downloaded_by` — every drained
+  Attachment gets `downloaded_by: "unknown"`. The proposal renderer emits
+  the FIXED shape (downloaded_by, actor fallback); slice 2 ratifies the
+  drain-side fix.
+- PW electron evaluate object-wraps a plain-string arg ([object Object]);
+  pass data via env or closure-free constants, not evaluate args.
+- kill(pid,0) reports zombies alive → `pidReallyAlive` (/proc state check);
+  under an attached PW debug client teardown can linger AFTER before-quit
+  completes → saveAndQuit ends with `app.exit(0)` (state safety is
+  save-first; teardown ceremony irrelevant).
+- Extensions load (1Password + Bitwarden both load; both warn on absent
+  namespaces; 1P background SW crashes on webNavigation) — the M8 gate's
+  early shape, pre-electron-chrome-extensions.
+
 ## What exists (all merged)
 
 | Layer | What | Where |
