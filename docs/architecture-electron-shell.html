@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>memogarden-sessions — Electron Session Shell · Architecture Proposal</title>
+<style>
+  :root {
+    --ink: #1c2130;
+    --muted: #5b6472;
+    --line: #d8dde5;
+    --paper: #fdfdfc;
+    --accent: #2b6e5a;
+    --accent-soft: #e7f2ee;
+    --amber: #9a6b16;
+    --amber-soft: #fdf3e0;
+    --red: #a13a3a;
+    --red-soft: #fbeaea;
+    --green-soft: #e9f4ea;
+    --code-bg: #f4f5f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font: 16px/1.65 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 3rem 1.5rem 6rem;
+  }
+  h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 .3rem; }
+  h2 { font-size: 1.3rem; margin: 3rem 0 .7rem; padding-top: 1.2rem; border-top: 2px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 1.8rem 0 .5rem; }
+  p, li { color: var(--ink); }
+  .meta { color: var(--muted); font-size: .92rem; margin-bottom: 2.2rem; }
+  .banner {
+    background: var(--amber-soft); border: 1px solid #ecd9b0; border-radius: 8px;
+    padding: .9rem 1.1rem; font-size: .95rem; margin: 0 0 2rem;
+  }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0 1.4rem; font-size: .93rem; }
+  th, td { border: 1px solid var(--line); padding: .5rem .7rem; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; }
+  code {
+    font: .88em ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    background: var(--code-bg); padding: .1em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+    padding: .9rem 1.1rem; overflow-x: auto; font: .86rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  pre code { background: none; padding: 0; }
+  figure { margin: 1.6rem 0 2rem; }
+  figcaption { color: var(--muted); font-size: .88rem; margin-top: .5rem; text-align: center; }
+  svg { width: 100%; height: auto; display: block; }
+  .chip {
+    display: inline-block; font-size: .72rem; font-weight: 600; letter-spacing: .03em;
+    padding: .1rem .55rem; border-radius: 999px; vertical-align: middle; white-space: nowrap;
+  }
+  .chip.low { background: var(--green-soft); color: #2f6b33; }
+  .chip.med { background: var(--amber-soft); color: var(--amber); }
+  .chip.high { background: var(--red-soft); color: var(--red); }
+  .chip.seam { background: var(--accent-soft); color: var(--accent); }
+  .toc { background: var(--code-bg); border-radius: 8px; padding: 1rem 1.4rem; font-size: .92rem; }
+  .toc ol { margin: .3rem 0; padding-left: 1.3rem; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .unchanged { color: #2f6b33; font-weight: 600; }
+  footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+</style>
+</head>
+<body>
+
+<h1>memogarden-sessions — Electron Session Shell</h1>
+<p class="meta">Architecture proposal · 2026-11-28 · repo: <code>memogarden-sessions/docs/</code> · feeds: RFC-013 §13 (lens), §13.8 (substrate steer), §13.4 (gate list)</p>
+
+<div class="banner">
+  <strong>Status: PROPOSAL — tentative.</strong> Governed by RFC-013 §13: only the trajectory-integration
+  intent is fixed; building waits on the §13.6 triggers and the §13.4 gate list. This document
+  operationalizes the §13.8 steer (Electron-class embedder first) into a concrete shape, so that when a
+  prototype is green-lit there is a blueprint to execute — and so the churn answer (§6) is decided
+  <em>before</em> code exists. Nothing here amends RFC-013 invariants; §4 of the RFC remains the contract.
+</div>
+
+<nav class="toc">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#s1">Purpose and framing</a></li>
+    <li><a href="#s2">What changes, what does not</a></li>
+    <li><a href="#s3">Carried invariants</a></li>
+    <li><a href="#s4">Process and session model</a></li>
+    <li><a href="#s5">Shell internal architecture</a></li>
+    <li><a href="#s6">The churn map and the adapter seam</a></li>
+    <li><a href="#s7">Verb bridge protocol</a></li>
+    <li><a href="#s8">Co-control in the shell</a></li>
+    <li><a href="#s9">Trajectory to facts</a></li>
+    <li><a href="#s10">Session persistence</a></li>
+    <li><a href="#s11">Extensions and credentials</a></li>
+    <li><a href="#s12">Upgrade discipline</a></li>
+    <li><a href="#s13">Repo layout and build-out milestones</a></li>
+    <li><a href="#s14">Risk register</a></li>
+    <li><a href="#s15">Open design questions</a></li>
+  </ol>
+</nav>
+
+<h2 id="s1">1 · Purpose and framing</h2>
+
+<p>The composition stage (RFC-013 §3–§12) drives a headed Chromium through Playwright and CDP. It works,
+but every hard-won spike finding was a negotiation with a browser whose data model we do not own:
+downloads scattered to a Downloads dir, sessions opaque behind SNSS and pref incantations, control
+signaling only reachable through a companion extension. RFC-013 §13 names the alternative — own the
+browser layer, rent the engine — and §13.8 steers the substrate: <strong>Electron-class embedder
+first</strong>.</p>
+
+<p>This proposal is that shell, at architecture level. The governing principle is continuity:
+<strong>everything the operator, the agents, and the ecosystem already touch stays exactly where it
+is.</strong> The shell replaces the <em>driven browser</em>, not any contract above it. Concretely, the
+Playwright/CDP pair inside the daemon is swapped for a bridge to a shell process we own; the daemon
+remains the sole API, the sole arbiter, and the sole fact writer.</p>
+
+<p>Feasibility evidence for every claim below is parked in the 2026-11-28 investigations (agent memory:
+<code>memogarden-electron-shell-feasibility</code>): gate-by-gate API verdicts, project viability,
+versioning/licensing, and shim fragility. That document and this one move together.</p>
+
+<h2 id="s2">2 · What changes, what does not</h2>
+
+<table>
+  <tr><th style="width:50%">Changes (inside the session host)</th><th>Does not change (the contracts)</th></tr>
+  <tr><td>
+    <ul style="margin:.3rem 0 0; padding-left:1.1rem">
+      <li>Driven browser: Playwright + pinned Chromium → <strong>Electron shell, one process per session</strong></li>
+      <li>Transport: CDP over <code>--remote-debugging-pipe</code> → <strong>mg-bridge pipe</strong> (JSON frames over inherited fds) — still no listening ports</li>
+      <li>Signaling: companion MV3 extension <strong>retires</strong>; tab-strip control groups drawn natively by the shell chrome</li>
+      <li>Soft lock: in-page pane → shell-level input interception — closes the Ctrl+W/T hole (RFC-013 §12.6)</li>
+      <li>Restore: SNSS + pref incantations + crash-classification workarounds → <strong>own model</strong>: <code>navigationHistory</code> save/restore + <code>session.json</code></li>
+      <li>Downloads: daemon-side parasite on a scatter-to-Downloads design → <strong>native custody capture</strong> (<code>will-download</code>); no Downloads dir exists</li>
+      <li>Trajectory: mined from CDP events with adoption gaps → <strong>generated</strong> from native navigation events; restored tabs are our own entries, no ghost pages</li>
+    </ul>
+  </td><td>
+    <ul style="margin:.3rem 0 0; padding-left:1.1rem">
+      <li><span class="unchanged">daemon.sock verb API</span> — keyless, fs-perms access control, one-JSON-request shape</li>
+      <li><span class="unchanged">Arbiter + §12.1 vocabulary</span> — commandeer/grant/release, refusals as facts</li>
+      <li><span class="unchanged">Custody layout</span> (<code>schemas/sessions.yaml</code> L1): <code>downloads/</code>, <code>screenshots/</code>, <code>events.jsonl</code>, <code>session.json</code></li>
+      <li><span class="unchanged">sessions-importer</span> — drain contract, dedup, zero-retention, scope policy: untouched</li>
+      <li><span class="unchanged">Soil facts + Session entities</span> — Attachment / PageVisit / SessionEvent, metadata.session keys</li>
+      <li><span class="unchanged">RFC-010 attribution</span> — actor on every fact, agent clients still never hold raw control</li>
+    </ul>
+  </td></tr>
+</table>
+
+<p>The stability guarantee matters more than the feature list: the ingestion half is already live
+(sessions-importer draining real bank artifacts). An architecture that forced it to change would be
+paying twice for the same idea.</p>
+
+<h2 id="s3">3 · Carried invariants</h2>
+
+<p>Every RFC-013 §5 invariant survives the substrate swap — several get <em>easier</em>:</p>
+
+<table>
+  <tr><th>Invariant (§5 / §12)</th><th>In the shell</th></tr>
+  <tr><td>Control unit = tab</td><td>Unchanged; a tab is a <code>WebContents</code>, and the shell draws per-tab state natively</td></tr>
+  <tr><td>Operator sovereignty — may always seize, agent must always yield</td><td>Soft lock becomes shell-level: the shell intercepts physical input <em>before Chromium sees it</em>; the Commandeer affordance is a shell-drawn control, not an in-page pane</td></tr>
+  <tr><td>"Never SILENTLY locked out" (§12.3 refinement)</td><td>Stronger: the override is shell chrome, immune to page JS</td></tr>
+  <tr><td>Transitions = explicit named events, recorded as facts</td><td>Same §12.1 vocabulary, emitted over the bridge; the daemon keeps writing them</td></tr>
+  <tr><td>Live arbitration is local; Core is eventual history</td><td>Arbiter stays in the Python daemon — policy and facts stay out of the JS process</td></tr>
+  <tr><td>One trusted controller</td><td>The daemon is the only client of the bridge pipe — the exact shape of "sole CDP client" today</td></tr>
+</table>
+
+<h2 id="s4">4 · Process and session model</h2>
+
+<p><strong>One shell process per session</strong> (§13.2 ruling). Each process is a small Electron main
+process owning one BrowserWindow, its WebContents tabs, and one storage partition. Concretely:</p>
+
+<ul>
+  <li><code>app.setPath('userData', &lt;root&gt;/&lt;session&gt;/profile)</code> before ready — the
+  mandatory-per-instance rule (shared userData dirs collide on locks and LevelDB stores). A pleasant
+  consequence: Chromium's <code>SingletonLock</code> inside that dir gives <strong>single-flight for
+  free</strong> — the same mechanism the user-data-dir profile lock provides today, so a second
+  <code>open</code> of a live session refuses exactly as it does now.</li>
+  <li>Storage partition <code>persist:main</code> rides inside that userData dir: cookies, localStorage,
+  IndexedDB, service workers on disk per session. Dehydration hygiene stays ours: purge
+  <code>Cache*/GPUCache/ShaderCache</code> globs under <code>profile/</code> at close, keep the rest —
+  the same policy as lifecycle v0, now over directories we own by construction.</li>
+  <li>The daemon spawns the shell with <strong>inherited pipe fds (3/4)</strong> — the spawn-time moral
+  equivalent of <code>--remote-debugging-pipe</code>. No ports, ever (§4 of the RFC survives verbatim).</li>
+  <li>Close semantics: the shell exits with a declared code (<code>0</code> clean, nonzero classes) —
+  crash classification stops being a Chromium mood and becomes our own convention. SNSS is never
+  involved.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 900 380" role="img" aria-label="System topology: controllers to daemon to shell processes to custody files to importer">
+  <defs>
+    <marker id="a1" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#5b6472"/></marker>
+  </defs>
+  <style>
+    .box { fill: #fff; stroke: #9aa4b2; stroke-width: 1.3; rx: 8; }
+    .core { fill: #e7f2ee; stroke: #2b6e5a; stroke-width: 1.5; }
+    .lbl { font: 13px -apple-system, "Segoe UI", sans-serif; fill: #1c2130; }
+    .sub { font: 11px -apple-system, "Segoe UI", sans-serif; fill: #5b6472; }
+    .flow { stroke: #5b6472; stroke-width: 1.3; fill: none; marker-end: url(#a1); }
+    .flow-hot { stroke: #2b6e5a; stroke-width: 1.6; fill: none; marker-end: url(#a1); }
+  </style>
+  <rect class="box" x="30" y="55" width="150" height="72"/>
+  <text class="lbl" x="105" y="84" text-anchor="middle">Operators &amp; agents</text>
+  <text class="sub" x="105" y="102" text-anchor="middle">same verb API (RFC-010 actors)</text>
+
+  <rect class="core" x="240" y="42" width="230" height="104" rx="8"/>
+  <text class="lbl" x="355" y="68" text-anchor="middle" font-weight="600">memogarden-sessions daemon</text>
+  <text class="sub" x="355" y="88" text-anchor="middle">verb API · daemon.sock (unchanged)</text>
+  <text class="sub" x="355" y="104" text-anchor="middle">arbiter · §12.1 facts · events.jsonl</text>
+  <text class="sub" x="355" y="120" text-anchor="middle">bridge master — sole pipe client</text>
+
+  <line class="flow" x1="182" y1="91" x2="236" y2="91"/>
+
+  <rect class="box" x="600" y="20" width="270" height="74"/>
+  <text class="lbl" x="735" y="42" text-anchor="middle" font-weight="600">mg-shell · finance</text>
+  <text class="sub" x="735" y="59" text-anchor="middle">Electron main · window + tabs (WebContents)</text>
+  <text class="sub" x="735" y="74" text-anchor="middle">partition on &lt;root&gt;/finance/profile · window.mg.*</text>
+  <rect class="box" x="600" y="108" width="270" height="74"/>
+  <text class="lbl" x="735" y="130" text-anchor="middle" font-weight="600">mg-shell · research</text>
+  <text class="sub" x="735" y="147" text-anchor="middle">own userData → own locks, caches, storage</text>
+  <text class="sub" x="735" y="162" text-anchor="middle">crash domain per session</text>
+  <rect class="box" x="600" y="196" width="270" height="46" stroke-dasharray="4 3"/>
+  <text class="sub" x="735" y="224" text-anchor="middle">… one process per session (N, RAM-bounded)</text>
+
+  <line class="flow-hot" x1="472" y1="70" x2="596" y2="56"/>
+  <line class="flow-hot" x1="472" y1="94" x2="596" y2="144"/>
+  <line class="flow-hot" x1="472" y1="118" x2="596" y2="218"/>
+  <text class="sub" x="534" y="40" text-anchor="middle">mg-bridge pipe (fd 3/4)</text>
+  <text class="sub" x="534" y="52" text-anchor="middle">JSON frames · no ports</text>
+
+  <rect class="box" x="600" y="262" width="270" height="58"/>
+  <text class="lbl" x="735" y="284" text-anchor="middle">custody area · &lt;root&gt;/&lt;session&gt;/</text>
+  <text class="sub" x="735" y="301" text-anchor="middle">downloads/ · screenshots/ · session.json</text>
+  <line class="flow" x1="735" y1="242" x2="735" y2="258"/>
+
+  <rect class="box" x="240" y="286" width="230" height="60"/>
+  <text class="lbl" x="355" y="309" text-anchor="middle">sessions-importer</text>
+  <text class="sub" x="355" y="326" text-anchor="middle">provider · UNCHANGED</text>
+  <rect class="box" x="30" y="286" width="150" height="60"/>
+  <text class="lbl" x="105" y="309" text-anchor="middle">Soil + Core</text>
+  <text class="sub" x="105" y="326" text-anchor="middle">facts · entities · scopes</text>
+  <line class="flow" x1="596" y1="300" x2="474" y2="312"/>
+  <line class="flow" x1="236" y1="315" x2="184" y2="315"/>
+  <text class="sub" x="533" y="292" text-anchor="middle">drain (unchanged contract)</text>
+</svg>
+<figcaption>D1 — System topology. The daemon keeps the verb API, the arbiter, and the fact writer; the shell is the owned executor behind the bridge pipe. The drain path (custody → importer → facts) is untouched.</figcaption>
+</figure>
+
+<h2 id="s5">5 · Shell internal architecture</h2>
+
+<p>The shell is deliberately thin. Four of its five layers are ours and churn-stable; everything
+Electron-shaped passes through one seam (§6).</p>
+
+<figure>
+<svg viewBox="0 0 900 400" role="img" aria-label="Shell layer stack with churn heat map">
+  <defs>
+    <marker id="a2" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#5b6472"/></marker>
+  </defs>
+  <style>
+    .layer { fill: #fff; stroke: #9aa4b2; stroke-width: 1.3; }
+    .ours { fill: #e7f2ee; stroke: #2b6e5a; }
+    .seam { fill: #e7f2ee; stroke: #2b6e5a; stroke-width: 2; }
+    .zone-stable { fill: #e9f4ea; stroke: #7fae82; }
+    .zone-watch { fill: #fdf3e0; stroke: #d9b26a; }
+    .zone-hot { fill: #fbeaea; stroke: #c98282; }
+    .lbl { font: 13px -apple-system, "Segoe UI", sans-serif; fill: #1c2130; }
+    .sub { font: 11px -apple-system, "Segoe UI", sans-serif; fill: #5b6472; }
+    .h { font: 11.5px -apple-system, "Segoe UI", sans-serif; font-weight: 700; }
+    .flow { stroke: #5b6472; stroke-width: 1.2; fill: none; marker-end: url(#a2); }
+  </style>
+
+  <rect class="layer ours" x="70" y="16" width="560" height="52" rx="8"/>
+  <text class="lbl" x="90" y="38" font-weight="600">Shell chrome</text>
+  <text class="sub" x="90" y="55">tab strip · native control signaling · soft-lock interception · Commandeer control</text>
+  <text class="h" x="710" y="45" fill="#2f6b33">ours · LOW</text>
+
+  <rect class="layer ours" x="70" y="84" width="560" height="52" rx="8"/>
+  <text class="lbl" x="90" y="106" font-weight="600">window.mg.* preload</text>
+  <text class="sub" x="90" y="123">contextBridge (contextIsolation + sandbox ON) · commandeer flag · control-state read</text>
+  <text class="h" x="710" y="113" fill="#9a6b16">ours · watch preload/sandbox</text>
+
+  <rect class="layer ours" x="70" y="152" width="560" height="52" rx="8"/>
+  <text class="lbl" x="90" y="174" font-weight="600">Verb bridge</text>
+  <text class="sub" x="90" y="191">daemon contract as native calls · frame codec · event push (§12.1 + captures)</text>
+  <text class="h" x="710" y="181" fill="#2f6b33">ours · LOW</text>
+
+  <rect class="layer seam" x="70" y="220" width="560" height="52" rx="8"/>
+  <text class="lbl" x="90" y="242" font-weight="600">Platform adapter seam — shell/src/adapter/surface.cjs</text>
+  <text class="sub" x="90" y="259">the ONLY module allowed to import electron · feature-detects · owns all fallbacks</text>
+  <text class="h" x="710" y="249" fill="#2b6e5a">THE SEAM</text>
+
+  <rect class="zone-stable" x="70" y="296" width="180" height="66" rx="8"/>
+  <text class="lbl" x="82" y="316" font-weight="600" font-size="12">Documented, years-stable</text>
+  <text class="sub" x="82" y="332">will-download · did-* events</text>
+  <text class="sub" x="82" y="346">debugger · navigationHistory</text>
+  <text class="h" x="82" y="360" fill="#2f6b33" font-size="10">LOW churn</text>
+
+  <rect class="zone-watch" x="262" y="296" width="180" height="66" rx="8"/>
+  <text class="lbl" x="274" y="316" font-weight="600" font-size="12">Preload / sandbox</text>
+  <text class="sub" x="274" y="332">defaults flipped E12 · E20</text>
+  <text class="sub" x="274" y="346">preload Node shims removed E45</text>
+  <text class="h" x="274" y="360" fill="#9a6b16" font-size="10">MEDIUM · announce first</text>
+
+  <rect class="zone-hot" x="454" y="296" width="176" height="66" rx="8"/>
+  <text class="lbl" x="466" y="316" font-weight="600" font-size="12">Extension engine</text>
+  <text class="sub" x="466" y="332">MV3 SW lifecycle churn</text>
+  <text class="sub" x="466" y="346">broke E40 · 41 · 42+ (silent)</text>
+  <text class="h" x="466" y="360" fill="#a13a3a" font-size="10">MEDIUM · behavioral</text>
+
+  <rect class="layer" x="650" y="296" width="220" height="66" rx="8"/>
+  <text class="lbl" x="662" y="320" font-weight="600">Chromium engine</text>
+  <text class="sub" x="662" y="337">rented · tracks upstream · site isolation</text>
+  <text class="sub" x="662" y="351">on by default · never forked</text>
+
+  <line class="flow" x1="350" y1="68" x2="350" y2="80"/>
+  <line class="flow" x1="350" y1="136" x2="350" y2="148"/>
+  <line class="flow" x1="350" y1="204" x2="350" y2="216"/>
+  <line class="flow" x1="200" y1="272" x2="160" y2="292"/>
+  <line class="flow" x1="350" y1="272" x2="352" y2="292"/>
+  <line class="flow" x1="500" y1="272" x2="542" y2="292"/>
+</svg>
+<figcaption>D2 — Shell layer stack with the churn heat map. Ours-above-the-seam, rented-below-it; the seam is the single place version-conditioned code may exist.</figcaption>
+</figure>
+
+<h2 id="s6">6 · The churn map and the adapter seam</h2>
+
+<p>Research verdict (2026-11-28): Electron's churn concentrates in exactly two zones — the
+<strong>extension engine</strong> (MV3 service-worker lifecycle behavior broke across E40/E41/E42+,
+invisibly to type checks) and <strong>preload/sandbox mechanics</strong> (defaults flipped E12 and E20;
+sandboxed-preload Node shims removed E45). Everything else this project touches —
+<code>will-download</code>, the <code>did-*</code> navigation family, <code>webContents.debugger</code>,
+<code>navigationHistory</code>, <code>protocol.handle</code>, <code>sendInputEvent</code> — is
+documented and years-stable.</p>
+
+<p>The instinctive response — <strong>per-version adapters</strong> — is the wrong tool, and we reject it:</p>
+
+<table>
+  <tr><th>Why not per-version adapters</th><th>What we do instead</th></tr>
+  <tr><td>Electron deprecations are <em>announced at least one major ahead</em>; removals are point edits, not parallel worlds. Adapting is a one-time diff, not a maintained matrix.</td>
+      <td>A <strong>bump runbook</strong> (§12): read breaking-changes, adjust, re-gate.</td></tr>
+  <tr><td>The pin policy (§12) means fallbacks would only ever need to reach the pinned major plus the previous one during a soak — a matrix sized for range we never run.</td>
+      <td><strong>Feature detection</strong> inside the seam, bounded to that two-version window (the pattern <code>electron-chrome-extensions</code> itself ships: <code>session.extensions || session</code>, <code>registerPreloadScript</code> with a <code>setPreloads</code> legacy path).</td></tr>
+  <tr><td>The dangerous churn (extension engine behavior) is invisible to <em>any</em> adapter — no adapter can bridge an MV3 service worker that stops receiving events. Only tests and pinning handle it.</td>
+      <td><strong>Behavioral gates</strong> (§12): harness + per-extension smoke tests that must pass before any bump adopts.</td></tr>
+  <tr><td>Project values: simplicity over cleverness; over-engineering for future needs is an explicit anti-pattern.</td>
+      <td>One seam, one if-statement per genuine conditional — not an adapter package per major.</td></tr>
+</table>
+
+<p><strong>The seam contract.</strong> <code>shell/src/adapter/surface.cjs</code> is the only module in
+the shell allowed to <code>require('electron')</code> (lint-enforced). It exports our vocabulary, not
+Electron's: <code>custody()</code>, <code>navStream()</code>, <code>introspect()</code>,
+<code>input()</code>, <code>history()</code>, <code>extensionsHost()</code>, <code>chromeUI()</code>.
+Everything version-conditioned lives here and nowhere else; everything else in the codebase targets
+<em>our</em> surface, which is why the substrate stays swappable (§13.8's PySide6 note) — the seam is
+the portability boundary in code, as the daemon contract is at process level.</p>
+
+<h2 id="s7">7 · Verb bridge protocol</h2>
+
+<p>The daemon contract is unchanged from the caller's side; underneath, the daemon's Playwright calls
+become bridge frames. Design mirrors the existing one-JSON-request socket discipline one layer down:</p>
+
+<pre><code>transport:  fds 3/4, inherited at spawn; length-prefixed UTF-8 JSON frames
+request:    {"id": 17, "verb": "snapshot", "params": {"tab": 1}}
+reply:      {"id": 17, "ok": true, "result": {"refs": [...], "tree": [...]}}
+event push: {"event": "page_visited", "url": ..., "title": ..., "actor": "operator",
+             "session": "finance", "machine": ..., "visited_at": ..., "nav_ts": ...}
+            {"event": "download_captured", "url": ..., "url_chain": [...],
+             "filename": ..., "mime": ..., "etag": ..., "actor": ..., ...}
+            {"event": "commandeer_requested", "tab": 1}          ← pushed, not polled
+            {"event": "operator_commandeer", "tab": 1, "reason": ...}</code></pre>
+
+<p>Only the daemon writes <code>events.jsonl</code> (seq continuity preserved — the B4 lesson holds).
+The shell never touches custody files except where the contract says captures land: it writes
+<code>downloads/</code> and <code>screenshots/</code> and reports through events; the daemon scans,
+drains, and deletes via the importer exactly as today.</p>
+
+<h3>Verb mapping — same surface, native primitives</h3>
+
+<table>
+  <tr><th>Daemon verb (unchanged)</th><th>Shell implementation</th><th>Notes</th></tr>
+  <tr><td><code>tabs</code> / <code>new_tab</code> / <code>close_tab</code></td><td>shell tab model over WebContents</td><td>adoption gap disappears — restored tabs are our entries</td></tr>
+  <tr><td><code>navigate</code></td><td><code>contents.loadURL()</code></td><td>entry-only policy on authed SPAs enforced daemon-side (navigation-discipline finding)</td></tr>
+  <tr><td><code>fill</code> / <code>click</code> / <code>click_at</code></td><td>Runtime path: <code>executeJavaScript</code></td><td>daemon chooses path per control state (§12.4), as today</td></tr>
+  <tr><td><code>type_clipboard</code> / <code>paste</code></td><td>Input path: <code>sendInputEvent</code> keyDown+char+keyUp triples; escape hatch <code>debugger</code> CDP <code>Input.dispatchKeyEvent</code></td><td>the decisive gate experiment (§13, M3) runs against the real UOB keystroke-buffer form</td></tr>
+  <tr><td><code>snapshot</code></td><td><code>debugger</code> → CDP <code>Accessibility.getFullAXTree</code> + ref marking via <code>executeJavaScript</code></td><td>same domains as today; <code>app.setAccessibilitySupportEnabled(true)</code> at launch</td></tr>
+  <tr><td><code>inspect_listeners</code></td><td><code>debugger</code> → CDP <code>DOMDebugger.getEventListeners</code></td><td>the UOB forensics verb, unchanged shape</td></tr>
+  <tr><td><code>content</code> / <code>wait_for</code> / <code>frames</code></td><td><code>executeJavaScript</code> per frame (<code>mainFrame</code> + <code>frames</code> walk)</td><td>iframe walk: CDP-in-Electron proved the frame story; native frames API replaces frame-eval hacks</td></tr>
+  <tr><td><code>screenshot</code></td><td><code>contents.capturePage()</code></td><td>same custody path</td></tr>
+  <tr><td><code>downloads</code></td><td>listing of custody dir</td><td>unchanged verb, unchanged dir</td></tr>
+  <tr><td><code>bring_to_front</code></td><td><code>win.focus()</code> / <code>moveTop()</code></td><td><span class="chip med">Wayland caveat</span> KWin may flash-not-raise; re-prove on Plasma before M3</td></tr>
+  <tr><td><code>grant</code> / <code>commandeer</code> / <code>release</code></td><td>daemon-side arbiter, unchanged; shell renders state</td><td>transition facts flow as bridge events</td></tr>
+</table>
+
+<h2 id="s8">8 · Co-control in the shell</h2>
+
+<ul>
+  <li><strong>Signaling goes native.</strong> The tab strip is ours to draw: agent-held = green group
+  (🤖 agent), pending request = blinking amber (🤖 request), operator-held = undecorated — the §12.2
+  ruling rendered directly. The companion extension, its service-worker-alive blink hack, the DOM-attr
+  bridge, and the functional load probe all retire. Favicons remain untouchable (§12.2 stands).</li>
+  <li><strong>Soft lock closes the known hole.</strong> Input interception moves from in-page pane to
+  <code>before-input-event</code> at shell level — browser shortcuts (Ctrl+W/T) are caught before
+  Chromium routes them. First interception raises the Commandeer affordance; §12.3's "never silently
+  locked out" now has an override no page script can touch.</li>
+  <li><strong>Commandeer becomes a push.</strong> The in-browser flag the daemon polled at 0.4 s becomes
+  a <code>window.mg.commandeer()</code> call → bridge event → daemon. Latency drops; the polling task
+  dies.</li>
+  <li><strong>The arbiter stays in Python.</strong> Policy (who may act), fact emission, and RFC-010
+  attribution never move into the JS process. The shell enforces; the daemon decides.</li>
+</ul>
+
+<h2 id="s9">9 · Trajectory to facts</h2>
+
+<p>The point of the whole exercise: the trajectory stream stops being mined and becomes
+<em>generated</em>. Same facts, same consumer, richer source.</p>
+
+<figure>
+<svg viewBox="0 0 900 210" role="img" aria-label="Dataflow from shell events to Soil facts">
+  <defs>
+    <marker id="a3" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#5b6472"/></marker>
+  </defs>
+  <style>
+    .box3 { fill: #fff; stroke: #9aa4b2; stroke-width: 1.3; }
+    .same { fill: #e9f4ea; stroke: #7fae82; }
+    .lbl3 { font: 13px -apple-system, "Segoe UI", sans-serif; fill: #1c2130; }
+    .sub3 { font: 11px -apple-system, "Segoe UI", sans-serif; fill: #5b6472; }
+    .flow3 { stroke: #5b6472; stroke-width: 1.4; fill: none; marker-end: url(#a3); }
+  </style>
+  <rect class="box3" x="30" y="40" width="200" height="90" rx="8"/>
+  <text class="lbl3" x="130" y="64" text-anchor="middle" font-weight="600">mg-shell (generated)</text>
+  <text class="sub3" x="130" y="84" text-anchor="middle">did-frame-navigate · in-page (SPA)</text>
+  <text class="sub3" x="130" y="99" text-anchor="middle">page-title-updated · will-download</text>
+  <text class="sub3" x="130" y="114" text-anchor="middle">§12.1 control transitions</text>
+  <rect class="same" x="280" y="40" width="170" height="90" rx="8"/>
+  <text class="lbl3" x="365" y="68" text-anchor="middle" font-weight="600">daemon</text>
+  <text class="sub3" x="365" y="88" text-anchor="middle">normalizes to the SAME</text>
+  <text class="sub3" x="365" y="103" text-anchor="middle">vocabulary + custody contract</text>
+  <text class="sub3" x="365" y="118" text-anchor="middle">UNCHANGED</text>
+  <rect class="same" x="500" y="40" width="170" height="90" rx="8"/>
+  <text class="lbl3" x="585" y="68" text-anchor="middle" font-weight="600">custody files</text>
+  <text class="sub3" x="585" y="88" text-anchor="middle">events.jsonl · downloads/</text>
+  <text class="sub3" x="585" y="103" text-anchor="middle">screenshots/ · session.json</text>
+  <text class="sub3" x="585" y="118" text-anchor="middle">UNCHANGED layout</text>
+  <rect class="same" x="720" y="40" width="150" height="90" rx="8"/>
+  <text class="lbl3" x="795" y="68" text-anchor="middle" font-weight="600">Soil + Core</text>
+  <text class="sub3" x="795" y="88" text-anchor="middle">Attachment · PageVisit ·</text>
+  <text class="sub3" x="795" y="103" text-anchor="middle">SessionEvent · Session entity</text>
+  <text class="sub3" x="795" y="118" text-anchor="middle">scope policy as today</text>
+  <line class="flow3" x1="232" y1="85" x2="276" y2="85"/>
+  <line class="flow3" x1="452" y1="85" x2="496" y2="85"/>
+  <line class="flow3" x1="672" y1="85" x2="716" y2="85"/>
+  <text class="sub3" x="458" y="160">no adoption gaps · restored tabs are first-class · title always resolvable</text>
+  <text class="sub3" x="458" y="178">enrichment (later, opt-in): CDP Page.frameRequestedNavigation → typed/link/reload classification</text>
+</svg>
+<figcaption>D3 — The trajectory pipeline. Green = stages the shell work does not touch. The importer cannot tell which substrate produced a fact — by design.</figcaption>
+</figure>
+
+<h2 id="s10">10 · Session persistence</h2>
+
+<p>Our own restore model, replacing SNSS and its pref incantations:</p>
+
+<ul>
+  <li><strong>Dehydrate</strong> (close): read <code>navigationHistory.getAllEntries()</code> per
+  WebContents → write <code>entries: [{url, title, index}]</code> into <code>session.json</code>
+  (custody manifest extension); purge cache globs; exit with the declared clean code.</li>
+  <li><strong>Rehydrate</strong> (open): spawn shell on the same userData; recreate tabs;
+  <code>navigationHistory.restore({entries, index})</code> per tab — best-effort scroll/form state
+  included, which is <em>better</em> than what SNSS incantations ever yielded.</li>
+  <li>Cookies/localStorage/IndexedDB/service workers persist on disk under
+  <code>profile/Partitions</code> — auth survives restarts exactly as the user-data-dir model does
+  today.</li>
+  <li>Fidelity honesty carries over (§8 of the RFC): SPA in-memory state beyond scroll/form is still
+  lost; auto-dehydration stays conservative (operator-invoked or long-idle with consent).</li>
+</ul>
+
+<h2 id="s11">11 · Extensions and credentials</h2>
+
+<p>Extensions are the operator-experience hatch (§13.8 rationale) and the most fragile element of the
+stack — handled as an isolated subsystem with its own gates:</p>
+
+<ul>
+  <li><strong>Loading:</strong> <code>session.loadExtension()</code> — unpacked only, not persisted
+  across launches → re-load at every open (the daemon owns launch, so this is a loop, not a problem).
+  The existing CRX3 harvest pipeline (header strip + unzip) already produces the unpacked shape it
+  wants.</li>
+  <li><strong>The shim:</strong> <code>electron-chrome-extensions</code>, pinned
+  <strong><code>^4.10.0</code> (MIT)</strong> — versions ≤4.5.x are GPL-3-classified and must never
+  resolve; a CI license-scan guards the small npm tree. Its hooks are documented Electron surface
+  (<code>session.extensions</code>, <code>registerPreloadScript</code>, extension lifecycle events);
+  its weak point is engine behavior beneath it.</li>
+  <li><strong>Polyfill matrix:</strong> action popups (own window), context menus (app UI), commands
+  (accelerators), tabs (own management), even native messaging (app-side child_process) are
+  polyfillable; <span class="chip high">not polyfillable</span> — webRequest delivery to MV3 service
+  workers, declarativeNetRequest, chrome.identity, SW lifecycle itself.</li>
+  <li><strong>Credentials:</strong> Bitwarden-class (self-contained, fills via content scripts) is
+  viable with caveats; 1Password-desktop-class tethering remains impossible by construction — the
+  in-shell path stays the operator-gated credential bridge (HACM-backed <code>window.mg.credentials</code>,
+  §15 open design). Per §13.4, this is the primary gate experiment (M8).</li>
+</ul>
+
+<h2 id="s12">12 · Upgrade discipline</h2>
+
+<p>The Chromium treadmill is the standing cost (6–7 majors/year, latest-3 support window). Bounded by
+policy, not heroics:</p>
+
+<table>
+  <tr><th>Policy</th><th>Rule</th></tr>
+  <tr><td>Pin</td><td>Exact version (<code>45.5.0</code>-style), never <code>^45</code>, never alphas</td></tr>
+  <tr><td>Soak</td><td>Adopt a new major 2–4 weeks after its stable release (patch releases land)</td></tr>
+  <tr><td>Currency</td><td>Never more than one major behind; a one-cycle pin-back is allowed only when the extension stack regresses (the E40 precedent), never past the pin's support EOL</td></tr>
+  <tr><td>Gates per bump</td><td>① breaking-changes pass · ② adapter diff review · ③ adapter unit tests · ④ behavioral harness (<code>_electron</code>) · ⑤ <strong>per-extension smoke</strong> (MV3 SW activation, popup opens, fill round-trip) · ⑥ custody round-trip (download → fact)</td></tr>
+</table>
+
+<p>Principle from the browser-shell evidence: <strong>CI green is not the extension stack being
+fine.</strong> Gates ⑤–⑥ exist because that failure mode is silent, real, and repeated.</p>
+
+<h2 id="s13">13 · Repo layout and build-out milestones</h2>
+
+<pre><code>memogarden-sessions/
+  memogarden_sessions/        # daemon (Python) — unchanged + bridge master
+  shell/                      # the Electron session shell (Node, pinned electron)
+    src/
+      main.cjs                # entry: userData=profile dir, partition, window, adapter init
+      bridge.cjs              # fd 3/4 frame codec + event push
+      verbs.cjs               # daemon contract handlers (call the adapter only)
+      chrome_ui.cjs           # tab strip, signaling groups, soft-lock overlay, Commandeer
+      extensions.cjs          # loadExtension loop + electron-chrome-extensions wiring
+      adapter/
+        surface.cjs           # THE SEAM — only module importing 'electron'
+        preload/mg.cjs        # contextBridge → window.mg.*
+      persist.cjs             # navigationHistory save/restore, cache hygiene
+    test/                     # vitest unit + _electron behavioral harness + ext smoke
+    package.json              # electron pinned exact; ecc ^4.10.0
+  docs/architecture-electron-shell.html   # this document</code></pre>
+
+<p>Milestones map the feasibility investigation's experiment order — cheapest decisive first, each
+producing a go/no-go against the §13.4 gate list:</p>
+
+<table>
+  <tr><th>#</th><th>Milestone</th><th>Proves</th><th>Exit criterion</th></tr>
+  <tr><td>M0</td><td>Skeleton: main + bridge pipe + daemon handshake</td><td>spawn/pipe/single-flight (SingletonLock)</td><td>daemon opens a blank shell, verb round-trips</td></tr>
+  <tr><td>M1</td><td>Custody capture</td><td><code>will-download</code> → custody dir → <code>download_captured</code> event → existing importer drains it</td><td>a real download becomes a fact, zero importer changes</td></tr>
+  <tr><td>M2</td><td>Trajectory + persistence</td><td>nav stream → <code>page_visited</code>; save/restore across kill + reopen on a real site (cookies survive)</td><td>same facts as composition stage, plus restored tabs recorded</td></tr>
+  <tr><td>M3</td><td><span class="chip med">GATE</span> Trusted-input gauntlet</td><td>three typing paths against the real UOB keystroke-buffer form</td><td>the form accepts at least one path; <code>bring_to_front</code> proven on KWin/Wayland</td></tr>
+  <tr><td>M4</td><td>Co-control</td><td>native signaling, shell-level soft lock, commandeer push, full handover scenario (exhibit_a ported)</td><td>synthetic invariants pass; feels right (§10 of the RFC spirit)</td></tr>
+  <tr><td>M5</td><td>Introspection parity</td><td>AX snapshot + listener forensics via <code>debugger</code></td><td>DBS login-widget visibility ≥ today's</td></tr>
+  <tr><td>M6</td><td>Harness</td><td><code>_electron</code> behavioral tests + per-extension smoke suite</td><td>gates ④–⑥ runable in one command</td></tr>
+  <tr><td>M7</td><td>Wayland/Plasma pass</td><td>native Wayland (≥41 bundled), fractional scaling, printToPDF</td><td>daily-driver-adjacent feel on Plasma</td></tr>
+  <tr><td>M8</td><td><span class="chip med">GATE</span> Extensions &amp; credentials</td><td>Bitwarden-class MV3 loads and fills; HACM bridge scoped</td><td>operator verdict on credential path (per §13.8)</td></tr>
+</table>
+
+<h2 id="s14">14 · Risk register</h2>
+
+<table>
+  <tr><th>Risk</th><th>Severity</th><th>Mitigation</th></tr>
+  <tr><td>Extension stack regresses silently at a bump (MV3 SW class)</td><td><span class="chip med">MEDIUM</span></td><td>per-extension smoke gates (§12 ⑤), one-cycle pin-back, MIT fork-and-fix escape hatch</td></tr>
+  <tr><td>Keystroke-buffer fidelity on hostile credential forms</td><td><span class="chip med">UNKNOWN → M3</span></td><td>three-path gauntlet vs the real form; CDP Input escape hatch is today's proven mechanism</td></tr>
+  <tr><td>Chromium treadmill × N session processes</td><td><span class="chip med">OPERATIONAL</span></td><td>pin + soak + currency policy; sessions are few and structured (not hundreds of tabs)</td></tr>
+  <tr><td>Wayland focus semantics differ per compositor</td><td><span class="chip low">LOW</span></td><td>re-prove <code>bring_to_front</code> on KWin at M3; trusted input may need raise-then-type ordering</td></tr>
+  <tr><td>npm dependency license drift</td><td><span class="chip low">LOW</span></td><td>CI license-scan, deny-list GPL/AGPL/unknown; ecc pinned ≥4.10.0; keep <code>LICENSES.chromium.html</code> in any bundle</td></tr>
+  <tr><td>Shell process sprawl / RAM per session</td><td><span class="chip low">LOW</span></td><td>sessions are few and purposeful (§2 of the RFC); headed sessions stay laptop-only — the RPi never hosts them</td></tr>
+</table>
+
+<h2 id="s15">15 · Open design questions</h2>
+
+<ol>
+  <li><strong>Credential bridge custody</strong> — <code>window.mg.credentials</code> backed by HACM:
+  who approves per-fill, what is logged, how secrets never enter the bridge frame. Design work owed
+  before M8 if Bitwarden-class fails its gate.</li>
+  <li><strong>Navigation policy encoding</strong> — entry-only <code>goto</code> on authed SPAs vs
+  allowlist (RFC-013 §12.6 carryover); the shell makes enforcement cheaper but the policy is still
+  undecided.</li>
+  <li><strong>Operator handover affordance</strong> — send/grant/commandeer UI. Stays a daemon-API
+  client (console panel), not shell UI; the shell draws only what must live in the session window.</li>
+  <li><strong>Click-level trajectory</strong> — the generated stream unlocks finer facts later;
+  enrichment is opt-in and deferred until the base facts prove valuable.</li>
+  <li><strong>Shell update channel</strong> — bundled runtime bumps daemon-managed (no auto-update
+  service), consistent with pin-and-soak; revisit only if the treadmill hurts.</li>
+</ol>
+
+<footer>
+  Sources of truth: RFC-013 (invariants + §13 lens) · <code>schemas/sessions.yaml</code> (L1 custody
+  contract) · RFC-013 ingestion decision register (drain contract) · <code>HANDOVER.md</code> (spike
+  mechanics + live findings) · agent memory <code>memogarden-electron-shell-feasibility</code>
+  (evidence base for every claim here). This document is a proposal under RFC-013 §13 tentativeness —
+  it binds nothing until a §13.6 trigger fires and the operator green-lights the prototype.
+</footer>
+
+</body>
+</html>
