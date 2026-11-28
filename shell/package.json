@@ -5,7 +5,7 @@
   "description": "Terrarium - the memogarden-sessions Electron session shell (slice 1: browser + fact proposals, sans Core integration)",
   "main": "src/main.cjs",
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test --test-force-exit test/",
     "smoke": "node test/smoke.e2e.mjs",
     "start": "electron ."
   },

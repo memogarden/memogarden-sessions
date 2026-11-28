@@ -4,6 +4,7 @@
 // Slice 1: standalone (no daemon, no Core). The shell process owns the
 // manifest while open; this CLI owns create/inspect and spawns the shell.
 const { spawn, spawnSync } = require('child_process');
+const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,6 +22,19 @@ function usage() {
   items <name> [--out F]   render the memogarden items this session would drain
 
   --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
+
+  Control plane (requires the bridge daemon running:
+  python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
+
+  tabs <name>                        list tabs + control state
+  request <name> <tab>               agent requests control (operator side: use grant)
+  grant <name> <tab>                 grant a pending agent request
+  commandeer <name> <tab> [reason]   take a tab back (operator override)
+  release <name> <tab>               agent yields control
+  snapshot <name> <tab>              a11y-ish element list (refs usable as targets)
+  content <name> <tab>               page text
+  fill <name> <tab> <ref|sel> <val>  gated dispatch (agent-held tabs only)
+  click <name> <tab> <ref|sel>       gated dispatch (agent-held tabs only)
 `);
 }
 
@@ -40,6 +54,34 @@ function writeManifest(d, m) {
 }
 // zombie-aware liveness — shared with the shell via src/persist.cjs
 const { pidReallyAlive } = require('../src/persist.cjs');
+
+// ---- control-plane client (daemon.sock, one-shot JSON) ----
+function daemonCall(verb, params) {
+  return new Promise((resolve) => {
+    const sockPath = path.join(ROOT, 'daemon.sock');
+    const sock = net.connect(sockPath);
+    let buf = Buffer.alloc(0);
+    sock.on('connect', () => {
+      sock.write((JSON.stringify({ verb, params }) + '\n'));
+    });
+    sock.on('data', (c) => {
+      buf = Buffer.concat([buf, c]);
+      if (buf.includes('\n')) {
+        const line = buf.toString().split('\n')[0];
+        try { resolve(JSON.parse(line)); } catch { resolve({ ok: false, error: 'bad reply: ' + line }); }
+        sock.destroy();
+      }
+    });
+    sock.on('error', (e) => resolve({ ok: false, error: 'daemon unreachable (' + e.message
+      + ') — start it: python3 -m memogarden_sessions.bridge_daemon' }));
+  });
+}
+
+async function daemonVerb(verb, params, fmt) {
+  const res = await daemonCall(verb, params);
+  if (!res.ok) die(res.error || 'daemon error');
+  console.log(fmt ? fmt(res.result) : JSON.stringify(res.result));
+}
 
 const cmds = {
   create(name) {
@@ -146,6 +188,16 @@ const cmds = {
         + '  last_opened=' + (m.last_opened_at || '-'));
     }
   },
+
+  tabs(name) { return daemonVerb('tabs', { session: name }, (r) => JSON.stringify(r, null, 2)); },
+  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]) }); },
+  grant(name, rest) { return daemonVerb('grant', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'granted: tab ' + r.tab + ' now ' + r.state); },
+  commandeer(name, rest) { return daemonVerb('commandeer', { session: name, tab: Number(rest[0]), reason: rest[1] || undefined, actor: 'operator' }, (r) => 'commandeered: tab ' + r.tab + ' now ' + r.state); },
+  release(name, rest) { return daemonVerb('release', { session: name, tab: Number(rest[0]) }, (r) => 'released: tab ' + r.tab + ' now ' + r.state); },
+  snapshot(name, rest) { return daemonVerb('snapshot', { session: name, tab: Number(rest[0]) }, (r) => JSON.stringify(r, null, 2)); },
+  content(name, rest) { return daemonVerb('content', { session: name, tab: Number(rest[0]) }, (r) => r.text); },
+  fill(name, rest) { return daemonVerb('fill', { session: name, tab: Number(rest[0]), target: rest[1], value: rest.slice(2).join(' ') }, (r) => JSON.stringify(r)); },
+  click(name, rest) { return daemonVerb('click', { session: name, tab: Number(rest[0]), target: rest[1] }, (r) => JSON.stringify(r)); },
 
   items(name, rest) {
     if (!name) return usage();

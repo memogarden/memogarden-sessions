@@ -1,0 +1,151 @@
+'use strict';
+// Per-session control bridge: a 0600 unix socket the memogarden-sessions
+// daemon connects to (sole intended client; fs perms are the access control
+// — RFC-013 §4 spirit: no TCP ports, ever). Frame protocol both directions:
+// 4-byte big-endian length + JSON. Shapes:
+//   {type:'req', id, verb, params}  → {type:'res', id, ok, result|error}
+//   {type:'event', event, ...}      (unsolicited, either direction)
+//
+// Gating: dispatch verbs (fill/click) are refused unless the tab is
+// agent-held (shell-side enforcement — defense in depth on top of the
+// daemon's arbiter). Control transitions arrive as 'control' requests from
+// the daemon's arbiter and are mirrored + emitted into the custody event
+// log (the shell is the single writer; emit-fact is whitelist-restricted).
+const fs = require('fs');
+const net = require('net');
+const { transition, canDispatch } = require('./control.cjs');
+
+const FACT_WHITELIST = new Set([
+  'agent_request', 'operator_grant', 'operator_commandeer', 'agent_release',
+  'dispatch_refused', 'transition_refused',
+]);
+
+function encodeFrame(obj) {
+  const payload = Buffer.from(JSON.stringify(obj));
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(payload.length, 0);
+  return Buffer.concat([head, payload]);
+}
+
+function createFrameSplitter(onFrame) {
+  let buf = Buffer.alloc(0);
+  return (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 4) {
+      const len = buf.readUInt32BE(0);
+      if (buf.length < 4 + len) break;
+      const payload = buf.subarray(4, 4 + len);
+      buf = buf.subarray(4 + len);
+      try { onFrame(JSON.parse(payload.toString('utf8'))); } catch {}
+    }
+  };
+}
+
+class Bridge {
+  constructor({ socketPath, tabs, log, sessionName, machine }) {
+    this.socketPath = socketPath;
+    this.tabs = tabs;
+    this.log = log;
+    this.sessionName = sessionName;
+    this.machine = machine;
+    this.conns = new Set();
+    this.server = null;
+  }
+
+  start() {
+    try { fs.unlinkSync(this.socketPath); } catch {}
+    this.server = net.createServer((conn) => {
+      this.conns.add(conn);
+      conn.on('data', createFrameSplitter((frame) => { if (frame && frame.type === 'req') this.handleReq(frame, conn); }));
+      conn.on('error', () => {});
+      conn.on('close', () => this.conns.delete(conn));
+      try { conn.write(encodeFrame({ type: 'event', event: 'hello', session: this.sessionName })); } catch {}
+    });
+    this.server.listen(this.socketPath);
+    this.server.on('listening', () => { try { fs.chmodSync(this.socketPath, 0o600); } catch {} });
+  }
+
+  broadcast(frame) {
+    for (const c of this.conns) { try { c.write(encodeFrame(frame)); } catch {} }
+  }
+
+  reply(conn, id, ok, result, error) {
+    try {
+      const res = { type: 'res', id, ok };
+      if (ok) res.result = result; else res.error = error;
+      conn.write(encodeFrame(res));
+    } catch {}
+  }
+
+  handleReq(req, conn) {
+    const { id, verb, params = {} } = req;
+    Promise.resolve(this.route(verb, params))
+      .then((result) => this.reply(conn, id, true, result))
+      .catch((e) => {
+        if (e && e.refused) {
+          this.log.emit('dispatch_refused', {
+            tab: params.tab, verb, actor: params.actor || 'agent',
+            reason: e.message, session: this.sessionName, machine: this.machine,
+          });
+          return this.reply(conn, id, false, null, 'dispatch_refused: ' + e.message);
+        }
+        return this.reply(conn, id, false, null, String((e && e.message) || e));
+      });
+  }
+
+  async route(verb, params) {
+    switch (verb) {
+      case 'tabs': return this.tabs.list();
+      case 'snapshot': return this.tabs.snapshot(params.tab);
+      case 'content': return { text: await this.tabs.content(params.tab) };
+      case 'fill': {
+        this.gate(params.tab);
+        return this.tabs.fill(params.tab, params.target, params.value);
+      }
+      case 'click': {
+        this.gate(params.tab);
+        return this.tabs.click(params.tab, params.target);
+      }
+      case 'control': {
+        // The daemon arbiter's decision: mirror state + emit the §12.1 fact
+        const { tab, action, actor, reason } = params;
+        const cur = this.tabs.controlOf(tab);
+        const t = transition(cur, action, actor);
+        this.log.emit(t.event, {
+          tab, actor,
+          reason: reason || (t.ok ? undefined : t.reason),
+          from: t.ok ? cur : undefined,
+          to: t.ok ? t.state : undefined,
+          session: this.sessionName, machine: this.machine,
+        });
+        if (t.ok) this.tabs.setControl(tab, t.state);
+        if (!t.ok) { const e = new Error(t.reason); e.refused = true; throw e; }
+        return { state: t.state, event: t.event };
+      }
+      case 'emit-fact': {
+        const { event, fields = {} } = params;
+        if (!FACT_WHITELIST.has(event)) throw new Error('event not whitelisted: ' + event);
+        this.log.emit(event, { ...fields, session: this.sessionName, machine: this.machine });
+        return {};
+      }
+      default: throw new Error('unknown verb ' + verb);
+    }
+  }
+
+  /** Shell-side gating (defense in depth — the arbiter already decided). */
+  gate(tab) {
+    const state = this.tabs.controlOf(tab);
+    if (!canDispatch(state)) {
+      const e = new Error('tab ' + tab + ' is ' + state + '-held');
+      e.refused = true;
+      throw e;
+    }
+  }
+
+  close() {
+    try { this.server.close(); } catch {}
+    try { fs.unlinkSync(this.socketPath); } catch {}
+  }
+}
+
+module.exports = { Bridge, encodeFrame, createFrameSplitter, FACT_WHITELIST };

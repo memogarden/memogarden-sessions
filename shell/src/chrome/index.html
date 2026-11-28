@@ -35,6 +35,11 @@
     white-space: nowrap;
   }
   .tab.active { background: #fff; box-shadow: 0 -1px 0 var(--line) inset; }
+  .tab.agent-held span { color: #1f6b3a; font-weight: 600; }
+  .tab.agent-held { background: #e9f4ea; box-shadow: 0 -1px 0 #7fae82 inset; }
+  .tab.pending-request span { color: #9a6b16; font-weight: 600; }
+  .tab.pending-request { background: #fdf3e0; animation: mg-blink 550ms step-end infinite alternate; }
+  @keyframes mg-blink { from { background: #fdf3e0; } to { background: #fbeccb; } }
   .tab img { width: 16px; height: 16px; flex: none; }
   .tab span { overflow: hidden; text-overflow: ellipsis; flex: 1; }
   .tab .x {

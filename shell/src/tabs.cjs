@@ -20,6 +20,7 @@ class Tabs {
     this.sessionName = sessionName;
     this.machine = machine;
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
+    this.controls = new Map(); // id -> 'operator'|'pending'|'agent' (§12.1 mirror)
     this.nextId = 1;
     this.activeId = null;
     win.on('resize', () => this.layout());
@@ -115,6 +116,7 @@ class Tabs {
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
     this.views.delete(id);
+    this.controls.delete(id);
     if (this.activeId === id) {
       const ids = [...this.views.keys()];
       if (ids.length) this.activate(ids[ids.length - 1]);
@@ -161,6 +163,108 @@ class Tabs {
     }
   }
 
+  // ---- §12.1 control mirror (bridged from the daemon's arbiter) ----
+
+  controlOf(id) { return this.controls.get(id) || 'operator'; }
+
+  setControl(id, state) {
+    if (!this.views.has(id)) return;
+    this.controls.set(id, state);
+    this.push();
+  }
+
+  /** Tab summaries for the daemon/agent (push() reuses this). */
+  list() {
+    const tabs = [];
+    for (const t of this.views.values()) {
+      let url = null;
+      try { url = t.view.webContents.getURL() || null; } catch {}
+      tabs.push({
+        id: t.id,
+        title: t.title || url || 'New tab',
+        url,
+        loading: t.loading,
+        active: t.id === this.activeId,
+        control: this.controlOf(t.id),
+      });
+    }
+    return { tabs, activeId: this.activeId, session: this.sessionName };
+  }
+
+  // ---- agent introspection (ungated — RFC-013 §12.4) ----
+
+  resolveRef(target) {
+    const s = String(target || '');
+    if (/^e\d+$/.test(s)) return '[data-mg-ref="' + s + '"]';
+    return s; // raw CSS selector
+  }
+
+  async snapshot(tab) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    // Marked-element walker (composition-spike shape): interactive elements
+    // get data-mg-ref attrs; refs die on navigation — re-snapshot after any
+    // page change. Main frame only in slice 3a (iframes = M5/CDP parity).
+    const js = `(() => {
+      document.querySelectorAll('[data-mg-ref]').forEach((e) => e.removeAttribute('data-mg-ref'));
+      const sel = 'a,button,[role=button],input,select,textarea,[contenteditable]';
+      const out = [];
+      let n = 0;
+      for (const el of document.querySelectorAll(sel)) {
+        if (++n > 150) break;
+        const ref = 'e' + n;
+        el.setAttribute('data-mg-ref', ref);
+        out.push({
+          ref,
+          tag: el.tagName.toLowerCase(),
+          name: String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 60),
+          value: String(el.value ?? ''),
+          href: el.href || null,
+        });
+      }
+      return { title: document.title, url: location.href, entries: out, text: String(document.body ? document.body.innerText : '').slice(0, 2000) };
+    })()`;
+    return t.view.webContents.executeJavaScript(js);
+  }
+
+  async content(tab) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    return t.view.webContents.executeJavaScript('document.body ? document.body.innerText : ""');
+  }
+
+  // ---- gated dispatch (agent-held tabs only — Runtime path, §12.4) ----
+
+  async fill(tab, target, value) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const sel = this.resolveRef(target);
+    const js = `(() => {
+      const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return { ok: false, error: 'no such element' };
+      el.focus();
+      el.value = ${JSON.stringify(String(value))};
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, len: String(el.value ?? '').length };
+    })()`;
+    return t.view.webContents.executeJavaScript(js);
+  }
+
+  async click(tab, target) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const sel = this.resolveRef(target);
+    const js = `(() => {
+      const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return { ok: false, error: 'no such element' };
+      el.scrollIntoView({ block: 'center' });
+      el.click();
+      return { ok: true };
+    })()`;
+    return t.view.webContents.executeJavaScript(js);
+  }
+
   layout() {
     const t = this.active();
     if (!t) return;
@@ -184,20 +288,14 @@ class Tabs {
   }
 
   push() {
-    const tabs = [];
-    for (const t of this.views.values()) {
-      let url = null;
-      try { url = t.view.webContents.getURL() || null; } catch {}
-      tabs.push({
-        id: t.id,
-        title: t.title || url || 'New tab',
-        favicon: t.favicon,
-        loading: t.loading,
-        active: t.id === this.activeId,
-        url,
-      });
-    }
-    this.chromeSend({ tabs, activeId: this.activeId, session: this.sessionName });
+    const state = this.list();
+    const byId = new Map(state.tabs.map((t) => [t.id, t]));
+    const chromeTabs = state.tabs.map((t) => ({
+      id: t.id, title: t.title, url: t.url, loading: t.loading,
+      active: t.active, control: t.control,
+      favicon: (byId.get(t.id) ? this.views.get(t.id).favicon : null),
+    }));
+    this.chromeSend({ tabs: chromeTabs, activeId: this.activeId, session: this.sessionName });
   }
 
   syncTitle() {

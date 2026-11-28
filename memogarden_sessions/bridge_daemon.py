@@ -1,0 +1,307 @@
+"""memogarden-sessions bridge daemon (slice 3a) — the control plane.
+
+Owns daemon.sock (one-JSON-request-per-connection, fs-perms auth — RFC-013
+§4 spirit: no TCP ports, ever) and the ARBITER: per-tab control states with
+the §12.1 transition vocabulary (agent_request / operator_grant /
+operator_commandeer / agent_release; refusals are facts too).
+
+Dispatch commands proxy to the per-session shell bridge
+(``<session>/shell.sock``, 0600 — the shell listens, the daemon is the sole
+intended client). The shell remains the single custody/events writer:
+control facts flow daemon→shell via the bridge's ``control`` verb, so the
+§12.1 records land in events.jsonl with continuous seq.
+
+Restart-cheap: this daemon owns no browser handles — a daemon restart costs
+nothing (unlike the composition-stage CDP daemon, which forced a browser
+restart and bank-auth loss on every restart).
+
+Actor honesty: ``actor`` is client-asserted (the agent client omits
+operator verbs BY CONSTRUCTION; fs perms on daemon.sock are the real
+access control). RFC-010 entity mapping deferred (known limitation).
+
+State machine parity with shell/src/control.cjs is asserted by
+tests/test_bridge_daemon.py (cross-language matrix comparison).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import stat
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
+            or Path.home() / ".local" / "share" / "memogarden" / "sessions")
+DAEMON_SOCK = ROOT / "daemon.pid" and ROOT / "daemon.sock"
+PID_FILE = ROOT / "daemon.pid"
+
+OPERATOR, PENDING, AGENT = "operator", "pending", "agent"
+
+# State machine — PARITY with shell/src/control.cjs TRANSITIONS.
+TRANSITIONS: dict[str, dict] = {
+    "request": {"from": [OPERATOR], "to": PENDING, "event": "agent_request", "mover": "agent"},
+    "grant": {"from": [PENDING], "to": AGENT, "event": "operator_grant", "mover": "operator"},
+    "commandeer": {"from": [PENDING, AGENT], "to": OPERATOR, "event": "operator_commandeer", "mover": "operator"},
+    "release": {"from": [AGENT], "to": OPERATOR, "event": "agent_release", "mover": "agent"},
+}
+
+DISPATCH_VERBS = {"fill", "click"}
+
+
+class Arbiter:
+    """Per-tab control states (keyed (session, tab_id)) + §12.1 facts."""
+
+    def __init__(self) -> None:
+        self.tabs: dict[tuple[str, int], str] = {}
+        self._emit = None  # async (session, event, fields) -> None, set by daemon
+
+    def bind(self, emit) -> None:
+        self._emit = emit
+
+    async def transition(self, session: str, tab: int, action: str, actor: str):
+        key = (session, tab)
+        cur = self.tabs.get(key, OPERATOR)
+        t = TRANSITIONS.get(action)
+        if t is None:
+            await self._emit(session, "transition_refused",
+                             {"tab": tab, "actor": actor, "reason": f"unknown action {action}"})
+            return False, cur, f"unknown action {action}"
+        if cur not in t["from"]:
+            reason = f"{action} requires {'|'.join(t['from'])} (state={cur})"
+            await self._refuse(session, tab, actor, reason)
+            return False, cur, reason
+        if actor != t["mover"]:
+            reason = f"{action} is a {t['mover']} move (actor={actor})"
+            await self._refuse(session, tab, actor, reason)
+            return False, cur, reason
+        self.tabs[key] = t["to"]
+        await self._emit_maybe(session, t["event"], {"tab": tab, "actor": actor})
+        return True, t["to"], None
+
+    async def _refuse(self, session: str, tab: int, actor: str, reason: str) -> None:
+        await self._emit_maybe(session, "transition_refused",
+                               {"tab": tab, "actor": actor, "reason": reason})
+
+    async def _emit_maybe(self, session: str, event: str, fields: dict) -> None:
+        if self._emit is not None:
+            await self._emit(session, event, fields)
+
+    def check(self, session: str, tab: int) -> str:
+        return self.tabs.get((session, tab), OPERATOR)
+
+    def drop_session(self, session: str) -> None:
+        for key in [k for k in self.tabs if k[0] == session]:
+            del self.tabs[key]
+
+    def drop_tab(self, session: str, tab: int) -> None:
+        self.tabs.pop((session, tab), None)
+
+
+def encode_frame(obj) -> bytes:
+    payload = json.dumps(obj).encode()
+    return len(payload).to_bytes(4, "big") + payload
+
+
+class FrameStream:
+    """Incremental 4-byte BE length-prefixed JSON frame parser."""
+
+    def __init__(self) -> None:
+        self.buf = b""
+
+    def feed(self, chunk: bytes) -> list:
+        self.buf += chunk
+        out = []
+        while len(self.buf) >= 4:
+            n = int.from_bytes(self.buf[:4], "big")
+            if len(self.buf) < 4 + n:
+                break
+            try:
+                out.append(json.loads(self.buf[4:4 + n]))
+            except ValueError:
+                pass
+            self.buf = self.buf[4 + n:]
+        return out
+
+
+class BridgeConnection:
+    """Lazy per-session connection to <session>/shell.sock."""
+
+    def __init__(self, session: str, arbiter: Arbiter) -> None:
+        self.session = session
+        self.arbiter = arbiter
+        self.reader = None
+        self.writer = None
+        self._req_id = 0
+        self._pending: dict[int, asyncio.Future] = {}
+
+    def sock_path(self) -> Path:
+        return ROOT / self.session / "shell.sock"
+
+    async def ensure(self):
+        if self.writer is not None and not self.writer.is_closing():
+            return
+        path = self.sock_path()
+        if not path.exists():
+            raise RuntimeError(f"no shell bridge for session {self.session!r} — is the session open?")
+        self.reader, self.writer = await asyncio.open_unix_connection(str(path))
+        asyncio.ensure_future(self._read_loop())
+        # fresh shell → fresh tab ids: drop stale arbiter entries
+        self.arbiter.drop_session(self.session)
+
+    async def _read_loop(self) -> None:
+        fs = FrameStream()
+        try:
+            while True:
+                chunk = await self.reader.read(65536)
+                if not chunk:
+                    break
+                for frame in fs.feed(chunk):
+                    if frame.get("type") == "res" and frame.get("id") in self._pending:
+                        self._pending.pop(frame["id"]).set_result(frame)
+                    elif frame.get("type") == "event":
+                        ev = frame.get("event")
+                        if ev == "tab_closed":
+                            self.arbiter.drop_tab(self.session, frame.get("tab"))
+        except Exception:
+            pass
+        self.reader = self.writer = None
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(RuntimeError("bridge connection lost"))
+        self._pending.clear()
+
+    async def request(self, verb: str, params: dict, timeout: float = 10.0) -> dict:
+        await self.ensure()
+        self._req_id += 1
+        rid = self._req_id
+        fut: asyncio.Future = asyncio.get_event_loop().create_future()
+        self._pending[rid] = fut
+        self.writer.write(encode_frame({"type": "req", "id": rid, "verb": verb, "params": params}))
+        await self.writer.drain()
+        res = await asyncio.wait_for(fut, timeout)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "bridge request failed")
+        return res.get("result") or {}
+
+    async def close(self) -> None:
+        if self.writer is not None:
+            try:
+                self.writer.close()
+            except Exception:
+                pass
+        self.writer = self.reader = None
+
+
+class BridgeDaemon:
+    def __init__(self) -> None:
+        self.arbiter = Arbiter()
+        self.bridges: dict[str, BridgeConnection] = {}
+        self.arbiter.bind(self._emit_fact)
+
+    def bridge_for(self, session: str) -> BridgeConnection:
+        if session not in self.bridges:
+            self.bridges[session] = BridgeConnection(session, self.arbiter)
+        return self.bridges[session]
+
+    async def _emit_fact(self, session: str, event: str, fields: dict) -> None:
+        try:
+            await self.bridge_for(session).request(
+                "emit-fact", {"event": event, "fields": fields}, timeout=5.0)
+        except Exception as e:
+            print(f"[bridge-daemon] fact emission failed ({session}/{event}): {e}",
+                  file=sys.stderr, flush=True)
+
+    async def handle(self, req: dict) -> dict:
+        verb = req.get("verb")
+        params = req.get("params") or {}
+        session = params.get("session")
+        tab = params.get("tab")
+        actor = params.get("actor", "operator")
+
+        if verb == "ping":
+            return {"ok": True, "sessions": sorted(self.bridges)}
+        if verb == "tabs":
+            return await self.bridge_for(session).request("tabs", {})
+        if verb in ("request_tab", "grant", "commandeer", "release"):
+            action = {"request_tab": "request"}.get(verb, verb)
+            ok, state, reason = await self.arbiter.transition(session, tab, action, actor)
+            if not ok:
+                raise RuntimeError(reason)
+            await self.bridge_for(session).request("control", {
+                "tab": tab, "action": action, "actor": actor,
+                "reason": params.get("reason"),
+            })
+            return {"ok": True, "state": state, "tab": tab}
+        if verb in DISPATCH_VERBS:
+            if self.arbiter.check(session, tab) != AGENT:
+                reason = f"tab {tab} is {self.arbiter.check(session, tab)}-held"
+                await self._emit_fact(session, "dispatch_refused",
+                                      {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
+                raise RuntimeError("dispatch_refused: " + reason)
+            return await self.bridge_for(session).request(verb, params)
+        if verb == "snapshot" or verb == "content":
+            return await self.bridge_for(session).request(verb, params)
+        raise RuntimeError(f"unknown verb {verb}")
+
+    async def serve(self) -> None:
+        server = await asyncio.start_unix_server(self._client, str(DAEMON_SOCK))
+        os.chmod(str(DAEMON_SOCK), stat.S_IRUSR | stat.S_IWUSR)
+        async with server:
+            await server.serve_forever()
+
+    async def _client(self, reader, writer) -> None:
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=10.0)
+            if not line:
+                return
+            req = json.loads(line)
+            try:
+                result = await self.handle(req)
+                out = json.dumps({"ok": True, "result": result})
+            except Exception as e:
+                out = json.dumps({"ok": False, "error": str(e)})
+            writer.write((out + "\n").encode())
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+
+def main() -> None:
+    ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        DAEMON_SOCK.unlink()
+    except FileNotFoundError:
+        pass
+    daemon = BridgeDaemon()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def _sigterm(*_):
+        try:
+            PID_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            DAEMON_SOCK.unlink()
+        except FileNotFoundError:
+            pass
+        loop.stop()
+
+    signal.signal(signal.SIGTERM, _sigterm)
+    signal.signal(signal.SIGINT, _sigterm)
+
+    PID_FILE.write_text(str(os.getpid()))
+    print(f"[bridge-daemon] listening on {DAEMON_SOCK} (pid {os.getpid()})", flush=True)
+    loop.run_until_complete(daemon.serve())
+
+
+if __name__ == "__main__":
+    main()

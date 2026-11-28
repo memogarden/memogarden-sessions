@@ -15,7 +15,12 @@ function render() {
   tabsEl.textContent = '';
   for (const t of state.tabs) {
     const el = document.createElement('div');
-    el.className = 'tab' + (t.active ? ' active' : '');
+    el.className = 'tab' + (t.active ? ' active' : '')
+      + (t.control === 'agent' ? ' agent-held' : '')
+      + (t.control === 'pending' ? ' pending-request' : '');
+    el.title = t.control === 'agent' ? 'Held by agent (commandeer to take back)'
+      : t.control === 'pending' ? 'Agent requesting control (grant via: terrarium grant)'
+      : '';
     el.onclick = () => window.terrarium.invoke('activate', { id: t.id });
 
     if (t.favicon) {
@@ -24,7 +29,8 @@ function render() {
       el.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = (t.loading ? '⏳ ' : '') + (t.title || 'New tab');
+    const tag = t.control === 'agent' ? '🤖 ' : t.control === 'pending' ? '🤖? ' : '';
+    label.textContent = (t.loading ? '⏳ ' : '') + tag + (t.title || 'New tab');
     el.appendChild(label);
 
     const x = document.createElement('button');

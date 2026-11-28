@@ -1,0 +1,244 @@
+"""Bridge daemon (slice 3a) tests: arbiter transitions, dispatch refusal,
+fact routing through a fake shell bridge, and cross-language state-machine
+parity with shell/src/control.cjs.
+
+Repo convention: no pytest-asyncio — async scenarios run via asyncio.run()
+inside sync tests (test_visit_capture.py pattern).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+
+from memogarden_sessions.bridge_daemon import (
+    AGENT,
+    OPERATOR,
+    PENDING,
+    TRANSITIONS,
+    Arbiter,
+    BridgeConnection,
+    BridgeDaemon,
+    FrameStream,
+    encode_frame,
+)
+
+
+async def _arbiter_with(facts: list):
+    a = Arbiter()
+
+    async def emit(session, event, fields):
+        facts.append((session, event, fields))
+
+    a.bind(emit)
+    return a
+
+
+# ---------------------------------------------------------------- arbiter
+
+
+def test_request_grant_release_happy_path():
+    facts: list[tuple[str, str, dict]] = []
+
+    async def main():
+        a = await _arbiter_with(facts)
+        r1 = await a.transition("finance", 1, "request", "agent")
+        r2 = await a.transition("finance", 1, "grant", "operator")
+        r3 = await a.transition("finance", 1, "release", "agent")
+        return r1, r2, r3
+
+    out = asyncio.run(main())
+    assert [r[1] for r in out] == [PENDING, "agent", OPERATOR]
+    assert [e for (_s, e, _f) in facts] == ["agent_request", "operator_grant", "agent_release"]
+    for (_s, e, f) in facts:
+        assert f["tab"] == 1
+        assert f["actor"] in ("agent", "operator")
+
+
+def test_commandeer_from_agent_and_pending():
+    events: list[str] = []
+
+    async def main():
+        a = await _arbiter_with(events)
+        await a.transition("s", 2, "request", "agent")
+        ok, state, _ = await a.transition("s", 2, "commandeer", "operator")
+        assert ok and state == OPERATOR
+        await a.transition("s", 2, "request", "agent")
+        await a.transition("s", 2, "grant", "operator")
+        ok, state, _ = await a.transition("s", 2, "commandeer", "operator")
+        assert ok and state == OPERATOR
+
+    asyncio.run(main())
+    assert [e for (_s, e, _f) in events].count("operator_commandeer") == 2
+
+
+def test_actor_rules_and_refusal_facts():
+    facts: list[tuple[str, str, dict]] = []
+
+    async def main():
+        a = await _arbiter_with(facts)
+        ok, _s, reason = await a.transition("s", 1, "request", "operator")
+        assert not ok and "agent move" in reason
+        # grant's actor rule needs a pending state first: request (agent) ok,
+        # then an agent attempting grant trips the actor rule
+        ok, _s, _ = await a.transition("s", 1, "request", "agent")
+        assert ok
+        ok, _s, reason = await a.transition("s", 1, "grant", "agent")
+        assert not ok and "operator move" in reason
+
+    asyncio.run(main())
+    assert facts[-1][1] == "transition_refused"
+
+
+def test_dispatch_gate_and_drop():
+    async def main():
+        a = Arbiter()
+        await a.transition("s", 1, "request", "agent")
+        assert a.check("s", 1) == PENDING
+        await a.transition("s", 1, "grant", "operator")
+        assert a.check("s", 1) == AGENT
+        a.drop_tab("s", 1)
+        assert a.check("s", 1) == OPERATOR
+        a.drop_session("s")
+        assert a.check("s", 2) == OPERATOR
+
+    asyncio.run(main())
+
+
+# ------------------------------------------------------ cross-language parity
+
+
+def test_state_machine_parity_with_shell_control_cjs():
+    """shell/src/control.cjs TRANSITIONS must agree exactly."""
+    out = subprocess.run(
+        ["node", "-e",
+         "const {TRANSITIONS} = require('./shell/src/control.cjs');"
+         "console.log(JSON.stringify(TRANSITIONS))"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert out.returncode == 0, out.stderr
+    shell = json.loads(out.stdout)
+    assert set(shell) == set(TRANSITIONS)
+    for action, spec in TRANSITIONS.items():
+        s = shell[action]
+        assert s["from"] == spec["from"], action
+        assert s["to"] == spec["to"], action
+        assert s["event"] == spec["event"], action
+        assert s["mover"] == spec["mover"], action
+
+
+# ------------------------------------------------------- wire-level routing
+
+
+class FakeShell:
+    """A fake per-session shell bridge: serves frames, records requests."""
+
+    def __init__(self, path):
+        import os
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        self.requests: list[dict] = []
+        self.path = str(path)
+        self._server = None
+
+    async def start(self):
+        async def _client(reader, writer):
+            fs = FrameStream()
+            while True:
+                chunk = await reader.read(65536)
+                if not chunk:
+                    break
+                for frame in fs.feed(chunk):
+                    if frame.get("type") != "req":
+                        continue
+                    self.requests.append(frame)
+                    res = {"type": "res", "id": frame["id"], "ok": True, "result": {}}
+                    if frame["verb"] == "tabs":
+                        res["result"] = {"tabs": [{"id": 1, "control": "operator"}],
+                                         "activeId": 1, "session": "x"}
+                    elif frame["verb"] == "fill":
+                        res["result"] = {"ok": True, "len": 1}
+                    writer.write(encode_frame(res))
+                    await writer.drain()
+            writer.close()
+
+        import os as _os
+        self._server = await asyncio.start_unix_server(_client, self.path)
+        _os.chmod(self.path, 0o600)
+
+    async def stop(self):
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+
+
+def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
+    fake = FakeShell(tmp_path / "shell.sock")
+    d = BridgeDaemon()
+    facts: list[tuple[str, str, dict]] = []
+
+    async def emit(session, event, fields):
+        facts.append((session, event, fields))
+
+    async def main():
+        d.arbiter.bind(emit)
+        conn = BridgeConnection("x", d.arbiter)
+        conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
+        d.bridges["x"] = conn  # pin: handle() must use THIS connection
+        await fake.start()
+        try:
+            # tabs proxy → fake shell
+            res = await d.handle({"verb": "tabs", "params": {"session": "x"}})
+            assert res["tabs"][0]["id"] == 1
+
+            # dispatch refused while operator-held (+ refusal fact via shell)
+            try:
+                await d.handle({"verb": "fill", "params": {
+                    "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
+                raise AssertionError("fill should have been refused")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+            assert [r for r in fake.requests if r["verb"] == "fill"] == []
+
+            # grant flow: agent requests, operator grants → dispatch proxies
+            res = await d.handle({"verb": "request_tab",
+                                  "params": {"session": "x", "tab": 1, "actor": "agent"}})
+            assert res["state"] == PENDING
+            res = await d.handle({"verb": "grant",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == AGENT
+            res = await d.handle({"verb": "fill", "params": {
+                "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
+            assert res == {"ok": True, "len": 1}
+            assert any(r["verb"] == "fill" for r in fake.requests)
+
+            # §12.1 facts reach the shell as `control` requests (the shell
+            # is the single custody writer and emits them); the daemon's
+            # own dispatch_refused rides emit-fact
+            controls = [r["params"] for r in fake.requests if r["verb"] == "control"]
+            assert [c["action"] for c in controls] == ["request", "grant"]
+            emitted = [r["params"] for r in fake.requests if r["verb"] == "emit-fact"]
+            assert [e["event"] for e in emitted] == ["dispatch_refused"]
+
+            # operator-only verb refused for an agent actor
+            try:
+                await d.handle({"verb": "commandeer",
+                                "params": {"session": "x", "tab": 1, "actor": "agent"}})
+                raise AssertionError("agent commandeer should have been refused")
+            except RuntimeError:
+                pass
+        finally:
+            await conn.close()  # first: fake.stop() waits for connections to drain
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_frame_stream_roundtrip():
+    fs = FrameStream()
+    payload = encode_frame({"a": 1}) + encode_frame({"b": "x" * 10})
+    assert fs.feed(payload[:5]) == []
+    frames = fs.feed(payload[5:])
+    assert frames == [{"a": 1}, {"b": "x" * 10}]

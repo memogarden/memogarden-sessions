@@ -13,6 +13,7 @@ const { EventLog, nowIso } = require('./events.cjs');
 const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
 const { Tabs } = require('./tabs.cjs');
+const { Bridge } = require('./bridge.cjs');
 
 function flag(name) {
   const i = process.argv.indexOf(name);
@@ -121,6 +122,16 @@ async function main() {
   const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname() });
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
   globalThis.__terrariumWin = win;   // second-instance focus target
+
+  // Slice 3a control plane: the daemon connects here for dispatch + fact
+  // emission (0600 unix socket, fs-perms auth — §4 spirit). Daemon-less
+  // operation is unaffected: nobody connects, nothing changes.
+  const bridge = new Bridge({
+    socketPath: path.join(sessionDir, 'shell.sock'),
+    tabs, log, sessionName, machine: os.hostname(),
+  });
+  bridge.start();
+  globalThis.__terrariumBridge = bridge;
 
   custody.attach(
     surface.session.partition('persist:main'),
