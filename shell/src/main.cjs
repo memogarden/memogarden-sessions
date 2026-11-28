@@ -40,9 +40,16 @@ if (!gotLock) {
   console.error('[terrarium] session ' + sessionName + ' already open — forwarded to the running window');
   process.exit(0);
 }
-surface.electron.app.on('second-instance', (_e, argv) => {
+// Chromium sanitizes forwarded command lines (switches first, positional
+// values moved to the tail) — '--mg-url' and its value are NOT guaranteed
+// adjacent in second-instance argv. Extract by URL shape, adjacency first.
+function extractForwardedUrl(argv) {
   const i = argv.indexOf('--mg-url');
-  const url = i >= 0 ? argv[i + 1] : null;
+  if (i >= 0 && argv[i + 1] && /^https?:\/\//.test(argv[i + 1])) return argv[i + 1];
+  return argv.find((a) => /^https?:\/\//.test(a)) || null;
+}
+surface.electron.app.on('second-instance', (_e, argv) => {
+  const url = extractForwardedUrl(argv);
   if (url && globalThis.__terrariumTabs) {
     globalThis.__terrariumTabs.create(url);
   } else if (globalThis.__terrariumWin) {
