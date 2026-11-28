@@ -87,17 +87,13 @@
   .tab.pending-request .ctl.grant:hover { background: #e9f4ea; }
   .tab.agent-held .ctl.commandeer { color: #9a6b16; border: 1px solid #d9b26a; font-weight: 700; }
   .tab.agent-held .ctl.commandeer:hover { background: #fdf3e0; }
-  #reason-row {
-    display: flex; align-items: center; gap: 6px;
-    padding: 4px 8px; background: #fdf3e0; border-bottom: 1px solid #ecd9b0;
-  }
   #reason-input {
-    flex: 1; height: 26px; padding: 0 10px;
-    border: 1px solid #d9b26a; border-radius: 6px;
+    flex: 1; height: 28px; padding: 0 12px;
+    border: 1px solid #d9b26a; border-radius: 14px;
     font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
-    outline: none; background: #fff;
+    outline: none; background: #fdf3e0; color: var(--ink);
   }
-  #reason-input:focus { border-color: var(--accent); }
+  #reason-input:focus { border-color: var(--accent); background: #fff; }
 </style>
 </head>
 <body>

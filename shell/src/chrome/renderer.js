@@ -73,25 +73,33 @@ function render() {
   }
 
   const active = state.tabs.find((t) => t.active);
-  if (document.activeElement !== omni && active && document.activeElement !== reasonInput) omni.value = active.url || '';
+  if (commandeerTarget == null && document.activeElement !== omni && active) omni.value = active.url || '';
 }
 
-// ---- commandeer reason input (inline row; sandboxed renderers have no prompt()) ----
-const reasonRow = document.createElement('div');
-reasonRow.id = 'reason-row';
-reasonRow.style.display = 'none';
+// ---- commandeer reason input: swaps INTO the omnibox slot ----
+// (the chrome UI only owns the top 76px — anything below is covered by the
+// page's WebContentsView overlay, so a second row would be invisible.
+// Sandboxed renderers have no prompt().)
 const reasonInput = document.createElement('input');
 reasonInput.id = 'reason-input';
 reasonInput.placeholder = 'Reason for commandeering (Enter = take back, Esc = cancel)';
-reasonRow.appendChild(reasonInput);
-document.getElementById('toolbar').after(reasonRow);
+reasonInput.style.display = 'none';
+document.getElementById('toolbar').insertBefore(reasonInput, omni);
 let commandeerTarget = null;
 
 function openCommandeer(tabId) {
   commandeerTarget = tabId;
-  reasonRow.style.display = 'flex';
+  omni.style.display = 'none';
+  reasonInput.style.display = '';
   reasonInput.value = '';
   reasonInput.focus();
+}
+
+function closeReason() {
+  commandeerTarget = null;
+  reasonInput.style.display = 'none';
+  omni.style.display = '';
+  reasonInput.value = '';
 }
 
 reasonInput.addEventListener('keydown', (e) => {
@@ -103,12 +111,6 @@ reasonInput.addEventListener('keydown', (e) => {
     closeReason();
   }
 });
-
-function closeReason() {
-  commandeerTarget = null;
-  reasonRow.style.display = 'none';
-  reasonInput.value = '';
-}
 
 document.getElementById('newtab').onclick = () => window.terrarium.invoke('new_tab', {});
 document.getElementById('back').onclick = () => window.terrarium.invoke('back', {});
