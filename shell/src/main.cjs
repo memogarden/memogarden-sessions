@@ -58,12 +58,22 @@ function extractForwardedUrl(argv) {
   if (i >= 0 && argv[i + 1] && /^https?:\/\//.test(argv[i + 1])) return argv[i + 1];
   return argv.find((a) => /^https?:\/\//.test(a)) || null;
 }
+function reveal(win) {
+  // Browser best practice for link activation: always REQUEST focus.
+  // The compositor decides (KWin focus-stealing prevention + xdg-activation
+  // tokens): honored → raise; denied → the window is marked
+  // demands-attention and the taskbar flashes. Either way there is a
+  // visible signal — never a silent background tab.
+  try { win.show(); win.focus(); } catch {}
+}
+
 surface.electron.app.on('second-instance', (_e, argv) => {
   const url = extractForwardedUrl(argv);
   if (url && globalThis.__terrariumTabs) {
     globalThis.__terrariumTabs.create(url);
+    if (globalThis.__terrariumWin) reveal(globalThis.__terrariumWin);
   } else if (globalThis.__terrariumWin) {
-    try { globalThis.__terrariumWin.show(); } catch {}
+    reveal(globalThis.__terrariumWin);
   }
 });
 
@@ -174,7 +184,7 @@ async function main() {
   if (url) tabs.create(url);
   log.emit('session_opened', { pid: process.pid });
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => reveal(win));
   win.loadFile(path.join(__dirname, 'chrome', 'index.html'));
   // The initial tabs.push() may fire before the renderer finished loading
   // (send-before-subscribe race) — re-push once the chrome UI is live.
