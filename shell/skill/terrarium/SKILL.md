@@ -31,21 +31,32 @@ Control is operator-governed. You **request** and **yield**; `grant` and
 `commandeer` are operator moves — the agent client has no such verbs *by
 construction*. Always say WHY:
 `request_tab <session> <tab> "<reason>"` — the reason appears in the
-operator's tab UI (hover + grant flow). "Because I want to" is noise.
+operator's tab UI (hover + grant flow) **and stays on the held banner**
+while they watch you work. "Because I want to" is noise.
+
+**Never dispatch into a tab you don't hold.** The gated verbs refuse it at
+two layers (daemon arbiter + shell) — the refusals are facts, not
+suggestions. An unclaimed fill invites operator/other-agent nudges that
+corrupt your own work mid-stream; the handover is cheap, the bad write is
+not.
 
 ## Verbs
 
 `PYTHONPATH=<sessions-checkout> python3 -m memogarden_sessions.bridge_agent <verb> …`
-(or import `BridgeAgent` — same shape).
+(or import `BridgeAgent` — same shape; the import is preferred: the CLI
+truncates nothing anymore, but the Python surface is the complete one).
 
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
 | `tabs` | session | no | list tabs (id, control state, url). **Always run first** — ids renumber across session restarts |
-| `request_tab` | session tab [reason] | — | ask for control → state `pending`; operator grants (✓ in tab UI) |
-| `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …) + page text (≤2000 chars). Your targeting map |
-| `content` | session tab | no | full page text |
-| `fill` | session tab ref value | **yes** | set a field (fires input/change events) |
+| `request_tab` | session tab [reason] [wait=300] | — | ask for control → **BLOCKS until the grant lands** (either grant path: tab-UI ✓ or `terrarium grant`). No polling needed. Overtaken (commandeer/tab close) → error; timeout → request stays pending. `wait=0` = legacy immediate reply |
+| `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
+| `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |
+| `fill` | session tab ref value | **yes** | set a field via the native value setter (React controlled inputs commit; fires input/change) |
 | `click` | session tab ref | **yes** | click an element (scrolls into view) |
+| `navigate` | session tab url | **yes** | in-place navigation of the HELD tab — control persists. Refs die; re-snapshot after |
+| `press_key` | session tab key [modifiers] [target] | **yes** | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
+| `set_files` | session tab paths [target] [index] | **yes** | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
 | `release` | session tab | — | yield control back. Do this when done |
 
 - Gated = refused unless the tab is **agent-held** (granted to you).
@@ -55,6 +66,28 @@ operator's tab UI (hover + grant flow). "Because I want to" is noise.
   navigation — re-snapshot after any page change.
 - Introspection (`tabs`/`snapshot`/`content`) is ungated: you can always
   LOOK; acting requires the handover.
+- While you hold a tab, the operator's pointer/keyboard input to the page
+  is **fenced** (inert) — a banner tells them so and how to commandeer.
+  Your dispatch verbs are unaffected. Do not rely on the fence as
+  permission to linger: finish, verify, release.
+
+## Protocols
+
+**Claim → operator works → grant (the opening handover).** When a task
+opens with operator steps in the browser (login, native dialogs), don't
+"verbally hand over": send `request_tab` up front with the reason saying
+WHEN you need it ("for the form fill after your login"). Your request
+marks the tab pending (amber in their UI) — a claim that you'll need it
+next, decoupled from acting immediately. With the default `wait`,
+`request_tab` resolves the moment they grant. Do operator-side steps
+first (e.g. `terrarium open`), claim, then work.
+
+**Re-verify after fills on AI-managed fields.** Sites with AI-suggested
+copy (marketplace listing wizards are the known case) can revert your
+fills asynchronously — one Carousell session had title/description wiped
+when the price left the suggested band. Sequence: fill → wait a few
+seconds → re-snapshot the fields → re-glance right before the final
+publish click. Never trust a single post-fill snapshot on such pages.
 
 ## Etiquette
 
@@ -64,8 +97,9 @@ operator's tab UI (hover + grant flow). "Because I want to" is noise.
    override is always legitimate; don't argue, re-request if needed.
 4. **Privacy**: never read authenticated page content without the
    operator's ask (standing rule — page text goes into the transcript).
-5. **Timeouts** ~10s per verb. A timed-out action may still have landed in
-   the page — verify via `snapshot`/`content`; don't blind-retry.
+5. **Timeouts** ~10s per verb (navigate 30s). A timed-out action may
+   still have landed in the page — verify via `snapshot`/`content`; don't
+   blind-retry.
 6. **Downloads and visits are facts too**: your clicks capture custody
    artifacts the same as the operator's. You are building someone's memory
    — act like it.
@@ -76,6 +110,11 @@ operator's tab UI (hover + grant flow). "Because I want to" is noise.
   prefer fresh tabs or probe with a cheap `content` first.
 - **Single-frame walker**: iframe content is not reachable yet (CDP
   accessibility snapshot is the planned robust path).
+- **printable `press_key` chars insert text without a keydown** (Electron
+  `char` event) — keydown-dependent widgets need special keys or a
+  click-first compose; `set_files`' change events DO fire natively.
+- **set_files needs the debugger**: fails honestly if DevTools is open on
+  the same tab (one CDP client at a time).
 - **Actor is client-asserted** (`agent`) — per-agent identity mapping is
   pending (RFC-010).
 - Ghost-tab guard pending: a request against a stale tab id may be
