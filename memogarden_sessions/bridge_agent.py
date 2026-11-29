@@ -93,6 +93,32 @@ class BridgeAgent:
     def click(self, session: str, tab: int, target: str) -> dict:
         return self._call("click", session=session, tab=tab, target=target)
 
+    def navigate(self, session: str, tab: int, url: str) -> dict:
+        """In-place navigation of the HELD tab (F1) — control persists,
+        refs die (re-snapshot after). Not the CLI's `open`, which spawns
+        a NEW tab."""
+        return self._call("navigate", session=session, tab=tab, url=url)
+
+    def press_key(self, session: str, tab: int, key: str,
+                  modifiers: list[str] | None = None, target: str | None = None) -> dict:
+        """Real keystrokes (F3) — reaches React/slider-bound inputs that
+        ignore synthetic value-sets. `target` (ref/CSS) is focused first.
+        Special keys: Enter Tab Escape Backspace Delete ArrowUp/Down/Left/
+        Right Home End PageUp PageDown Insert; single chars type literally."""
+        params: dict = {"session": session, "tab": tab, "key": key}
+        if modifiers:
+            params["modifiers"] = list(modifiers)
+        if target:
+            params["target"] = target
+        return self._call("press_key", **params)
+
+    def set_files(self, session: str, tab: int, paths: list[str],
+                  target: str = "input[type=file]", index: int = 0) -> dict:
+        """Set files on a file input (F2) — the upload-handover killer.
+        `paths` are absolute local paths (agent and shell share the fs)."""
+        return self._call("set_files", session=session, tab=tab,
+                          target=target, paths=[str(p) for p in paths], index=index)
+
 
 if __name__ == "__main__":
     a = BridgeAgent()
@@ -116,7 +142,15 @@ if __name__ == "__main__":
         print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
     elif verb == "click":
         print(json.dumps(a.click(session, int(args[1]), args[2])))
+    elif verb == "navigate":
+        print(json.dumps(a.navigate(session, int(args[1]), args[2])))
+    elif verb == "press_key":
+        print(json.dumps(a.press_key(session, int(args[1]), args[2])))
+    elif verb == "set_files":
+        paths = args[3].split(",")
+        print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
     else:
-        print("verbs: tabs|request_tab|release|snapshot|content|fill|click [session] [tab] ...",
+        print("verbs: tabs|request_tab|release|snapshot|content|fill|click|"
+              "navigate|press_key|set_files [session] [tab] ...",
               file=sys.stderr)
         sys.exit(1)

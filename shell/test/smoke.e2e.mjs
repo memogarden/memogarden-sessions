@@ -29,7 +29,20 @@ fs.writeFileSync(fixtureHtml, `<!doctype html><html><head><title>Smoke fixture</
   <input type="file" id="up">
   <div id="keyecho" tabindex="0"></div>
 </form>
+<script>
+  // dispatch-coverage probes: real key events + upload change events
+  window.__keys = [];
+  window.__enterOnEcho = false;
+  addEventListener('keydown', (e) => {
+    window.__keys.push(e.key);
+    if (e.key === 'Enter' && e.target.id === 'keyecho') window.__enterOnEcho = true;
+  });
+  window.__fileChange = false;
+  addEventListener('change', (e) => { if (e.target.id === 'up') window.__fileChange = true; });
+</script>
 </body></html>`);
+const uploadFile = path.join(root, 'upload-me.txt');
+fs.writeFileSync(uploadFile, 'file-set-files-proof');
 
 function events(name) {
   try {
@@ -62,7 +75,7 @@ try {
   const app = await _electron.launch({
     args: ['.', '--mg-session', NAME, '--mg-root', root, '--mg-url', 'file://' + fixtureHtml],
     cwd: shellDir,
-    env: { ...process.env, TERRARIUM_FIXTURE: fixtureHtml },
+    env: { ...process.env, TERRARIUM_FIXTURE: fixtureHtml, TERRARIUM_UPLOAD: uploadFile },
   });
   const win = await chromeWindow(app);
   const dbg = [];
@@ -224,6 +237,78 @@ try {
   assert.equal(afterCmd.inTree, false, 'shield removed after commandeer');
   assert.equal(afterCmd.pageFocused, true, 'page focus restored after commandeer');
   console.log('  fence release ok: commandeer removed the shield');
+
+  // -- dispatch coverage (ISSUES.md #2): navigate / press_key / set_files.
+  // Refused while operator-held (shell-side gate — defense in depth):
+  await assert.rejects(
+    () => app.evaluate(() => globalThis.__terrariumBridge.route('navigate', { tab: globalThis.__terrariumTabs.activeId, url: 'file:///x' })),
+    /operator-held/, 'navigate refused while operator-held');
+  await assert.rejects(
+    () => app.evaluate(() => globalThis.__terrariumBridge.route('press_key', { tab: globalThis.__terrariumTabs.activeId, key: 'x' })),
+    /operator-held/, 'press_key refused while operator-held');
+  await assert.rejects(
+    () => app.evaluate(() => globalThis.__terrariumBridge.route('set_files', { tab: globalThis.__terrariumTabs.activeId, target: '#up', paths: ['/etc/hostname'] })),
+    /operator-held/, 'set_files refused while operator-held');
+  console.log('  dispatch refusals ok (operator-held)');
+
+  // re-grant through the operator path, then exercise all three
+  await app.evaluate(() => {
+    const tabs = globalThis.__terrariumTabs, bridge = globalThis.__terrariumBridge;
+    const id = tabs.activeId;
+    bridge.applyControl(id, 'request', 'agent', 'smoke dispatch coverage', { broadcast: false });
+    bridge.operatorControl(id, 'grant', 'smoke dispatch coverage');
+  });
+  await sleep(500);
+  const nav = await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('navigate', { tab: globalThis.__terrariumTabs.activeId, url: 'file://' + process.env.TERRARIUM_FIXTURE }));
+  assert.equal(nav.ok, true, 'navigate ok');
+  assert.match(nav.url, /fixture\.html$/, 'navigate landed on the requested URL');
+  await sleep(700); // reload settles; refs die as documented
+  console.log('  navigate ok (in-place):', nav.url);
+
+  // press_key: a REAL keystroke — value AND keydown both recorded.
+  // Clear first with fill (also proves fill+press_key compose); the reload
+  // above reset the field to its markup value.
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('fill', { tab: globalThis.__terrariumTabs.activeId, target: '#field', value: '' }));
+  const keyRes = await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('press_key', { tab: globalThis.__terrariumTabs.activeId, key: 'x', target: '#field' }));
+  assert.equal(keyRes.ok, true, 'press_key ok');
+  assert.equal(keyRes.focused, true, 'press_key target focused');
+  await sleep(300);
+  const keyState = await app.evaluate(() =>
+    globalThis.__terrariumTabs.active().view.webContents.executeJavaScript(
+      '({ v: document.getElementById("field").value, keys: window.__keys })'));
+  assert.equal(keyState.v, 'x', 'press_key typed into the focused field');
+  // NOTE: printable chars ride Electron's `char` event — text lands (input
+  // event fires) but no keydown is synthesized. Special keys below prove
+  // the real-keydown path.
+  // special key: Enter on the keyecho div (keyDown/keyUp → real keydown)
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('press_key', { tab: globalThis.__terrariumTabs.activeId, key: 'Enter', target: '#keyecho' }));
+  await sleep(300);
+  const echo = await app.evaluate(() =>
+    globalThis.__terrariumTabs.active().view.webContents.executeJavaScript(
+      '({ hit: window.__enterOnEcho, keys: window.__keys })'));
+  assert.equal(echo.hit, true, 'Enter dispatched to the focused target');
+  assert.ok(echo.keys.includes('Enter'), 'special keys fire a real keydown');
+  console.log('  press_key ok: printable char + real Enter keydown');
+
+  // set_files: CDP sets the files AND the change event fires (upload
+  // handlers run — the handover killer)
+  const sf = await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('set_files', {
+      tab: globalThis.__terrariumTabs.activeId, target: '#up',
+      paths: [process.env.TERRARIUM_UPLOAD || '/nonexistent-for-smoke'],
+    }));
+  assert.equal(sf.ok, true, 'set_files ok');
+  assert.equal(sf.set, 1, 'file input took the file');
+  assert.equal(sf.names[0], 'upload-me.txt', 'input.files reflects the set file');
+  await sleep(300);
+  const fileChange = await app.evaluate(() =>
+    globalThis.__terrariumTabs.active().view.webContents.executeJavaScript('window.__fileChange'));
+  assert.equal(fileChange, true, 'change event fired on the file input (upload handlers run)');
+  console.log('  set_files ok:', sf.names.join(', '));
 
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');

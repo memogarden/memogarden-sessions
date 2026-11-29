@@ -37,6 +37,9 @@ function usage() {
   content <name> <tab>               page text
   fill <name> <tab> <ref|sel> <val>  gated dispatch (agent-held tabs only)
   click <name> <tab> <ref|sel>       gated dispatch (agent-held tabs only)
+  navigate <name> <tab> <url>        gated in-place navigation
+  press_key <name> <tab> <key>       gated real keystroke (Enter, a, …)
+  set_files <name> <tab> <paths>     gated file-input set (comma-separated)
 `);
 }
 
@@ -211,6 +214,12 @@ const cmds = {
   content(name, rest) { return daemonVerb('content', { session: name, tab: Number(rest[0]) }, (r) => r.text); },
   fill(name, rest) { return daemonVerb('fill', { session: name, tab: Number(rest[0]), target: rest[1], value: rest.slice(2).join(' ') }, (r) => JSON.stringify(r)); },
   click(name, rest) { return daemonVerb('click', { session: name, tab: Number(rest[0]), target: rest[1] }, (r) => JSON.stringify(r)); },
+  navigate(name, rest) { return daemonVerb('navigate', { session: name, tab: Number(rest[0]), url: rest[1] }, (r) => JSON.stringify(r)); },
+  press_key(name, rest) { return daemonVerb('press_key', { session: name, tab: Number(rest[0]), key: rest[1] }, (r) => JSON.stringify(r)); },
+  set_files(name, rest) {
+    return daemonVerb('set_files', { session: name, tab: Number(rest[0]), target: 'input[type=file]', paths: (rest[1] || '').split(',').filter(Boolean) },
+      (r) => JSON.stringify(r));
+  },
 
   keymap() {
     const { loadKeymap, buildMenuSpec, MENU_SECTIONS } = require('../src/keymap.cjs');

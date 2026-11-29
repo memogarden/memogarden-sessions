@@ -48,7 +48,7 @@ TRANSITIONS: dict[str, dict] = {
     "release": {"from": [AGENT], "to": OPERATOR, "event": "agent_release", "mover": "agent"},
 }
 
-DISPATCH_VERBS = {"fill", "click"}
+DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files"}
 
 
 class Arbiter:
@@ -195,7 +195,12 @@ class BridgeConnection:
 
     # per-verb budgets (seconds) — trusted typing later runs longer, so
     # timeouts are per-verb, not one-size
-    VERB_TIMEOUTS = {"snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0, "tabs": 5.0, "control": 5.0, "emit-fact": 5.0}
+    VERB_TIMEOUTS = {
+        "snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0,
+        "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
+        "press_key": 5.0, "set_files": 20.0,
+        "tabs": 5.0, "control": 5.0, "emit-fact": 5.0,
+    }
 
     def _handle_event(self, frame: dict) -> None:
         """Shell-pushed events: tab lifecycle + control mirror sync."""

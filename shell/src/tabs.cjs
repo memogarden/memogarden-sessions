@@ -349,6 +349,137 @@ class Tabs {
     return t.view.webContents.executeJavaScript(js);
   }
 
+  /** In-place navigation of ONE tab (ISSUES.md #2.1, F1): the held tab's
+   *  URL changes without touching control, the tab set, or history order.
+   *  Refs die on navigation as documented — re-snapshot after. */
+  async navigateTab(tab, input, actor) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const url = toURL(input);
+    if (!url) throw new Error('cannot parse URL: ' + String(input).slice(0, 120));
+    try {
+      await t.view.webContents.loadURL(url); // resolves on did-finish-load
+    } catch (e) {
+      // loadURL rejects on ERR_ABORTED too (stop / client redirect) —
+      // report honestly; the agent re-snapshots to see where it landed
+      this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: actor || 'agent' });
+      throw new Error('navigation failed: ' + String((e && e.message) || e).slice(0, 160));
+    }
+    let finalUrl = null;
+    try { finalUrl = t.view.webContents.getURL() || null; } catch {}
+    return { ok: true, url: finalUrl || url, requested: url };
+  }
+
+  /** Focus a snapshot-ref/CSS target so keystrokes land there (press_key's
+   *  `target` — synthetic el.click() does not move DOM focus). */
+  async focusTarget(tab, target) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const sel = this.resolveRef(target);
+    const js = `(() => {
+      const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return { ok: false, error: 'no such element' };
+      el.scrollIntoView({ block: 'center' });
+      el.focus();
+      return { ok: true, tag: el.tagName.toLowerCase(), focused: document.activeElement === el };
+    })()`;
+    return t.view.webContents.executeJavaScript(js);
+  }
+
+  // ---- press_key (ISSUES.md #2.2, F3): REAL keystrokes via sendInputEvent
+  // — reaches React/slider-bound inputs that ignore synthetic value-sets.
+  // Events are per-webContents (unaffected by the fencing shield) and land
+  // in the page's document.activeElement (or `target`, focused first).
+  static KEY_ALIASES = {
+    enter: 'Enter', tab: 'Tab', esc: 'Escape', escape: 'Escape',
+    space: 'Space', spacebar: 'Space', backspace: 'Backspace',
+    del: 'Delete', delete: 'Delete', insert: 'Insert',
+    up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+    pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End',
+  };
+  static MODIFIER_ALIASES = { ctrl: 'control', control: 'control', shift: 'shift', alt: 'alt', meta: 'meta', super: 'super', cmd: 'super', command: 'super' };
+
+  async pressKey(tab, key, modifiers, target) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const raw = String(key ?? '').trim();
+    if (!raw) throw new Error('key is required (e.g. "Enter", "a", "ArrowLeft")');
+    let keyCode = raw;
+    if (raw.length > 1) keyCode = Tabs.KEY_ALIASES[raw.toLowerCase()] || raw;
+    const mods = [];
+    for (const m of (Array.isArray(modifiers) ? modifiers : [])) {
+      const norm = Tabs.MODIFIER_ALIASES[String(m).toLowerCase()];
+      if (!norm) throw new Error('unknown modifier: ' + m + ' (control|shift|alt|meta)');
+      if (!mods.includes(norm)) mods.push(norm);
+    }
+    let focusInfo = null;
+    if (target) {
+      focusInfo = await this.focusTarget(tab, target);
+      if (!focusInfo.ok) throw new Error(focusInfo.error);
+    }
+    const wc = t.view.webContents;
+    if (raw.length === 1 && mods.length === 0) {
+      wc.sendInputEvent({ type: 'char', keyCode: raw }); // printable text input
+    } else {
+      wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers: mods });
+      wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers: mods });
+    }
+    return { ok: true, key: keyCode, modifiers: mods, focused: focusInfo ? focusInfo.focused : undefined };
+  }
+
+  // ---- set_files (ISSUES.md #2.3, F2): file inputs via CDP
+  // DOM.setFileInputFiles — scripts cannot set <input type=file> (readonly
+  // to JS), so this rides webContents.debugger. Chromium fires the
+  // input/change events natively after the set, so upload handlers run.
+  async setFiles(tab, target, paths, index) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const sel = this.resolveRef(target);
+    const idx = Number.isInteger(index) && index >= 0 ? index : 0;
+    const abs = (Array.isArray(paths) ? paths : []).map((p) => path.resolve(String(p)));
+    if (!abs.length) throw new Error('set_files needs at least one path');
+    for (const p of abs) {
+      let st = null;
+      try { st = fs.statSync(p); } catch {}
+      if (!st) throw new Error('no such file: ' + p);
+      if (st.isDirectory()) throw new Error('not a file (directory): ' + p);
+    }
+    const wc = t.view.webContents;
+    try {
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    } catch (e) {
+      throw new Error('debugger attach failed (DevTools open on this tab? only one client allowed): '
+        + String((e && e.message) || e).slice(0, 120));
+    }
+    // pre-check the target in the page — honest errors, no CDP guessing
+    const check = await wc.executeJavaScript(`(() => {
+      const els = document.querySelectorAll(${JSON.stringify(sel)});
+      const el = els[${idx}];
+      if (!el) return { error: 'no such element (' + els.length + ' match(es))' };
+      if (el.tagName !== 'INPUT' || String(el.type || '').toLowerCase() !== 'file')
+        return { error: 'not a file input: ' + el.tagName.toLowerCase() + '[' + String(el.type || '') + ']' };
+      el.scrollIntoView({ block: 'center' });
+      return { ok: true, multiple: !!el.multiple };
+    })()`);
+    if (check && check.error) throw new Error(check.error);
+    if (!check.multiple && abs.length > 1) abs.length = 1; // single-file input
+    await wc.debugger.sendCommand('DOM.enable');
+    await wc.debugger.sendCommand('DOM.getDocument', { depth: 0 }); // init the DOM agent's node map — requestNode fails without it
+    const ev = await wc.debugger.sendCommand('Runtime.evaluate', {
+      expression: `document.querySelectorAll(${JSON.stringify(sel)})[${idx}]`,
+      returnByValue: false,
+    });
+    const objectId = ev && ev.result && ev.result.objectId;
+    if (!objectId) throw new Error('could not resolve the input via CDP');
+    const rn = await wc.debugger.sendCommand('DOM.requestNode', { objectId });
+    await wc.debugger.sendCommand('DOM.setFileInputFiles', { files: abs, nodeId: rn.nodeId });
+    const after = await wc.executeJavaScript(`(() => {
+      const el = document.querySelectorAll(${JSON.stringify(sel)})[${idx}];
+      return { count: (el.files || []).length, names: [...(el.files || [])].map((f) => f.name) };
+    })()`);
+    return { ok: true, files: abs, set: after.count, names: after.names };
+  }
+
   // ---- Chromium-parity page verbs (zoom/print/save/inspect) ----
 
   activeWc() {

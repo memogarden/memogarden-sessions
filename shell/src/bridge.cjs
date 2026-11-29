@@ -6,9 +6,10 @@
 //   {type:'req', id, verb, params}  → {type:'res', id, ok, result|error}
 //   {type:'event', event, ...}      (unsolicited, either direction)
 //
-// Gating: dispatch verbs (fill/click) are refused unless the tab is
-// agent-held (shell-side enforcement — defense in depth on top of the
-// daemon's arbiter). Control transitions arrive as 'control' requests from
+// Gating: dispatch verbs (fill/click/navigate/press_key/set_files) are
+// refused unless the tab is agent-held (shell-side enforcement — defense
+// in depth on top of the daemon's arbiter). Control transitions arrive as
+// 'control' requests from
 // the daemon's arbiter and are mirrored + emitted into the custody event
 // log (the shell is the single writer; emit-fact is whitelist-restricted).
 const fs = require('fs');
@@ -18,7 +19,11 @@ const { transition, canDispatch } = require('./control.cjs');
 // Timeouts are per-verb and page-bound verbs race the clock (a hung
 // renderer must never wedge the bridge; a late result is discarded —
 // timeout is NOT cancellation, the action may still land in the page).
-const VERB_TIMEOUT_MS = { snapshot: 10000, content: 10000, fill: 10000, click: 10000 };
+const VERB_TIMEOUT_MS = {
+  snapshot: 10000, content: 10000, fill: 10000, click: 10000,
+  navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
+  press_key: 5000, set_files: 20000, // CDP round-trips per file
+};
 function withTimeout(p, ms, label) {
   return Promise.race([
     p,
@@ -119,6 +124,18 @@ class Bridge {
       case 'click': {
         this.gate(params.tab);
         return withTimeout(this.tabs.click(params.tab, params.target), VERB_TIMEOUT_MS.click, 'click');
+      }
+      case 'navigate': {
+        this.gate(params.tab);
+        return withTimeout(this.tabs.navigateTab(params.tab, params.url, params.actor), VERB_TIMEOUT_MS.navigate, 'navigate');
+      }
+      case 'press_key': {
+        this.gate(params.tab);
+        return withTimeout(this.tabs.pressKey(params.tab, params.key, params.modifiers, params.target), VERB_TIMEOUT_MS.press_key, 'press_key');
+      }
+      case 'set_files': {
+        this.gate(params.tab);
+        return withTimeout(this.tabs.setFiles(params.tab, params.target, params.paths, params.index), VERB_TIMEOUT_MS.set_files, 'set_files');
       }
       case 'control': {
         // The daemon arbiter's decision: mirror state + emit the §12.1 fact
