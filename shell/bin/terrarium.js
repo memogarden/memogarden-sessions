@@ -203,7 +203,7 @@ const cmds = {
   },
 
   tabs(name) { return daemonVerb('tabs', { session: name }, (r) => JSON.stringify(r, null, 2)); },
-  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]) }); },
+  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]), wait: 0 }); },
   grant(name, rest) { return daemonVerb('grant', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'granted: tab ' + r.tab + ' now ' + r.state); },
   commandeer(name, rest) { return daemonVerb('commandeer', { session: name, tab: Number(rest[0]), reason: rest[1] || undefined, actor: 'operator' }, (r) => 'commandeered: tab ' + r.tab + ' now ' + r.state); },
   release(name, rest) { return daemonVerb('release', { session: name, tab: Number(rest[0]) }, (r) => 'released: tab ' + r.tab + ' now ' + r.state); },

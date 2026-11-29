@@ -132,12 +132,14 @@ class FrameStream:
 class BridgeConnection:
     """Lazy per-session connection to <session>/shell.sock."""
 
-    def __init__(self, session: str, arbiter: Arbiter) -> None:
+    def __init__(self, session: str, arbiter: Arbiter, daemon=None) -> None:
         self.session = session
         self.arbiter = arbiter
+        self.daemon = daemon  # back-ref: grant-waiter resolution on events/loss
         self.reader = None
         self.writer = None
         self._req_id = 0
+        self._connected_once = False
         self._pending: dict[int, asyncio.Future] = {}
 
     def sock_path(self) -> Path:
@@ -151,8 +153,17 @@ class BridgeConnection:
             raise RuntimeError(f"no shell bridge for session {self.session!r} — is the session open?")
         self.reader, self.writer = await asyncio.open_unix_connection(str(path))
         asyncio.ensure_future(self._read_loop())
-        # fresh shell → fresh tab ids: drop stale arbiter entries
-        self.arbiter.drop_session(self.session)
+        # Reconnect (shell was lost and came back) → fresh shell, fresh tab
+        # ids: drop stale arbiter entries. FIRST-ever connect is exempt —
+        # on the cold-daemon path handle() has usually ALREADY transitioned
+        # the arbiter (request → pending) before this connect runs, and a
+        # wipe here silently un-did it, so the operator's grant was refused
+        # with "requires pending (state=operator)" (found by the
+        # grant-wait tests, 2026-11-29; masked in live use because
+        # tabs/snapshot calls always warmed the connection first).
+        if self._connected_once:
+            self.arbiter.drop_session(self.session)
+        self._connected_once = True
 
     async def _read_loop(self) -> None:
         fs = FrameStream()
@@ -179,6 +190,8 @@ class BridgeConnection:
             if not fut.done():
                 fut.set_exception(RuntimeError("bridge connection lost"))
         self._pending.clear()
+        if self.daemon is not None:
+            self.daemon._fail_session_waiters(self.session, "bridge connection lost")
 
     # per-verb budgets (seconds) — trusted typing later runs longer, so
     # timeouts are per-verb, not one-size
@@ -189,6 +202,10 @@ class BridgeConnection:
         ev = frame.get("event")
         if ev == "tab_closed":
             self.arbiter.drop_tab(self.session, frame.get("tab"))
+            if self.daemon is not None:
+                self.daemon._resolve_waiter(
+                    self.session, frame.get("tab"), granted=False,
+                    why="request overtaken: tab closed before grant")
         elif ev == "control_changed":
             # operator-initiated transitions happen shell-side (tab UI
             # buttons) and broadcast here — the arbiter mirror syncs so
@@ -197,6 +214,15 @@ class BridgeConnection:
             st = frame.get("state")
             if t is not None and st in (OPERATOR, PENDING, AGENT):
                 self.arbiter.tabs[(self.session, t)] = st
+                if self.daemon is not None:
+                    if st == AGENT:
+                        self.daemon._resolve_waiter(
+                            self.session, t, granted=True,
+                            actor=frame.get("actor") or "operator")
+                    elif st == OPERATOR and frame.get("action") == "commandeer":
+                        self.daemon._resolve_waiter(
+                            self.session, t, granted=False,
+                            why="request overtaken: operator commandeered the tab")
 
     async def request(self, verb: str, params: dict, timeout: float | None = None) -> dict:
         timeout = timeout or self.VERB_TIMEOUTS.get(verb, 10.0)
@@ -225,11 +251,12 @@ class BridgeDaemon:
     def __init__(self) -> None:
         self.arbiter = Arbiter()
         self.bridges: dict[str, BridgeConnection] = {}
+        self._waiters: dict[tuple[str, int], asyncio.Future] = {}
         self.arbiter.bind(self._emit_fact)
 
     def bridge_for(self, session: str) -> BridgeConnection:
         if session not in self.bridges:
-            self.bridges[session] = BridgeConnection(session, self.arbiter)
+            self.bridges[session] = BridgeConnection(session, self.arbiter, daemon=self)
         return self.bridges[session]
 
     async def _emit_fact(self, session: str, event: str, fields: dict) -> None:
@@ -260,6 +287,21 @@ class BridgeDaemon:
                 "tab": tab, "action": action, "actor": actor,
                 "reason": params.get("reason"),
             })
+            if verb == "request_tab":
+                # F4/O2: block until the grant lands (either grant path —
+                # daemon CLI or tab-UI control_changed) instead of making
+                # the agent poll. wait<=0 keeps the legacy non-blocking
+                # reply (operator-side CLI passes wait=0).
+                wait = float(params.get("wait") or 0)
+                if wait > 0:
+                    return await self._await_grant(session, tab, wait, actor)
+                return {"ok": True, "state": state, "tab": tab}
+            if verb == "grant":
+                self._resolve_waiter(session, tab, granted=True, actor=actor)
+            elif verb == "commandeer":
+                # commandeer from PENDING overtakes a waiting request
+                self._resolve_waiter(session, tab, granted=False,
+                                     why="request overtaken: operator commandeered the tab")
             return {"ok": True, "state": state, "tab": tab}
         if verb in DISPATCH_VERBS:
             if self.arbiter.check(session, tab) != AGENT:
@@ -271,6 +313,42 @@ class BridgeDaemon:
         if verb == "snapshot" or verb == "content":
             return await self.bridge_for(session).request(verb, params)
         raise RuntimeError(f"unknown verb {verb}")
+
+    # ---- grant→agent notification (ISSUES.md #1.4) ----
+
+    async def _await_grant(self, session: str, tab: int, wait: float, actor: str) -> dict:
+        """Block until the operator grants, the request is overtaken
+        (commandeer / tab close / bridge loss), or the wait budget expires.
+        A timeout leaves the request PENDING — the grant may still arrive."""
+        key = (session, tab)
+        fut: asyncio.Future = asyncio.get_event_loop().create_future()
+        self._waiters[key] = fut
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(fut, timeout=min(wait, 3600.0))
+            return {"ok": True, "state": AGENT, "tab": tab,
+                    "waited": round(time.monotonic() - started, 3),
+                    "granted_by": fut.result()}
+        except asyncio.TimeoutError:
+            raise RuntimeError(
+                f"grant wait timed out after {wait:g}s "
+                "(request still pending — operator has not granted)")
+        finally:
+            if self._waiters.get(key) is fut:
+                del self._waiters[key]
+
+    def _resolve_waiter(self, session: str, tab: int, *, granted: bool,
+                        actor: str | None = None, why: str | None = None) -> None:
+        fut = self._waiters.get((session, tab))
+        if fut is not None and not fut.done():
+            if granted:
+                fut.set_result(actor or "operator")
+            else:
+                fut.set_exception(RuntimeError(why or "request overtaken"))
+
+    def _fail_session_waiters(self, session: str, why: str) -> None:
+        for key in [k for k in self._waiters if k[0] == session]:
+            self._resolve_waiter(key[0], key[1], granted=False, why=why)
 
     async def serve(self) -> None:
         server = await asyncio.start_unix_server(self._client, str(DAEMON_SOCK))

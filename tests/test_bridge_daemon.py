@@ -315,3 +315,165 @@ def test_frame_stream_roundtrip():
     assert fs.feed(payload[:5]) == []
     frames = fs.feed(payload[5:])
     assert frames == [{"a": 1}, {"b": "x" * 10}]
+
+
+# ------------------------------------------------- grant→agent notification
+
+
+def _daemon_with_fake_shell(tmp_path, name="x"):
+    fake = FakeShell(tmp_path / "shell.sock")
+    d = BridgeDaemon()
+    conn = BridgeConnection(name, d.arbiter, daemon=d)
+    conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
+    d.bridges[name] = conn  # pin: handle() must use THIS connection
+    return fake, d, conn
+
+
+def test_request_tab_wait_resolves_on_daemon_grant(tmp_path):
+    """Blocking request_tab resolves when the operator grants via the CLI
+    path (daemon-side transition)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)  # let the request land (pending)
+            res = await d.handle({"verb": "grant",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == AGENT
+            out = await asyncio.wait_for(task, 2)
+            assert out["state"] == AGENT
+            assert out["granted_by"] == "operator"
+            assert out["waited"] < 30
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_request_tab_wait_resolves_on_tab_ui_grant(tmp_path):
+    """Blocking request_tab also resolves via the shell broadcast path
+    (operator grants from the tab UI — no daemon-side transition)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            conn._handle_event({"type": "event", "event": "control_changed",
+                                "tab": 1, "state": AGENT, "action": "grant",
+                                "actor": "operator"})
+            out = await asyncio.wait_for(task, 2)
+            assert out["state"] == AGENT and out["granted_by"] == "operator"
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_request_tab_wait_rejects_on_commandeer(tmp_path):
+    """Commandeer from PENDING overtakes a waiting request → error."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            await d.handle({"verb": "commandeer",
+                            "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await asyncio.wait_for(task, 2)
+                raise AssertionError("overtaken request should raise")
+            except RuntimeError as e:
+                assert "overtaken" in str(e)
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_request_tab_wait_rejects_on_tab_close_and_bridge_loss(tmp_path):
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            conn._handle_event({"type": "event", "event": "tab_closed", "tab": 1})
+            try:
+                await asyncio.wait_for(task, 2)
+                raise AssertionError("closed-tab request should raise")
+            except RuntimeError as e:
+                assert "closed" in str(e)
+
+            # bridge loss fails any remaining waiters for the session
+            task2 = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 2, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            d._fail_session_waiters("x", "bridge connection lost")
+            try:
+                await asyncio.wait_for(task2, 2)
+                raise AssertionError("bridge-loss request should raise")
+            except RuntimeError as e:
+                assert "bridge connection lost" in str(e)
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_request_tab_wait_timeout_leaves_request_pending(tmp_path):
+    """A wait timeout does NOT withdraw the request — the grant may still
+    arrive (the agent surfaces the timeout, the operator can still grant)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            try:
+                await d.handle({"verb": "request_tab", "params": {
+                    "session": "x", "tab": 1, "actor": "agent", "wait": 0.1}})
+                raise AssertionError("should have timed out")
+            except RuntimeError as e:
+                assert "timed out" in str(e)
+            assert d.arbiter.check("x", 1) == PENDING
+            # the late grant still works (waiter is gone; state flips)
+            res = await d.handle({"verb": "grant",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == AGENT
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_request_tab_without_wait_stays_nonblocking(tmp_path):
+    """Legacy contract: no wait param → immediate pending reply (the
+    operator CLI path depends on this)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            res = await d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent"}})
+            assert res == {"ok": True, "state": PENDING, "tab": 1}
+            assert d._waiters == {}
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())

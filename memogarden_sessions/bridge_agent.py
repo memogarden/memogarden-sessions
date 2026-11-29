@@ -35,9 +35,9 @@ class BridgeAgent:
         self.sock_path = (root or DAEMON_SOCK)
         self.timeout = timeout
 
-    def _call(self, verb: str, **params) -> dict:
+    def _call(self, verb: str, _timeout: float | None = None, **params) -> dict:
         s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        s.settimeout(self.timeout)
+        s.settimeout(_timeout or self.timeout)
         try:
             s.connect(str(self.sock_path))
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())
@@ -67,13 +67,20 @@ class BridgeAgent:
 
     # ---- control: request and yield only ----
 
-    def request_tab(self, session: str, tab: int, reason: str | None = None) -> dict:
+    def request_tab(self, session: str, tab: int, reason: str | None = None,
+                    wait: float = 300.0) -> dict:
         """Request control of a tab. `reason` surfaces to the operator in
-        the tab UI (hover + grant flow) — always say why you want it."""
-        params = {"session": session, "tab": tab}
+        the tab UI (hover + grant flow) — always say why you want it.
+
+        BLOCKS until the grant lands (either grant path: tab-UI ✓ or
+        `terrarium grant`) — no polling needed. Also returns on overtake
+        (commandeer / tab closed → BridgeError) or after `wait` seconds
+        (the request stays pending; the grant may still arrive later).
+        wait=0 restores the legacy immediate `state='pending'` reply."""
+        params: dict = {"session": session, "tab": tab, "wait": wait}
         if reason:
             params["reason"] = reason
-        return self._call("request_tab", **params)
+        return self._call("request_tab", _timeout=wait + 30.0, **params)
 
     def release(self, session: str, tab: int) -> dict:
         return self._call("release", session=session, tab=tab)
@@ -95,7 +102,10 @@ if __name__ == "__main__":
     if verb == "tabs":
         print(json.dumps(a.tabs(session), indent=2))
     elif verb == "request_tab":
-        print(json.dumps(a.request_tab(session, int(args[1]), args[2] if len(args) > 2 else None)))
+        # CLI form stays NON-blocking (wait=0): agents that want the
+        # grant-notification wait should import BridgeAgent.request_tab
+        print(json.dumps(a.request_tab(session, int(args[1]),
+                                       args[2] if len(args) > 2 else None, wait=0)))
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
     elif verb == "snapshot":
