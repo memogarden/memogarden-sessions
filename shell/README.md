@@ -61,12 +61,10 @@ surfaces.
 
 ### Rebinding — no rebuild required
 
-Shortcuts are data, not code: `~/.config/terrarium/keymap.json` overrides
-the shipped map per action (a string or array REPLACES that action's
-bindings; `null` unbinds; unknown actions are ignored with a warning).
-Edit the file, then restart the session (`terrarium close <name>` +
-`open`) — no rebuild. Inspect the effective map with
-`terrarium keymap`. Example:
+Shortcuts are data, not code: edit
+`~/.config/terrarium/keymap.json`, restart the session — done. Full
+reference (all 28 actions with shipped defaults, semantics, recipes,
+overrides): **[docs/keymap.md](docs/keymap.md)**. Quick example:
 
 ```json
 {
