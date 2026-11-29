@@ -71,6 +71,46 @@ truncates nothing anymore, but the Python surface is the complete one).
   Your dispatch verbs are unaffected. Do not rely on the fence as
   permission to linger: finish, verify, release.
 
+## Session lifecycle (session-per-task)
+
+`terrarium` (the JS CLI, `/usr/bin/terrarium` on this host) owns the
+session lifecycle — sessions are first-class from birth to cull:
+
+```
+terrarium begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
+terrarium dehydrate <name>          # = close: tabs + profile parked, caches purged
+terrarium rehydrate <name> [url]    # = open: tab set restored, incoming URL wins
+terrarium scope <name> [SCOPE]      # set/clear the scope stamp (dehydrated only)
+terrarium cull <name> --yes         # destroy profile/custody, keep open-tab URLs
+terrarium cull --expired <days> --yes
+```
+
+- `begin` prints a JSON summary carrying the session's **natural key**
+  (`{source: 'memogarden-sessions', session, machine}`) — that's what you
+  feed the linkage step.
+- `--task` stamps the manifest (display only). The CANONICAL session↔task
+  link is a Core user_relation:
+  `memogarden link --session-name <name> <task-entity-uuid>` — the Session
+  entity appears on the session's first drain (hourly ingest timer), so a
+  brand-new session's link may need a retry after the next run. Resolve a
+  task entity with
+  `memogarden query --type Task --filter source=tada --filter source_id=<uid>`.
+  List a session's relations with
+  `memogarden query --op query_relation --source <session-uuid>`.
+- `--scope` makes every drained fact from this session born INTO that
+  scope (SG-7 provider-wins). The sessions trigger key must hold a grant
+  for it — a resolved-but-ungranted scope fails the drain run loudly; an
+  unknown scope name silently falls to triage (check the run log).
+  Sessions begun without a scope drain into the ordinary triage flow.
+- `dehydrate`/`rehydrate` are exact aliases of close/open — one lifecycle,
+  two words. State survives: tabs (with per-tab history), profile, events.
+  Hands can switch operator↔agent freely across dehydrate/rehydrate.
+- **Cull is destructive and operator-owned**: only cull on the operator's
+  explicit ask. It refuses while open, refuses undrained downloads and
+  events younger than ~2h (the drain window) unless `--force`, and leaves
+  state='culled' + a flat URL list. Rehydrating a culled session opens
+  those URLs as fresh tabs.
+
 ## Protocols
 
 **Claim → operator works → grant (the opening handover).** When a task
