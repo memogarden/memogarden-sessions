@@ -301,7 +301,18 @@ const cmds = {
     if (taskUid) m.task = { source: 'tada', source_id: taskUid, url: flags.task };
     if (scope) m.scope = scope;
     writeManifest(d, m);
-    if (!flags['no-open']) cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true });
+    if (!flags['no-open']) {
+      cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true });
+      // The shell flips the manifest to open asynchronously (~1s after
+      // spawn); give it a moment so the summary reports reality instead
+      // of the spawn race (found live 2026-11-29: summary said
+      // dehydrated while the window was up).
+      for (let i = 0; i < 15; i++) {
+        const cur = readManifest(d);
+        if (cur && cur.state === 'open') break;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      }
+    }
     console.log(JSON.stringify(beginSummary(sessionName, readManifest(d))));
   },
 

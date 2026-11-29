@@ -193,6 +193,10 @@ async function main() {
     for (const t of m.tabs) tabs.create(null, t);
   }
   if (url) tabs.create(url);
+  // A fresh session (no dehydrated tabs, no incoming URL) must not open an
+  // empty window — begin's whole point is a ready-to-use browser (found
+  // live 2026-11-29: begin → tabs [] — the operator gets a blank strip).
+  if (!tabs.views.size) tabs.create(null);
   log.emit('session_opened', { pid: process.pid });
 
   win.once('ready-to-show', () => reveal(win));
