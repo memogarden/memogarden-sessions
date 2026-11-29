@@ -92,7 +92,9 @@ terrarium cull --expired <days> --yes
   link is a Core user_relation:
   `memogarden link --session-name <name> <task-entity-uuid>` — the Session
   entity appears on the session's first drain (hourly ingest timer), so a
-  brand-new session's link may need a retry after the next run. Resolve a
+  brand-new session's link may need a retry after the next run — or
+  trigger it now: `memogarden run provider --name sessions` (idempotent;
+  live-verified 2026-11-30). Resolve a
   task entity with
   `memogarden query --type Task --filter source=tada --filter source_id=<uid>`.
   List a session's relations with
