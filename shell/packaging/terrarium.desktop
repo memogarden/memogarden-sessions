@@ -12,3 +12,9 @@ Categories=Network;WebBrowser;
 MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
 StartupWMClass=terrarium
 StartupNotify=true
+Actions=new-session;
+
+[Desktop Action new-session]
+Name=Begin New Session
+Exec=/usr/bin/terrarium begin
+Icon=terrarium

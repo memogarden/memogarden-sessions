@@ -58,6 +58,9 @@ class Tabs {
     wc.on('did-stop-loading', () => { t.loading = false; this.resolveVisit(t); this.push(); this.syncTitle(); });
 
     this.activate(id);
+    // Culled sessions restore as flat {url, title} tabs — a URL list, no
+    // history entries. Treat those as fresh navigations, not restores.
+    const flatUrl = (restore && restore.url && !Array.isArray(restore.entries)) ? restore.url : url;
     if (restore && Array.isArray(restore.entries) && restore.entries.length) {
       const nh = wc.navigationHistory;
       const entries = restore.entries.map((e) => ({ url: e.url, title: e.title || '' }));
@@ -65,8 +68,8 @@ class Tabs {
       nh.restore({ entries, index: idx }).catch(() => {
         try { wc.loadURL(entries[Math.max(0, idx)].url); } catch {}
       });
-    } else if (url) {
-      wc.loadURL(url).catch((e) => this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
+    } else if (flatUrl) {
+      wc.loadURL(flatUrl).catch((e) => this.log.emit('load_failed', { url: flatUrl, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
     }
     this.push();
     return id;
