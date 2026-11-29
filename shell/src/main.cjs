@@ -14,6 +14,7 @@ const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
 const { Tabs } = require('./tabs.cjs');
 const { Bridge } = require('./bridge.cjs');
+const keymap = require('./keymap.cjs');
 
 function flag(name) {
   const i = process.argv.indexOf(name);
@@ -202,50 +203,36 @@ async function main() {
     return tabs.handle(action, args || {});
   });
 
-  // Accelerators — Chromium-standard keymap (menu auto-hidden on Linux;
-  // accelerators still fire, and intercept before page input, exactly the
-  // browser-layer precedence Chromium itself uses).
-  const focusOmni = () => { try { win.webContents.send('chrome:focus-omni'); } catch {} };
-  const gotoTab = (n) => tabs.jumpToIndex(n);
-  surface.menu.set(surface.menu.build([
-    {
-      label: 'History',
-      submenu: [
-        { label: 'Back', accelerator: 'Alt+Left', click: () => tabs.back() },
-        { label: 'Forward', accelerator: 'Alt+Right', click: () => tabs.forward() },
-        { type: 'separator' },
-        { label: 'Reload', accelerator: 'F5', click: () => tabs.reload() },
-        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload() },
-        { label: 'Hard reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => tabs.hardReload() },
-        { label: 'Hard reload', accelerator: 'CmdOrCtrl+F5', click: () => tabs.hardReload() },
-      ],
-    },
-    {
-      label: 'Tabs',
-      submenu: [
-        { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: () => tabs.create(null) },
-        { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: () => tabs.closeActive() },
-        { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: () => tabs.reopenLastClosed() },
-        { type: 'separator' },
-        { label: 'Next tab', accelerator: 'Control+Tab', click: () => tabs.cycle(1) },
-        { label: 'Next tab', accelerator: 'Ctrl+PageDown', click: () => tabs.cycle(1) },
-        { label: 'Previous tab', accelerator: 'Control+Shift+Tab', click: () => tabs.cycle(-1) },
-        { label: 'Previous tab', accelerator: 'Ctrl+PageUp', click: () => tabs.cycle(-1) },
-        { type: 'separator' },
-        ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
-          label: 'Go to tab ' + n, accelerator: 'CmdOrCtrl+' + n, click: () => gotoTab(n),
-        })),
-        { label: 'Go to last tab', accelerator: 'CmdOrCtrl+9', click: () => tabs.jumpLast() },
-        { type: 'separator' },
-        { label: 'Focus omnibox', accelerator: 'CmdOrCtrl+L', click: focusOmni },
-        { label: 'Focus omnibox', accelerator: 'F6', click: focusOmni },
-        { label: 'Focus omnibox', accelerator: 'Alt+D', click: focusOmni },
-        { type: 'separator' },
-        { label: 'Page DevTools', accelerator: 'F12', click: () => tabs.devTools() },
-        { label: 'Page DevTools', accelerator: 'CmdOrCtrl+Shift+I', click: () => tabs.devTools() },
-      ],
-    },
-  ]));
+  // Accelerators from the USER KEYMAP (~/.config/terrarium/keymap.json —
+  // rebind = edit file + restart the session shell, no rebuild; keymap.cjs
+  // owns defaults/merge). Hidden menu on Linux; accelerators still fire and
+  // intercept before page input, exactly the browser-layer precedence.
+  const km = keymap.loadKeymap(process.env.TERRARIUM_KEYMAP);
+  for (const w of km.warnings) console.error('[terrarium] keymap: ' + w);
+  const RUNNERS = {
+    back: () => tabs.back(),
+    forward: () => tabs.forward(),
+    reload: () => tabs.reload(),
+    hard_reload: () => tabs.hardReload(),
+    new_tab: () => tabs.create(null),
+    close_tab: () => tabs.closeActive(),
+    reopen_closed: () => tabs.reopenLastClosed(),
+    next_tab: () => tabs.cycle(1),
+    prev_tab: () => tabs.cycle(-1),
+    focus_omnibox: () => { try { win.webContents.send('chrome:focus-omni'); } catch {} },
+    devtools: () => tabs.devTools(),
+    last_tab: () => tabs.jumpLast(),
+  };
+  for (let i = 1; i <= 8; i++) RUNNERS['tab_' + i] = () => tabs.jumpToIndex(i);
+
+  const submenu = [];
+  for (const item of keymap.buildMenuSpec(km.map)) {
+    if (item.type === 'separator') { submenu.push({ type: 'separator' }); continue; }
+    const run = RUNNERS[item.action];
+    if (!run) continue; // defensive: spec references an action with no runner
+    submenu.push({ label: item.label, accelerator: item.accelerators[0], id: item.id, click: run });
+  }
+  surface.menu.set(surface.menu.build([{ label: 'Commands', submenu }]));
 
   const saveAndQuit = () => {
     if (saved) return;

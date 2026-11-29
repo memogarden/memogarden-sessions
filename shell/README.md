@@ -52,6 +52,27 @@ Not wired (deliberate): Esc-as-stop (would steal Esc from pages — forms,
 dialogs), Ctrl+F find bar (next UI slice), bookmarks/downloads/history
 surfaces.
 
+### Rebinding — no rebuild required
+
+Shortcuts are data, not code: `~/.config/terrarium/keymap.json` overrides
+the shipped map per action (a string or array REPLACES that action's
+bindings; `null` unbinds; unknown actions are ignored with a warning).
+Edit the file, then restart the session (`terrarium close <name>` +
+`open`) — no rebuild. Inspect the effective map with
+`terrarium keymap`. Example:
+
+```json
+{
+  "shortcuts": {
+    "back": ["Alt+Left", "Ctrl+B"],      // keep default, add one
+    "devtools": null                     // unbind entirely
+  }
+}
+```
+
+`TERRARIUM_KEYMAP` overrides the config path (tests / alternate profiles).
+Only brand-new functionality (a verb that doesn't exist) needs a rebuild.
+
 ## Session layout (custody parity with the composition stage)
 
 ```

@@ -20,6 +20,7 @@ function usage() {
   close <name>             SIGTERM the shell; waits for graceful save
   list                     sessions in the root
   items <name> [--out F]   render the memogarden items this session would drain
+  keymap                   show the effective keyboard map + config path
 
   --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
 
@@ -198,6 +199,17 @@ const cmds = {
   content(name, rest) { return daemonVerb('content', { session: name, tab: Number(rest[0]) }, (r) => r.text); },
   fill(name, rest) { return daemonVerb('fill', { session: name, tab: Number(rest[0]), target: rest[1], value: rest.slice(2).join(' ') }, (r) => JSON.stringify(r)); },
   click(name, rest) { return daemonVerb('click', { session: name, tab: Number(rest[0]), target: rest[1] }, (r) => JSON.stringify(r)); },
+
+  keymap() {
+    const { loadKeymap, buildMenuSpec, MENU_SECTIONS } = require('../src/keymap.cjs');
+    const km = loadKeymap(process.env.TERRARIUM_KEYMAP);
+    console.log('config: ' + km.path + (km.loaded ? '' : '  (absent — defaults)'));
+    for (const w of km.warnings) console.error('warning: ' + w);
+    for (const item of buildMenuSpec(km.map, MENU_SECTIONS)) {
+      if (item.type === 'separator') { console.log('  ---'); continue; }
+      console.log('  ' + item.accelerators[0].padEnd(22) + item.label + '  [' + item.action + ']');
+    }
+  },
 
   items(name, rest) {
     if (!name) return usage();
