@@ -493,7 +493,7 @@ const cmds = {
     if (!name) return usage();
     const d = sdir(name);
     if (!readManifest(d)) die('no such session: ' + name);
-    const { renderItems } = require('../src/items');
+    const { renderItems } = require('../src/items.cjs');
     const items = renderItems(d, name, os.hostname());
     const text = items.map((x) => JSON.stringify(x)).join('\n') + (items.length ? '\n' : '');
     const oi = rest.indexOf('--out');
