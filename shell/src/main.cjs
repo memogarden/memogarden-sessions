@@ -5,6 +5,7 @@
 // rendered by `terrarium items <name>` (src/items.cjs) for evaluation.
 // One shell process per session; userData = <session>/profile (so the
 // profile dir IS the dehydrated state, and single-flight is one pid check).
+const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -229,6 +230,25 @@ async function main() {
     reload: () => tabs.reload(),
     hard_reload: () => tabs.hardReload(),
     new_tab: () => tabs.create(null),
+    // Chrome's Ctrl+N = new window; session-per-task translates that to a
+    // whole NEW SESSION. Spawns the CLI's begin (auto-name + manifest +
+    // open) as a detached process — the same code path as the desktop
+    // action, so naming/stamping stays single-sourced. ELECTRON_RUN_AS_NODE
+    // runs the electron binary as plain node for the CLI script.
+    new_session: () => {
+      try {
+        const cli = path.join(__dirname, '..', 'bin', 'terrarium.js');
+        spawn(process.execPath, [cli, 'begin'], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+          cwd: path.join(__dirname, '..'),
+        }).unref();
+        log.emit('session_spawn_requested', { actor: 'operator', via: 'ctrl_n' });
+      } catch (e) {
+        console.error('[terrarium] new_session spawn failed:', e && e.message);
+      }
+    },
     close_tab: () => tabs.closeActive(),
     reopen_closed: () => tabs.reopenLastClosed(),
     next_tab: () => tabs.cycle(1),
