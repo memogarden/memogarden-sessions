@@ -109,6 +109,12 @@ Only brand-new functionality (a verb that doesn't exist) needs a rebuild.
 
 ## What slice 1 deliberately excludes (integration slice)
 
+> HISTORICAL — slice-1 scope statement, kept for the record. Most of this
+> has since LANDED: co-control + agent dispatch verbs (slice 3a, since
+> extended with navigate/press_key/set_files) and the input-fencing soft
+> lock (field-review fence, 2026-11-29). Current state: HANDOVER.md at the
+> repo root; agent-facing surface: skill/terrarium/SKILL.md.
+
 - daemon.sock verb API, bridge pipe, arbiter (co-control: grant/commandeer),
   agent dispatch verbs, trusted-input gauntlet (M3), soft lock, signaling
   groups (no agent exists yet — every tab is operator-held), window.mg.*

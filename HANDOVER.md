@@ -25,11 +25,15 @@ First coop-session field review (~/sysinfo/incidents/
 2026-11-29-terrarium-first-coop-session-review.md) triaged into
 **ISSUES.md** (new in-repo tracker — repo has no remote) and implemented in
 6 commits. One rebuild+restart (operator instruction): package
-**terrarium-sessions 0.1.0-2** built (pkgrel bump in
-~/sysinfo/aur/terrarium-sessions, uncommitted-to-sysinfo at slice time);
-**install pending operator sudo** — until then the RUNNING session keeps
-the old shell; the new daemon (restarted from the primary repo, NOT the
-worktree — daemon lives at main now) already serves the daemon-side fixes.
+**terrarium-sessions 0.1.0-2 INSTALLED 2026-11-29 ~21:20 +08** (pkgrel bump
+in ~/sysinfo/aur/terrarium-sessions; operator-authorized FIDO sudo;
+gotcha: a SIGPIPE'd pacman leaves a stale /var/lib/pacman/db.lck — rm it
+and batch install in ONE sudo bash), `default` session restarted onto it,
+and the **full verb re-test PASSED 8/8 on the installed binary** (blocking
+request_tab, navigate, press_key printable+Enter, set_files, snapshot
+selection state, release). The bridge daemon runs from the PRIMARY repo
+(NOT the worktree — daemon lives at main now; launch: api venv python,
+nohup, log ~/.local/state/terrarium/bridge-daemon.log).
 
 Landed:
 - **Grant→agent notification** (F4/O2): `request_tab` BLOCKS until the
@@ -111,8 +115,13 @@ in events.jsonl. Timeouts: per-verb (10s default) at daemon AND shell;
 late replies never poison the connection. Daemon connect resets the shell
 control mirror. Slice-3b queue: ghost-tab guard (requests against stale ids
 must be refused — agent must re-list tabs after restore), agent withdraw
-(pending→operator), soft lock (before-input-event), trusted typing (M3 gate),
-MCP adapter, downloads→Core, renderer-gone handling.
+(pending→operator), trusted typing (M3 gate),
+MCP adapter, downloads→Core, renderer-gone handling. (Soft lock REMOVED
+from the queue 11-29: delivered by the field-review fence — a transparent
+shield view + focus move, not before-input-event on the page; only the
+shield's own webContents uses before-input-event. First CDP attach also
+exists now via set_files' webContents.debugger — the M5 CDP-snapshot
+substrate is in place.)
 
 ## Terrarium — slice 1 (2026-11-28, main @ 0d61818)
 

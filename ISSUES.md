@@ -16,8 +16,9 @@ Status vocabulary: `open` → `in progress` → `fixed (commit)` → `verified (
 fence+banner) — wait-notification LIVE-VERIFIED 2026-11-29 (blocking
 request_tab resolved in 3.01s on grant, granted_by recorded, clean release);
 fence+banner smoke-verified (banner topmost, page unfocused, dispatch
-unaffected, commandeer removes). Goes live for real sessions with the
-0.1.0-2 package install + session restart.
+unaffected, commandeer removes). **LIVE since 0.1.0-2 installed +
+`default` restarted 2026-11-29 ~21:20 +08; 8/8 verb re-test passed on the
+installed binary.**
 **Findings:** O3 (operator input NOT fenced on agent-held tabs — a click
 landed mid-hold and opened a modal), F4/O2 (grant produces no signal to the
 agent — poll-watcher workaround), compound: no visible banner indicated the
@@ -55,7 +56,7 @@ arrives from either grant path; unit tests cover waiter resolution
 
 **Status:** fixed (765b222) — smoke-verified: refusals while operator-held;
 navigate in-place; press_key printable char + real Enter keydown; set_files
-sets files AND fires the change event. Goes live with 0.1.0-2.
+sets files AND fires the change event. **LIVE since 0.1.0-2 (11-29).**
 **Findings:** F1 (no agent `navigate` — URL changes needed the
 operator-side CLI, which opens a NEW tab, losing the held control),
 F3 (no keyboard dispatch — slider-bound React inputs revert synthetic
@@ -88,7 +89,7 @@ facts).
 smoke-verified against a React-style revert-loop canary; snapshot
 selection state smoke-verified (chip aria-pressed + checkbox checked after
 clicks); CLI --out LIVE-VERIFIED 2026-11-29 (full parseable JSON, summary
-on stdout).
+on stdout). **All LIVE in 0.1.0-2 (installed 11-29, 8/8 re-test).**
 **Findings:** F5 (React controlled inputs revert `fill`s — framework value
 tracker dedupes direct `.value` assignment, so the synthetic `input` event
 is ignored and a re-render silently reverts), F8 (snapshot exposes no
