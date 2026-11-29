@@ -20,6 +20,7 @@ function usage() {
   close <name>             SIGTERM the shell; waits for graceful save
   list                     sessions in the root
   items <name> [--out F]   render the memogarden items this session would drain
+  skill                    print the agent-skill template path (install into your harness)
   keymap                   show the effective keyboard map + config path
 
   --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
@@ -174,6 +175,17 @@ const cmds = {
       setTimeout(tick, 300);
     };
     setTimeout(tick, 300);
+  },
+
+  skill() {
+    const candidates = [
+      '/usr/lib/terrarium/skill/terrarium/SKILL.md',
+      path.join(__dirname, '..', 'skill', 'terrarium', 'SKILL.md'),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return console.log(p);
+    }
+    die('skill template not found (expected one of: ' + candidates.join(', ') + ')');
   },
 
   list() {
