@@ -7,6 +7,59 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Session lifecycle slice (2026-11-29 late, feat/session-lifecycle)
+
+Session-per-task management, operator-requested ("terrarium: session
+management" — begin / link-to-task / dehydrate / rehydrate / cull).
+Companion slices landed the same day: memogarden-client `feat/link-verbs`
+(`memogarden link/unlink` + `query --op query_relation`) and root repo
+`feat/session-scope-drain` (importer stamps manifest.scope on drained
+facts via SG-7 provider-wins; entity stays null-scoped, data.scope/task
+as config attributes).
+
+- **`terrarium begin`** (--name/--url/--task/--scope/--no-open): create +
+  open, auto-name `s-<UTC YYYYMMDDHHMMSS>` (-2 suffix on same-second
+  collision), stdout = PURE JSON summary with the natural key (human
+  progress on stderr — quiet-mode flags on create/open). Task uid parsed
+  from a tada URL or bare uuid, lowercased. Validates BEFORE create (a
+  bad task ref leaves no dir). parseFlags is hardened: per-verb value-flag
+  whitelist (unknown flags die — a typo'd --nme can't silently auto-name)
+  and starved value flags die (`begin --task` at end of argv). Gotcha: the
+  generic dispatch fills the verb's `name` slot with the first token, so
+  flag-led verbs re-parse `[name, ...rest]`.
+- **`terrarium scope`** setter (set/show/--clear): refuses while open —
+  the shell owns the manifest; single-writer posture. Scope semantics live
+  in the drain (root repo), not here.
+- **`dehydrate`/`rehydrate`** = exact aliases of close/open (one lifecycle,
+  two words). Close WAS dehydration all along (tabs serialized with
+  entries+index, caches purged, state='dehydrated').
+- **`terrarium cull`** (+ `--expired <days>` sweep): destroys profile/
+  downloads/screenshots/events.jsonl, keeps a FLAT tab list ({url,title}
+  per tab, active entry only), state='culled' (last_opened_at/
+  last_closed_at preserved). Guards: refuses open, refuses undrained
+  downloads, refuses events.jsonl younger than ~2h (the drain window —
+  the file is probe-drained in full each run, so recency is the honest
+  local proxy for undrained lines; --force overrides all), sweep skips
+  what it can't date (last_closed_at) and notes skips without dying
+  mid-sweep.
+- **tabs.cjs flat restore**: a restore shape with `url` but no `entries`
+  navigates fresh (culled sessions rehydrate as URL-list tabs).
+- **Desktop action**: `terrarium.desktop` gains `Actions=new-session;` →
+  taskmanager context menu shows **Begin New Session**. Plasma's own
+  "Open New Window" (upstream-renamed "Start New Instance", 5.24) cannot
+  be renamed from our side — for Terrarium it means open/focus default.
+  kbuildsycoca6 after desktop-file changes.
+- **items.cjs parity**: entity proposal carries data.scope + data.task —
+  matches the importer's _session_upsert (drain overwrites with identical
+  shape).
+- Tests: `shell/test/lifecycle.test.mjs` (16 — spawn-based, begin uses
+  --no-open so no electron). Suite 46 js + 38 py green from the worktree
+  (js needs the worktree's node_modules; py: PYTHONPATH=<wt> api venv
+  pytest from the worktree ROOT — the daemon parity test resolves
+  ./shell relative to cwd).
+- Manifest schema: root schemas/sessions.yaml documents scope/task/
+  culled_at + state enum gains 'culled'.
+
 ## Where things stand
 
 - `memogarden-sessions` **main @ 29ae598**; worktree

@@ -185,6 +185,10 @@ function renderItems(sessionDir, sessionName, machine) {
 
   // 3. Session entity upsert (C5) — mutable snapshot of the manifest,
   //    machine-bound natural key, etag = sha256(json.dumps(manifest, sort_keys=True))
+  //    scope/task ride the snapshot (begin --task/--scope stamps them);
+  //    scope also feeds the drain's fact-scope stamping (manifest.scope —
+  //    facts inherit it; the entity itself stays null-scoped: config,
+  //    not content).
   out.push({
     proposal: 'entity',
     op: 'upsert_entity',
@@ -199,6 +203,9 @@ function renderItems(sessionDir, sessionName, machine) {
       created_at: manifest.created_at ?? null,
       state: manifest.state ?? null,
       last_opened_at: manifest.last_opened_at ?? null,
+      culled_at: manifest.culled_at ?? null,
+      scope: manifest.scope ?? null,
+      task: manifest.task ?? null,
       etag: sessionEtag(manifest),
     },
     metadata: { provider: 'memogarden-sessions', stream: 'session_entity' },

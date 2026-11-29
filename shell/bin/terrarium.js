@@ -23,6 +23,23 @@ function usage() {
   skill                    print the agent-skill template path (install into your harness)
   keymap                   show the effective keyboard map + config path
 
+  Lifecycle (session-per-task — RFC-013 §SESSION CONFIG):
+  begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
+                           create + open a fresh session (auto-name
+                           s-<YYYYMMDDHHMMSS> UTC, stdout = JSON summary);
+                           --task/--scope stamp the manifest (the drain turns
+                           scope into fact scopes; task linkage rides the
+                           memogarden CLI:
+                           'memogarden link --session-name <name> <target-uuid>')
+  dehydrate <name>         alias of close — park the session (tabs + profile saved)
+  rehydrate <name> [url]   alias of open — restore the tab set
+  scope <name> [SCOPE]     set (or clear with --clear) the session scope;
+                           refuses while open (the shell owns the manifest)
+  cull <name> --yes        destroy profile/custody/events, keep only the
+                           open-tab URL list (--force overrides the
+                           undrained-downloads and recent-events guards)
+  cull --expired <days> --yes   sweep dehydrated sessions idle >= N days
+
   --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
 
   Control plane (requires the bridge daemon running:
@@ -44,6 +61,141 @@ function usage() {
 }
 
 function die(msg) { console.error('terrarium: ' + msg); process.exit(1); }
+// --flag VALUE / boolean --flag parsing for the lifecycle verbs (begin/cull/
+// scope). Booleans: --no-open, --yes, --force, --clear. `allowed` is the
+// verb's value-flag whitelist — unknown flags die (a typo'd --nme must not
+// silently fall through to auto-name), and a value flag with a missing or
+// --leading value dies too (`begin --task` must not silently skip the task).
+function parseFlags(rest, allowed) {
+  const flags = {}; const positional = [];
+  const BOOL = new Set(['no-open', 'yes', 'force', 'clear']);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i].startsWith('--')) {
+      const key = rest[i].slice(2);
+      if (BOOL.has(key)) { flags[key] = true; continue; }
+      if (allowed && !allowed.has(key)) die('unknown flag: --' + key);
+      const val = rest[i + 1];
+      if (val === undefined || val.startsWith('--')) die('--' + key + ' needs a value');
+      flags[key] = val;
+      i++;
+    } else positional.push(rest[i]);
+  }
+  return { flags, positional };
+}
+// Tada task ref → uid: accepts the site URL (.../i/<uuid>) or a bare uuid.
+function parseTaskUid(ref) {
+  const m = String(ref).match(/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/);
+  if (!m) die('cannot parse a task uid from: ' + ref + ' (tada URL .../i/<uuid> or bare uuid expected)');
+  return m[1].toLowerCase();
+}
+// Agent-facing begin summary: everything the memogarden CLI linkage needs.
+function beginSummary(name, m) {
+  return {
+    name,
+    dir: path.join(ROOT, name),
+    natural_key: { source: 'memogarden-sessions', session: name, machine: m.machine },
+    task: m.task || null,
+    scope: m.scope || null,
+    state: m.state,
+  };
+}
+
+// Cull helpers — PARTIAL_SUFFIXES mirrors items.cjs (drain parity: partial
+// downloads are not artifacts yet, so they don't block a cull). The events
+// grace is 2× the hourly ingest cadence: events.jsonl is probe-drained in
+// full each run (no local watermark), so file recency is the honest local
+// proxy for "these lines may not have drained yet".
+const CULL_PARTIAL_SUFFIXES = ['.crdownload', '.part', '.tmp'];
+const CULL_EVENTS_GRACE_MS = 2 * 60 * 60 * 1000;
+
+function undrainedArtifacts(d, sub) {
+  try {
+    return fs.readdirSync(path.join(d, sub))
+      .filter((n) => !n.startsWith('.'))
+      .filter((n) => !CULL_PARTIAL_SUFFIXES.some((s) => n.endsWith(s)));
+  } catch { return []; }
+}
+
+function recentEvents(d) {
+  try {
+    const st = fs.statSync(path.join(d, 'events.jsonl'));
+    return st.size > 0 && (Date.now() - st.mtimeMs) < CULL_EVENTS_GRACE_MS;
+  } catch { return false; }
+}
+
+function cullOne(sessionName, flags, sweepNote) {
+  const d = sdir(sessionName);
+  const m = readManifest(d);
+  if (!m) die('no such session: ' + sessionName);
+  if (m.state === 'open' && pidReallyAlive(m.pid)) die('session is open — dehydrate first');
+  if (m.state === 'culled') {
+    if (sweepNote) return false;
+    die('already culled: ' + sessionName);
+  }
+  if (!flags.yes) die('cull is destructive (profile, custody, events) — pass --yes');
+  for (const sub of ['downloads', 'screenshots']) {
+    const real = undrainedArtifacts(d, sub);
+    if (real.length && !flags.force) {
+      const msg = sub + '/ holds ' + real.length + ' undrained artifact(s)'
+        + ' — drain first (ingest timer) or pass --force';
+      if (sweepNote) { console.error('skipped ' + sessionName + ': ' + msg); return false; }
+      die(msg);
+    }
+  }
+  if (recentEvents(d) && !flags.force) {
+    const msg = 'events.jsonl changed within the last drain window (~2h)'
+      + ' — culling loses undrained trajectory events; wait for the ingest'
+      + ' timer or pass --force';
+    if (sweepNote) { console.error('skipped ' + sessionName + ': ' + msg); return false; }
+    die(msg);
+  }
+  const tabs = (Array.isArray(m.tabs) ? m.tabs : []).map((t) => {
+    const entries = Array.isArray(t.entries) ? t.entries : [];
+    const active = (t.index != null && entries[t.index]) || entries[entries.length - 1] || null;
+    return { url: (active && active.url) || null, title: (active && active.title) || null };
+  });
+  const next = {
+    name: m.name,
+    created_at: m.created_at,
+    machine: m.machine,
+    state: 'culled',
+    culled_at: new Date().toISOString().replace(/Z$/, '+00:00'),
+    shell: m.shell,
+    seq: m.seq || 0,
+    pid: null,
+    label: m.label || null,
+    tabs,
+    scope: m.scope ?? null,
+    task: m.task ?? null,
+    last_opened_at: m.last_opened_at ?? null,
+    last_closed_at: m.last_closed_at ?? null,
+  };
+  for (const p of ['profile', 'downloads', 'screenshots', 'events.jsonl', 'shell-argv.log', 'shell.sock']) {
+    fs.rmSync(path.join(d, p), { recursive: true, force: true });
+  }
+  writeManifest(d, next);
+  console.log('culled ' + sessionName + ' — ' + tabs.length + ' tab url(s) preserved');
+  return true;
+}
+
+function cullExpired(flags) {
+  const days = Number(flags.expired);
+  if (!Number.isFinite(days) || days <= 0) die('--expired needs a positive day count');
+  if (!flags.yes) die('cull --expired is destructive — pass --yes');
+  const cutoff = Date.now() - days * 86400000;
+  if (!fs.existsSync(ROOT)) return console.log('(no sessions root at ' + ROOT + ')');
+  let n = 0;
+  for (const name of fs.readdirSync(ROOT).sort()) {
+    try { if (!fs.statSync(path.join(ROOT, name)).isDirectory()) continue; } catch { continue; }
+    const m = readManifest(path.join(ROOT, name));
+    if (!m || m.state !== 'dehydrated') continue; // open/culled never sweep
+    const closed = m.last_closed_at ? Date.parse(m.last_closed_at) : NaN;
+    if (!Number.isFinite(closed) || closed > cutoff) continue; // can't date it → don't cull it
+    if (cullOne(name, flags, true)) n++;
+  }
+  console.log('culled ' + n + ' session(s) idle >= ' + days + 'd');
+}
+
 function sdir(name) {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) die('session name must match [A-Za-z0-9._-]');
   return path.join(ROOT, name);
@@ -89,7 +241,7 @@ async function daemonVerb(verb, params, fmt) {
 }
 
 const cmds = {
-  create(name) {
+  create(name, opts) {
     if (!name) return usage();
     const d = sdir(name);
     if (fs.existsSync(d)) die('session exists: ' + name);
@@ -106,18 +258,112 @@ const cmds = {
       pid: null,
       label: null,
       tabs: [],
+      scope: null,
+      task: null,
     });
-    console.log('created ' + d);
+    (opts && opts.quiet ? console.error : console.log)('created ' + d);
   },
 
-  open(name, rest) {
+  // BEGIN — the session-per-task entry point: create (+task/scope stamps)
+  // then open. Prints a JSON summary carrying the natural key so the agent
+  // can feed `memogarden link --session-name <name> <target-uuid>` directly.
+  // The shell stays credential-free: NO Core calls here — manifest stamps
+  // only; the drain turns scope into fact scopes, and task linkage is a
+  // Core user_relation written by the memogarden CLI. Human progress goes
+  // to stderr so stdout is pure JSON for callers.
+  begin(name, rest) {
+    // The generic dispatch fills the `name` slot with the first token —
+    // for a flag-led invocation (`begin --task …`) that IS a flag, so
+    // parse the full span.
+    const { flags, positional } = parseFlags(
+      [name, ...(rest || [])].filter((a) => a !== undefined),
+      new Set(['name', 'url', 'task', 'scope']));
+    let sessionName = flags.name || positional[0];
+    if (!sessionName) {
+      const base = 's-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      sessionName = base;
+      for (let n = 2; fs.existsSync(sdir(sessionName)); n++) sessionName = base + '-' + n;
+    }
+    const d = sdir(sessionName);
+    if (fs.existsSync(d)) {
+      die('session exists: ' + sessionName + ' — pass --name <new-name>');
+    }
+    // Validate BEFORE create: a bad task ref or scope must leave no
+    // half-made session directory behind.
+    const taskUid = flags.task ? parseTaskUid(flags.task) : null;
+    let scope = null;
+    if (flags.scope) {
+      scope = String(flags.scope).trim();
+      if (!scope || scope.length > 200) die('scope must be a non-empty label (≤200 chars)');
+    }
+    cmds.create(sessionName, { quiet: true });
+    const m = readManifest(d);
+    if (taskUid) m.task = { source: 'tada', source_id: taskUid, url: flags.task };
+    if (scope) m.scope = scope;
+    writeManifest(d, m);
+    if (!flags['no-open']) cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true });
+    console.log(JSON.stringify(beginSummary(sessionName, readManifest(d))));
+  },
+
+  // SCOPE — set/clear the session's scope stamp while dehydrated. Scope
+  // semantics live in the drain (sessions-importer): facts from this
+  // session are born into this scope; the Session entity itself stays
+  // null-scoped (config, not content — session_entity rule).
+  scope(name, rest) {
     if (!name) return usage();
+    const d = sdir(name);
+    const m = readManifest(d);
+    if (!m) die('no such session: ' + name);
+    if (m.state === 'open' && pidReallyAlive(m.pid)) {
+      die('session is open — the shell owns the manifest while open; dehydrate first');
+    }
+    const { flags, positional } = parseFlags(rest || [], new Set());
+    if (flags.clear) {
+      delete m.scope;
+      writeManifest(d, m);
+      return console.log('scope cleared for ' + name);
+    }
+    const val = positional[0];
+    if (!val) {
+      return console.log('scope for ' + name + ': ' + (m.scope || '(none)'));
+    }
+    const s = String(val).trim();
+    if (!s || s.length > 200) die('scope must be a non-empty label (≤200 chars)');
+    m.scope = s;
+    writeManifest(d, m);
+    console.log('scope for ' + name + ': ' + s);
+  },
+
+  // CULL — destroy profile/custody/events, keep only the open-tab URL
+  // list (state='culled'). Post-drain cull is lossless (artifacts live in
+  // the AttachmentStore, facts are committed); the undrained-downloads
+  // guard covers the presence-as-queue window, and events.jsonl is
+  // guarded by drain-window recency (probe-drained in full each run —
+  // recency is the honest local proxy for undrained lines). Rehydration
+  // of a culled session reopens the URL list as fresh tabs (tabs.cjs
+  // flat restore).
+  cull(name, rest) {
+    const { flags, positional } = parseFlags(
+      [name, ...(rest || [])].filter((a) => a !== undefined),
+      new Set(['expired']));
+    if (flags.expired !== undefined) {
+      return cullExpired(flags);
+    }
+    const sessionName = positional[0] || name;
+    if (!sessionName || sessionName.startsWith('--')) return usage();
+    cullOne(sessionName, flags, null);
+  },
+
+  open(name, rest, opts) {
+    if (!name) return usage();
+    const quiet = opts && opts.quiet;
+    const say = quiet ? console.error : console.log;
     const d = sdir(name);
     let m = readManifest(d);
     if (!m) {
       // Browser convenience: link-opening must never demand a prior create
-      console.log('auto-creating session ' + name);
-      cmds.create(name);
+      console.error('auto-creating session ' + name);
+      cmds.create(name, { quiet: true });
       m = readManifest(d);
     }
     let forwarding = false;
@@ -140,7 +386,7 @@ const cmds = {
     if (rest[0]) args.push('--mg-url', rest[0]);
     const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
     child.unref();
-    console.log((forwarding ? 'forwarded to ' : 'opening ') + name
+    say((forwarding ? 'forwarded to ' : 'opening ') + name
       + (forwarding ? '' : ' (pid ' + child.pid + ')'));
   },
 
@@ -246,6 +492,12 @@ const cmds = {
       + (oi >= 0 && rest[oi + 1] ? ' -> ' + rest[oi + 1] : ''));
   },
 };
+
+// Lifecycle vocabulary aliases — dehydration IS close (tab set serialized,
+// caches purged, state='dehydrated'); rehydration IS open (restore + honor
+// incoming URL). Same code path on purpose: one lifecycle, two names.
+cmds.dehydrate = (name, rest) => cmds.close(name, rest);
+cmds.rehydrate = (name, rest) => cmds.open(name, rest);
 
 const args = process.argv.slice(2);
 const pos = [];
