@@ -30,7 +30,15 @@ const DEFAULT_KEYMAP = {
   tab_8: ['CmdOrCtrl+8'],
   last_tab: ['CmdOrCtrl+9'],
   focus_omnibox: ['CmdOrCtrl+L', 'F6', 'Alt+D'],
+  zoom_in: ['CmdOrCtrl+=', 'CmdOrCtrl+Plus'],
+  zoom_out: ['CmdOrCtrl+-'],
+  zoom_reset: ['CmdOrCtrl+0'],
+  fullscreen: ['F11'],
+  print: ['CmdOrCtrl+P'],
+  save_page: ['CmdOrCtrl+S'],
   devtools: ['F12', 'CmdOrCtrl+Shift+I'],
+  devtools_console: ['CmdOrCtrl+Shift+J'],
+  inspect_element: ['CmdOrCtrl+Shift+C'],
 };
 
 /** Ordered menu sections referencing actions (sep = divider). */
@@ -40,6 +48,10 @@ const MENU_SECTIONS = [
   ['sep'],
   ['reload', 'hard_reload'],
   ['sep'],
+  ['zoom_in', 'zoom_out', 'zoom_reset'],
+  ['sep'],
+  ['print', 'save_page', 'fullscreen'],
+  ['sep'],
   ['new_tab', 'close_tab', 'reopen_closed'],
   ['sep'],
   ['next_tab', 'prev_tab'],
@@ -48,7 +60,7 @@ const MENU_SECTIONS = [
   ['sep'],
   ['focus_omnibox'],
   ['sep'],
-  ['devtools'],
+  ['devtools', 'devtools_console', 'inspect_element'],
 ];
 
 function configPath() {
@@ -95,9 +107,13 @@ function loadKeymap(userPath) {
 const LABELS = {
   back: 'Back', forward: 'Forward',
   reload: 'Reload', hard_reload: 'Hard reload',
+  zoom_in: 'Zoom in', zoom_out: 'Zoom out', zoom_reset: 'Actual size',
+  print: 'Print page', save_page: 'Save page to custody', fullscreen: 'Fullscreen',
   new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
   next_tab: 'Next tab', prev_tab: 'Previous tab',
-  focus_omnibox: 'Focus omnibox', devtools: 'Page DevTools', last_tab: 'Go to last tab',
+  focus_omnibox: 'Focus omnibox', devtools: 'Page DevTools',
+  devtools_console: 'Page DevTools (console)', inspect_element: 'Inspect element',
+  last_tab: 'Go to last tab',
 };
 function labelFor(action) {
   if (LABELS[action]) return LABELS[action];

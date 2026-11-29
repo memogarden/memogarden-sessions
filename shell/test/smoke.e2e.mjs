@@ -135,6 +135,38 @@ try {
   assert.match(last, /#second/, 'jumpLast landed on the last tab');
   console.log('  jump ok');
 
+  // -- zoom accelerators land on the page; Ctrl+S-equivalent saves to custody
+  // NOTE: anchored on jump(1) — the long-loaded first tab. Restored tabs'
+  // zoom commits can be reset by the restore's own reload mid-window
+  // (restored-tab flakiness, see 3b queue / M5).
+  await app.evaluate(() => globalThis.__terrariumTabs.handle('jump', { index: 1 }));
+  await app.evaluate(() => globalThis.__terrariumTabs.zoomReset());
+  await app.evaluate(() => globalThis.__terrariumTabs.zoomIn());
+  await sleep(400); // zoom propagates to the renderer async — let it settle
+  const zoom = await app.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getZoomLevel());
+  assert.equal(zoom, 0.5, 'zoomIn raised the zoom level (got ' + zoom + ')');
+  await app.evaluate(() => globalThis.__terrariumTabs.zoomReset());
+  await sleep(400);
+  const zoomReset = await app.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getZoomLevel());
+  assert.equal(zoomReset, 0, 'zoomReset returned to actual size (got ' + zoomReset + ')');
+  await app.evaluate(() => globalThis.__terrariumTabs.savePage());
+  let savedPath = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    try {
+      const f = fs.readdirSync(path.join(root, NAME, 'downloads')).find((f) => f.endsWith('.html'));
+      if (f) { savedPath = path.join(root, NAME, 'downloads', f); break; }
+    } catch {}
+  }
+  assert.ok(savedPath, 'save-page wrote into the custody downloads dir');
+  await sleep(700);
+  const evs2 = events(NAME);
+  const saved = evs2.filter((e) => e.event === 'download_captured' && e.note === 'save_page').pop();
+  assert.ok(saved, 'save_page emitted download_captured with note=save_page');
+  assert.equal(saved.content_type, 'text/html');
+  assert.ok(saved.sha256, 'saved page hashed at capture');
+  console.log('  zoom + save-page custody ok:', saved.filename);
+
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');
 

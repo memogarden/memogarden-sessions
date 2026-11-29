@@ -119,7 +119,17 @@ document.getElementById('reload').onclick = () => window.terrarium.invoke('reloa
 
 omni.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
-    window.terrarium.invoke('navigate', { input: omni.value });
+    let input = omni.value.trim();
+    // Ctrl+Enter: www + .com completion (Chromium behavior) — conservative:
+    // bare-host-ish text only (no scheme, no spaces); prepend www. if
+    // absent, append .com if the host still has no dot.
+    if (e.ctrlKey && input && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input) && !input.includes(' ')) {
+      let host = input;
+      if (!/^www\./i.test(host)) host = 'www.' + host;
+      if (!host.includes('.')) host += '.com';
+      input = host;
+    }
+    window.terrarium.invoke('navigate', { input });
     omni.blur();
   } else if (e.key === 'Escape') {
     omni.blur();

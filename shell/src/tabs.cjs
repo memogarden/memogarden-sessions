@@ -7,18 +7,22 @@
 // integration.
 const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso } = require('./events.cjs');
+const { sha256File } = require('./custody.cjs');
+const fs = require('fs');
+const path = require('path');
 
 
 const HEADER_H = 76; // tabstrip (38) + toolbar (38) — keep in sync with chrome/index.html
 const TITLE_BUDGET_MS = 3000; // daemon parity: _emit_visit waited up to 3s for title
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, machine }) {
+  constructor({ win, surface, log, sessionName, machine, downloadsDir }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
     this.sessionName = sessionName;
     this.machine = machine;
+    this.downloadsDir = downloadsDir;
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
     this.closedStack = []; // serialized tabs, newest first (Ctrl+Shift+T reopen; in-memory v0 — dies with the shell)
@@ -41,6 +45,14 @@ class Tabs {
     wc.on('page-title-updated', (_e, title) => { t.title = title; this.resolveVisit(t); this.push(); this.syncTitle(); });
     wc.on('page-favicon-updated', (_e, icons) => { t.favicon = (icons && icons[icons.length - 1]) || null; this.push(); });
     wc.on('did-start-loading', () => { t.loading = true; this.push(); });
+    // Ctrl+wheel zoom — Chromium muscle memory; zoom-changed is Electron's
+    // wheel-zoom event (accelerators cover Ctrl +/-/0 separately)
+    wc.on('zoom-changed', (_e, dir) => {
+      try {
+        const step = dir === 'in' ? 0.5 : -0.5;
+        wc.setZoomLevel(wc.getZoomLevel() + step);
+      } catch {}
+    });
     wc.on('did-stop-loading', () => { t.loading = false; this.resolveVisit(t); this.push(); this.syncTitle(); });
 
     this.activate(id);
@@ -291,6 +303,59 @@ class Tabs {
       return { ok: true };
     })()`;
     return t.view.webContents.executeJavaScript(js);
+  }
+
+  // ---- Chromium-parity page verbs (zoom/print/save/inspect) ----
+
+  activeWc() {
+    const t = this.active();
+    return t ? t.view.webContents : null;
+  }
+
+  zoomIn() { const wc = this.activeWc(); if (wc) try { wc.setZoomLevel(wc.getZoomLevel() + 0.5); } catch {} }
+  zoomOut() { const wc = this.activeWc(); if (wc) try { wc.setZoomLevel(wc.getZoomLevel() - 0.5); } catch {} }
+  zoomReset() { const wc = this.activeWc(); if (wc) try { wc.setZoomLevel(0); } catch {} }
+
+  print() {
+    const wc = this.activeWc();
+    if (wc) try { wc.print(); } catch {}
+  }
+
+  inspectElement() {
+    const t = this.active();
+    if (!t) return;
+    try {
+      const b = t.view.getBounds();
+      t.view.webContents.inspectElement(Math.floor(b.width / 2), Math.floor(b.height / 2));
+    } catch {}
+  }
+
+  savePage() {
+    // Save-as-custody: the saved page lands in downloads/ and emits
+    // download_captured, so it drains as an Attachment fact like any other
+    // capture — nothing scattered to a user-visible Downloads dir.
+    const t = this.active();
+    if (!t) return;
+    let url = null;
+    try { url = t.view.webContents.getURL(); } catch {}
+    const hostish = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return 'page'; } })();
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+    const name = ((t.title || hostish).replace(/[^A-Za-z0-9._ -]/g, '').trim().slice(0, 60) || hostish || 'page')
+      + '-' + stamp + '.html';
+    const target = path.join(this.downloadsDir, name);
+    t.view.webContents.savePage(target, 'HTMLComplete').then(async () => {
+      let size = null, sha = null;
+      try { size = fs.statSync(target).size; sha = await sha256File(target); } catch {}
+      this.log.emit('download_captured', {
+        actor: 'operator', filename: name, url, size,
+        content_type: 'text/html', sha256: sha,
+        captured_at: nowIso(), session: this.sessionName, machine: this.machine,
+        note: 'save_page',
+      });
+      this.push();
+    }).catch((e) => {
+      this.log.emit('load_failed', { url, error: 'save_page: ' + String(e && e.message || e).slice(0, 160), actor: 'operator' });
+    });
   }
 
   // ---- Chromium-parity tab/navigation verbs ----

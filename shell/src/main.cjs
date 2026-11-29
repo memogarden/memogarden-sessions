@@ -130,7 +130,7 @@ async function main() {
     },
   });
 
-  const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname() });
+  const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname(), downloadsDir: path.join(sessionDir, 'downloads') });
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
   globalThis.__terrariumWin = win;   // second-instance focus target
 
@@ -221,7 +221,15 @@ async function main() {
     prev_tab: () => tabs.cycle(-1),
     focus_omnibox: () => { try { win.webContents.send('chrome:focus-omni'); } catch {} },
     devtools: () => tabs.devTools(),
+    devtools_console: () => tabs.devTools(), // detached — console reachable from there
+    inspect_element: () => tabs.inspectElement(),
     last_tab: () => tabs.jumpLast(),
+    zoom_in: () => tabs.zoomIn(),
+    zoom_out: () => tabs.zoomOut(),
+    zoom_reset: () => tabs.zoomReset(),
+    fullscreen: () => { try { win.setFullScreen(!win.isFullScreen()); } catch {} },
+    print: () => tabs.print(),
+    save_page: () => tabs.savePage(),
   };
   for (let i = 1; i <= 8; i++) RUNNERS['tab_' + i] = () => tabs.jumpToIndex(i);
 
