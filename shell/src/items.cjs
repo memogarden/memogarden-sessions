@@ -73,9 +73,11 @@ function captureIndex(events) {
 }
 
 function relPathInStore(digest, filename) {
+  // AttachmentStore.write parity (utils.attachments): shard digest[:2] /
+  // digest[2:4] / <digest><ext> — found by the cross-language parity test
+  // (the old [:2]/[:2] shape was never a real store residence).
   const ext = path.extname(filename);
-  const h = digest.slice(0, 2);
-  return [h, h, digest + ext].join('/');
+  return [digest.slice(0, 2), digest.slice(2, 4), digest + ext].join('/');
 }
 
 function renderItems(sessionDir, sessionName, machine) {

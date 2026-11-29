@@ -59,7 +59,7 @@ test('items render: artifacts → events → entity, in drain order with exact s
   assert.equal(att.data.sha256, sha);
   assert.equal(att.data.title, 'statement.pdf');
   assert.equal(att.data.content_path, relPathInStore(sha, 'statement.pdf'));
-  assert.equal(relPathInStore(sha, 'statement.pdf'), sha.slice(0, 2) + '/' + sha.slice(0, 2) + '/' + sha + '.pdf');
+  assert.equal(relPathInStore(sha, 'statement.pdf'), sha.slice(0, 2) + '/' + sha.slice(2, 4) + '/' + sha + '.pdf');
   assert.equal(att.canonical_at, '2026-11-28T09:06:00+00:00'); // from the event, not mtime
   assert.equal(att.metadata.url, 'https://pib.uob.com.sg/estatements/pdf');
   assert.equal(att.metadata.downloaded_by, 'operator');
