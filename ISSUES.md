@@ -1,7 +1,9 @@
 # ISSUES — memogarden-sessions
 
-In-repo issue tracker (this repo has no remote — GitHub issues are not
-available; HANDOVER.md narrates, this file tracks). Findings reference the
+In-repo tracker (pre-remote heritage — the repo was local-only when this
+file started; published as memogarden/memogarden-sessions 2026-11-30, so
+GitHub issues are now available for NEW findings; this file stays as the
+historical tracker). Findings reference the
 first cooperative-session field review:
 `~/sysinfo/incidents/2026-11-29-terrarium-first-coop-session-review.md`
 (F = agent-side finding, O = operator observation).
