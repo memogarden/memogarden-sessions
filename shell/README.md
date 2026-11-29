@@ -46,7 +46,14 @@ Root: `$MEMOGARDEN_SESSIONS_ROOT` or `~/.local/share/memogarden/sessions`
 | Ctrl+1 … Ctrl+8 | Switch to tab 1–8 |
 | Ctrl+9 | Switch to last tab |
 | Ctrl+L / F6 / Alt+D | Focus omnibox |
+| Ctrl+= / Ctrl+− / Ctrl+0 | Zoom in / out / actual size (Ctrl+wheel works too) |
+| F11 | Fullscreen |
+| Ctrl+P | Print page |
+| **Ctrl+S** | Save page to custody → drains as an Attachment fact |
 | F12 / Ctrl+Shift+I | Page DevTools (detached) |
+| Ctrl+Shift+J | Page DevTools (console) |
+| Ctrl+Shift+C | Inspect element (view center) |
+| Ctrl+Enter (in omnibox) | Complete to www.<host>.com and go |
 
 Not wired (deliberate): Esc-as-stop (would steal Esc from pages — forms,
 dialogs), Ctrl+F find bar (next UI slice), bookmarks/downloads/history
