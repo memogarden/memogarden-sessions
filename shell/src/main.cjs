@@ -217,6 +217,7 @@ async function main() {
         { label: 'Reload', accelerator: 'F5', click: () => tabs.reload() },
         { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload() },
         { label: 'Hard reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => tabs.hardReload() },
+        { label: 'Hard reload', accelerator: 'CmdOrCtrl+F5', click: () => tabs.hardReload() },
       ],
     },
     {
