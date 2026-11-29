@@ -115,6 +115,15 @@ async function main() {
     if (cur) { cur.seq = seq; persist.writeManifest(sessionDir, cur); }
   };
 
+  // Window icon (KDE SSD title bar + alt-tab read the window hint, NOT the
+  // desktop file — Electron's default icon shows without this). Bundled PNG
+  // preferred; hicolor fallback.
+  const iconCandidates = [
+    path.join(__dirname, '..', 'packaging', 'icons', 'terrarium-256.png'),
+    '/usr/share/icons/hicolor/256x256/apps/terrarium.png',
+  ];
+  const windowIcon = iconCandidates.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
+
   const win = surface.window.create({
     width: 1280,
     height: 860,
@@ -122,6 +131,7 @@ async function main() {
     minHeight: 480,
     autoHideMenuBar: true,
     show: false,
+    icon: windowIcon,
     title: 'Terrarium (' + sessionName + ')',
     webPreferences: {
       preload: path.join(__dirname, 'chrome-preload.cjs'),
