@@ -122,8 +122,14 @@ class BridgeAgent:
 
 if __name__ == "__main__":
     a = BridgeAgent()
-    verb = sys.argv[1] if len(sys.argv) > 1 else "tabs"
-    args = sys.argv[2:]
+    argv = sys.argv[1:]
+    out_file = None
+    if "--out" in argv:
+        i = argv.index("--out")
+        out_file = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+    verb = argv[0] if argv else "tabs"
+    args = argv[1:]
     session = args[0] if args else "default"
     if verb == "tabs":
         print(json.dumps(a.tabs(session), indent=2))
@@ -135,9 +141,22 @@ if __name__ == "__main__":
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
     elif verb == "snapshot":
-        print(json.dumps(a.snapshot(session, int(args[1])), indent=2)[:4000])
+        res = a.snapshot(session, int(args[1]))
+        # FULL JSON — the old [:4000] slice cut mid-object and produced
+        # unparseable output (F7); --out redirects the payload to a file
+        text = json.dumps(res, indent=2)
+        if out_file:
+            Path(out_file).write_text(text)
+            print(f"snapshot -> {out_file} ({len(res.get('entries', []))} entries)")
+        else:
+            print(text)
     elif verb == "content":
-        print(a.content(session, int(args[1])).get("text", "")[:2000])
+        text = a.content(session, int(args[1])).get("text", "")
+        if out_file:
+            Path(out_file).write_text(text)
+            print(f"content -> {out_file} ({len(text)} chars)")
+        else:
+            print(text)  # untruncated (F7)
     elif verb == "fill":
         print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
     elif verb == "click":

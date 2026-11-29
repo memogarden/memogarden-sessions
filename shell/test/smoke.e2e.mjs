@@ -23,7 +23,7 @@ fs.writeFileSync(fixtureHtml, `<!doctype html><html><head><title>Smoke fixture</
 <a id="dl" href="data:text/plain,hello-custody" download="hello.txt">download</a>
 <form>
   <input id="field" value="init">
-  <input type="checkbox" id="chk">
+  <input type="checkbox" id="chk" aria-label="newsletter">
   <button type="button" id="chip" aria-pressed="false">chip</button>
   <select id="sel"><option id="opta">a</option><option id="optb" selected>b</option></select>
   <input type="file" id="up">
@@ -39,6 +39,27 @@ fs.writeFileSync(fixtureHtml, `<!doctype html><html><head><title>Smoke fixture</
   });
   window.__fileChange = false;
   addEventListener('change', (e) => { if (e.target.id === 'up') window.__fileChange = true; });
+  // F8 probe: chip toggles its own aria-pressed (as real chip UIs do)
+  document.getElementById('chip').addEventListener('click', () => {
+    const b = document.getElementById('chip');
+    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+  });
+  // F5 canary: a React-style framework field. The instance "value" IGNORES
+  // rogue direct writes (framework state only moves via input events) and
+  // a render loop pulls the DOM back to framework state — exactly the
+  // "silent revert" that broke the Carousell fills.
+  (() => {
+    const input = document.getElementById('field');
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    const nativeSet = desc.set, nativeGet = desc.get;
+    let state = 'init';
+    Object.defineProperty(input, 'value', {
+      get() { return nativeGet.call(input); },
+      set(_v) { /* ignored: not how frameworks take input */ },
+    });
+    input.addEventListener('input', () => { state = nativeGet.call(input); });
+    setInterval(() => { if (nativeGet.call(input) !== state) nativeSet.call(input, state); }, 100);
+  })();
 </script>
 </body></html>`);
 const uploadFile = path.join(root, 'upload-me.txt');
@@ -309,6 +330,33 @@ try {
     globalThis.__terrariumTabs.active().view.webContents.executeJavaScript('window.__fileChange'));
   assert.equal(fileChange, true, 'change event fired on the file input (upload handlers run)');
   console.log('  set_files ok:', sf.names.join(', '));
+
+  // F5 canary: the framework-style #field ignores rogue .value writes and
+  // a 100ms render loop pulls the DOM back — only the native-setter fill
+  // survives it (this assertion FAILS against the pre-F5 fill).
+  await sleep(400); // let the render loop run at least once
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('fill', { tab: globalThis.__terrariumTabs.activeId, target: '#field', value: 'native-setter-wins' }));
+  await sleep(350); // a rogue write would be reverted by now
+  const f5v = await app.evaluate(() =>
+    globalThis.__terrariumTabs.active().view.webContents.executeJavaScript('document.getElementById("field").value'));
+  assert.equal(f5v, 'native-setter-wins', 'fill survives the React-style revert loop (F5 fixed)');
+  console.log('  fill native-setter ok: survives the framework revert loop');
+
+  // F8: snapshot exposes selection state (chip + checkbox verifiable)
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('click', { tab: globalThis.__terrariumTabs.activeId, target: '#chip' }));
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('click', { tab: globalThis.__terrariumTabs.activeId, target: '#chk' }));
+  const snap = await app.evaluate(() =>
+    globalThis.__terrariumTabs.snapshot(globalThis.__terrariumTabs.activeId));
+  const chip = snap.entries.find((e) => e.name === 'chip');
+  const chk = snap.entries.find((e) => e.name === 'newsletter');
+  assert.ok(chip, 'chip entry present in snapshot');
+  assert.ok(chk, 'checkbox entry present in snapshot');
+  assert.equal(chip.pressed, 'true', 'snapshot exposes aria-pressed after the click');
+  assert.equal(chk.checked, true, 'snapshot exposes checked after the click');
+  console.log('  snapshot selection state ok: pressed + checked verifiable');
 
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');

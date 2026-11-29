@@ -301,9 +301,17 @@ class Tabs {
         out.push({
           ref,
           tag: el.tagName.toLowerCase(),
-          name: String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 60),
+          // labels before values: a checkbox's .value is the meaningless
+          // "on" — aria-label says what it actually is
+          name: String(el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().slice(0, 60),
           value: String(el.value ?? ''),
           href: el.href || null,
+          // selection state (F8): chips/radios/checkboxes are verifiable
+          checked: (typeof el.checked === 'boolean') ? el.checked
+            : (el.getAttribute('aria-checked') === 'mixed' ? 'mixed' : el.getAttribute('aria-checked') === 'true'),
+          pressed: el.getAttribute('aria-pressed'),
+          selected: el.getAttribute('aria-selected') === 'true' ? true : undefined,
+          disabled: (el.disabled === true || el.getAttribute('aria-disabled') === 'true') ? true : undefined,
         });
       }
       return { title: document.title, url: location.href, entries: out, text: String(document.body ? document.body.innerText : '').slice(0, 2000) };
@@ -327,10 +335,21 @@ class Tabs {
       const el = document.querySelector(${JSON.stringify(sel)});
       if (!el) return { ok: false, error: 'no such element' };
       el.focus();
-      el.value = ${JSON.stringify(String(value))};
+      const value = ${JSON.stringify(String(value))};
+      // NATIVE value setter (F5): a direct .value write is invisible to
+      // React's value tracker — the synthetic input event dedupes against
+      // the tracker and the next render silently reverts the DOM. Writing
+      // through the prototype setter records the change, so framework
+      // state commits for controlled inputs.
+      const tag = el.tagName;
+      const proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype
+        : tag === 'SELECT' ? window.HTMLSelectElement.prototype
+        : window.HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(el, value); else el.value = value;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true, len: String(el.value ?? '').length };
+      return { ok: true, len: String(el.value ?? '').length, tag: tag.toLowerCase() };
     })()`;
     return t.view.webContents.executeJavaScript(js);
   }
