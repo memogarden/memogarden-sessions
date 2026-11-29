@@ -494,7 +494,11 @@ const cmds = {
     const d = sdir(name);
     if (!readManifest(d)) die('no such session: ' + name);
     const { renderItems } = require('../src/items.cjs');
-    const items = renderItems(d, name, os.hostname());
+    // machine comes from the manifest (drain parity) — hostname is only
+    // the fallback for pre-machine manifests (found by the parity test:
+    // the drain reads manifest.machine, the CLI used to label hostname).
+    const machine = (readManifest(d) || {}).machine || os.hostname();
+    const items = renderItems(d, name, machine);
     const text = items.map((x) => JSON.stringify(x)).join('\n') + (items.length ? '\n' : '');
     const oi = rest.indexOf('--out');
     if (oi >= 0 && rest[oi + 1]) fs.writeFileSync(rest[oi + 1], text);
