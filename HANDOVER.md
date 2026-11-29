@@ -88,6 +88,16 @@ path — always current, zero sync); packaged copy at
 path. STANDING RULE: skill content changes land in the repo — symlinked
 harnesses pick them up automatically; only COPY-based harnesses need re-sync.
 
+## Window icon (2026-11-29, main @ 6feb804)
+
+KDE SSD title bar + alt-tab read the WINDOW ICON HINT (not the desktop
+file) — BrowserWindow `icon` set to bundled
+`packaging/icons/terrarium-256.png` (hicolor fallback). Hicolor PNG sizes
+16–256 generated from terrarium.svg (rsvg-convert; committed derived
+artifacts so makepkg needs no icon tooling). Regenerate: `for s in 16 24 32
+48 64 128 256; do rsvg-convert -w $s -h $s packaging/terrarium.svg -o
+packaging/icons/terrarium-$s.png; done`.
+
 ## Terrarium — slice 3a UI surface (2026-11-28, main @ 34b08cc): grant/commandeer IN the tab strip
 
 Operator control lives in the tab UI now: pending tabs show ✓ (one click
