@@ -147,3 +147,22 @@ opens a tab; `data:` URLs open on both paths.
 *Tracker note: statuses flipped to fixed/verified as chunks landed on
 2026-11-29 evening (commits a3712b5 → 48e17ee); all three fix clusters
 ship in package 0.1.0-2.*
+
+---
+
+## 5. Session-lifecycle slice: live-verification findings (found + fixed same session)
+
+**Status:** fixed (b269a4f: blank initial tab + begin-summary open-flip wait;
+8cbb957: broken `items` verb require — extensionless `.cjs`; 04d7033: wrong
+content_path shard; 46a209e: machine from hostname not manifest) — all
+merged to main; the blank-tab + summary fixes ship in package 0.1.0-4
+(built, install pending operator tap). Found by the full live session-per-task
+verification (begin/scope-guards/dehydrate/rehydrate/cull-drain-window-guard/
+force-cull on a real session) and by the new cross-language parity test
+(root repo test_items_parity.py) on its first runs.
+**Findings:** fresh session opened an EMPTY window (tabs [] — no initial
+tab); begin's JSON summary raced the shell's async open-flip; `items`
+verb's extensionless require never resolved items.cjs (verb broken since
+the rename); relPathInStore computed [:2]/[:2] — no real AttachmentStore
+residence; items labeled machine from os.hostname() instead of the
+manifest (drain parity).
