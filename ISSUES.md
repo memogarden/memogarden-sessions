@@ -12,7 +12,12 @@ Status vocabulary: `open` → `in progress` → `fixed (commit)` → `verified (
 
 ## 1. Held-state slice: input fencing + held banner + grant notification
 
-**Status:** open
+**Status:** fixed (21f8693 notification + cold-daemon arbiter-wipe fix, a33c31c
+fence+banner) — wait-notification LIVE-VERIFIED 2026-11-29 (blocking
+request_tab resolved in 3.01s on grant, granted_by recorded, clean release);
+fence+banner smoke-verified (banner topmost, page unfocused, dispatch
+unaffected, commandeer removes). Goes live for real sessions with the
+0.1.0-2 package install + session restart.
 **Findings:** O3 (operator input NOT fenced on agent-held tabs — a click
 landed mid-hold and opened a modal), F4/O2 (grant produces no signal to the
 agent — poll-watcher workaround), compound: no visible banner indicated the
@@ -48,7 +53,9 @@ arrives from either grant path; unit tests cover waiter resolution
 
 ## 2. Dispatch coverage: `navigate` + `press_key` + `set_files`
 
-**Status:** open
+**Status:** fixed (765b222) — smoke-verified: refusals while operator-held;
+navigate in-place; press_key printable char + real Enter keydown; set_files
+sets files AND fires the change event. Goes live with 0.1.0-2.
 **Findings:** F1 (no agent `navigate` — URL changes needed the
 operator-side CLI, which opens a NEW tab, losing the held control),
 F3 (no keyboard dispatch — slider-bound React inputs revert synthetic
@@ -77,7 +84,11 @@ facts).
 
 ## 3. Client fixes: truthful fill, truthful snapshot, honest CLI output
 
-**Status:** open
+**Status:** fixed (1ff0998 + skill half 48e17ee) — fill native-setter
+smoke-verified against a React-style revert-loop canary; snapshot
+selection state smoke-verified (chip aria-pressed + checkbox checked after
+clicks); CLI --out LIVE-VERIFIED 2026-11-29 (full parseable JSON, summary
+on stdout).
 **Findings:** F5 (React controlled inputs revert `fill`s — framework value
 tracker dedupes direct `.value` assignment, so the synthetic `input` event
 is ignored and a re-render silently reverts), F8 (snapshot exposes no
@@ -106,6 +117,32 @@ live re-test (F5/F6/F7 are the review's regression canaries).
 
 ---
 
+## 4. URL-drop on non-http(s) schemes (F1 family, found live 2026-11-29)
+
+**Status:** open
+
+While verifying the CLI this surfaced as a two-path gap, wider than the
+review's cold-start URL-drop note:
+
+- **Second-instance forward** (`bin/terrarium.js open <name> <url>` on an
+  already-open session): `extractForwardedUrl` accepts ONLY
+  `/^https?:\/\//` — `file://` and `data:` URLs forwarded to a running
+  window are silently dropped (found live: a file:// forward produced no
+  tab).
+- **First-instance cold start**: `schemeArg` accepts any `<scheme>://` —
+  file:// works, but `data:` URLs (no `://`) are dropped.
+
+The first-instance shell-side extractor (`--mg-url` shape scan in
+main.cjs) is already scheme-liberal; align the other two with it (same
+shape regex), and consider `data:` support (a `:`-scheme test rather than
+`://`).
+
+**Acceptance:** `terrarium open <open-session> file://…` forwards and
+opens a tab; `data:` URLs open on both paths.
+
+---
+
 *Filed: 2026-11-29, from the first coop-session field review.*
-*Tracker note: move items to "fixed (commit)" inline as chunks land; the
-final e2e pass flips them to "verified".*
+*Tracker note: statuses flipped to fixed/verified as chunks landed on
+2026-11-29 evening (commits a3712b5 → 48e17ee); all three fix clusters
+ship in package 0.1.0-2.*

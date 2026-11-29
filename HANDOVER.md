@@ -19,6 +19,60 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 - Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
   verb surface + resolved/remaining gaps).
 
+## Terrarium — field-review follow-up slice (2026-11-29 evening, main @ 48e17ee): held-state + dispatch coverage + client truths
+
+First coop-session field review (~/sysinfo/incidents/
+2026-11-29-terrarium-first-coop-session-review.md) triaged into
+**ISSUES.md** (new in-repo tracker — repo has no remote) and implemented in
+6 commits. One rebuild+restart (operator instruction): package
+**terrarium-sessions 0.1.0-2** built (pkgrel bump in
+~/sysinfo/aur/terrarium-sessions, uncommitted-to-sysinfo at slice time);
+**install pending operator sudo** — until then the RUNNING session keeps
+the old shell; the new daemon (restarted from the primary repo, NOT the
+worktree — daemon lives at main now) already serves the daemon-side fixes.
+
+Landed:
+- **Grant→agent notification** (F4/O2): `request_tab` BLOCKS until the
+  grant lands (daemon-side CLI grant OR tab-UI control_changed);
+  commandeer-overtake/tab-close/bridge-loss reject the waiter; timeout
+  leaves the request PENDING. wait=0 = legacy non-blocking (CLI pins it).
+  LIVE-VERIFIED (blocked 3.01s → resolved granted_by=operator). **Latent
+  cold-daemon bug found by the new tests**: handle() transitions the
+  arbiter BEFORE the control verb, and first-ever ensure() wiped the
+  arbiter — grants refused with "requires pending (state=operator)".
+  Masked live because tabs/snapshot always warmed the connection. Wipe now
+  fires on REconnect only.
+- **Input fencing + held banner** (O3): transparent shield WebContentsView
+  stacked above the ACTIVE agent-held tab (`shell/src/chrome/held.html`,
+  created via adapter `view.createShield`) — pointer/scroll inert, shield
+  holds focus so physical keys land there (agent dispatch unaffected:
+  per-webContents APIs), banner shows the agent's request reason (now kept
+  through grant in setControl). Tab strip NOT fenced — commandeer stays
+  one click away. Smoke-verified end-to-end.
+- **Dispatch coverage** (F1/F3/F2): gated `navigate` (in-place loadURL),
+  `press_key` (sendInputEvent; printable = `char` event (no keydown!),
+  special keys = real keyDown/keyUp; optional focus-then-type target),
+  `set_files` (webContents.debugger CDP: Runtime.evaluate → **DOM.getDocument
+  init is load-bearing** → DOM.requestNode → DOM.setFileInputFiles;
+  Chromium fires input/change natively; fails honestly on DevTools
+  conflict). All smoke-verified incl. refusal paths.
+- **Client truths** (F5/F8/F7): fill via NATIVE value setter (React
+  tracker commits; smoke has a revert-loop canary), snapshot carries
+  checked/pressed/selected/disabled (+ labels before values in the name
+  chain — checkbox .value is "on"), bridge_agent CLI prints FULL JSON /
+  `--out FILE` (old [:4000] slice cut mid-JSON). --out LIVE-VERIFIED.
+- **Skill**: new Protocols section (claim→operator works→grant; re-verify
+  after fills on AI-managed fields), never-dispatch-unheld in The one
+  rule, content form-value blindspot warning.
+
+New issue filed: **ISSUES #4 URL-drop** — second-instance forward accepts
+only https?:// (file:// silently dropped, found live); cold start drops
+data: (no ://). Same family as the review's cold-start URL-drop note.
+
+Tests: 38 python (incl. 6 new waiter tests) + 30 JS + smoke (fence +
+dispatch + F5/F8 canaries), all green at 48e17ee. Re-test the whole flow
+after the 0.1.0-2 install + session restart (review's open item).
+
 ## Agent skill (2026-11-29, main @ 327c44f)
 
 `shell/skill/terrarium/SKILL.md` = the agent-facing template (prereqs, the
