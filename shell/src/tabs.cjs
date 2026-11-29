@@ -44,6 +44,15 @@ class Tabs {
     // Trajectory stream — main frame only (edge-policy parity).
     wc.on('did-navigate', (_e, url) => this.onNav(t, url, false));
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) this.onNav(t, url, true); });
+    // target=_blank / Ctrl+click / window.open → a NEW TAB IN-SESSION, not
+    // a native popup: without this handler Electron spawns a chrome-less
+    // BrowserWindow OUTSIDE the tab registry — off-shell chrome AND its
+    // navigations never fire onNav, so those visits were never captured
+    // as facts (found by the operator's Ctrl+click question, 2026-11-30).
+    wc.setWindowOpenHandler(({ url: openUrl }) => {
+      try { this.create(openUrl || null); } catch {}
+      return { action: 'deny' };
+    });
     wc.on('page-title-updated', (_e, title) => { t.title = title; this.resolveVisit(t); this.push(); this.syncTitle(); });
     wc.on('page-favicon-updated', (_e, icons) => { t.favicon = (icons && icons[icons.length - 1]) || null; this.push(); });
     wc.on('did-start-loading', () => { t.loading = true; this.push(); });
