@@ -21,6 +21,14 @@ const fixtureHtml = path.join(root, 'fixture.html');
 fs.writeFileSync(fixtureHtml, `<!doctype html><html><head><title>Smoke fixture</title></head>
 <body><h1>terrarium smoke</h1>
 <a id="dl" href="data:text/plain,hello-custody" download="hello.txt">download</a>
+<form>
+  <input id="field" value="init">
+  <input type="checkbox" id="chk">
+  <button type="button" id="chip" aria-pressed="false">chip</button>
+  <select id="sel"><option id="opta">a</option><option id="optb" selected>b</option></select>
+  <input type="file" id="up">
+  <div id="keyecho" tabindex="0"></div>
+</form>
 </body></html>`);
 
 function events(name) {
@@ -166,6 +174,56 @@ try {
   assert.equal(saved.content_type, 'text/html');
   assert.ok(saved.sha256, 'saved page hashed at capture');
   console.log('  zoom + save-page custody ok:', saved.filename);
+
+  // -- fencing shield (ISSUES.md #1): grant → banner view covers the page,
+  // input lands on the shield, agent dispatch unaffected, commandeer → gone
+  const fence = await app.evaluate(() => {
+    const tabs = globalThis.__terrariumTabs, bridge = globalThis.__terrariumBridge;
+    const id = tabs.activeId;
+    // request must come from the agent side (daemon arbiter path); grant is
+    // the real operator path (shell-authoritative → setControl → syncShield)
+    bridge.applyControl(id, 'request', 'agent', 'smoke fence test', { broadcast: false });
+    bridge.operatorControl(id, 'grant', 'smoke fence test');
+    const shield = tabs.shield;
+    const kids = globalThis.__terrariumWin.contentView.children;
+    return {
+      held: tabs.controlOf(id),
+      hasShield: !!shield,
+      topmost: kids.length > 1 && kids[kids.length - 1] === shield,
+      pageFocused: tabs.active().view.webContents.isFocused(),
+    };
+  });
+  assert.equal(fence.held, 'agent', 'grant flipped control to agent');
+  assert.ok(fence.hasShield, 'shield view created on grant');
+  assert.ok(fence.topmost, 'shield is the topmost view (pointer input lands there)');
+  assert.equal(fence.pageFocused, false, 'page lost focus to the shield (physical keys land there)');
+  await sleep(600); // held.html loads async
+  const shieldUrl = await app.evaluate(() => globalThis.__terrariumTabs.shield.webContents.getURL());
+  assert.match(shieldUrl, /held\.html/, 'shield shows the held banner');
+  assert.match(shieldUrl, /reason=smoke%20fence%20test/, 'banner carries the request reason');
+  // agent dispatch still lands in the page while fenced (per-webContents API)
+  const fillRes = await app.evaluate(() =>
+    globalThis.__terrariumTabs.fill(globalThis.__terrariumTabs.activeId, '#field', 'filled-under-fence'));
+  assert.equal(fillRes.ok, true, 'fill works under the fence');
+  const filled = await app.evaluate(() =>
+    globalThis.__terrariumTabs.active().view.webContents.executeJavaScript('document.getElementById("field").value'));
+  assert.equal(filled, 'filled-under-fence', 'fill reached the page under the fence');
+  console.log('  fence ok: banner up, input fenced, dispatch unaffected');
+  // commandeer (operator override) → shield gone, page focus back
+  await app.evaluate(() =>
+    globalThis.__terrariumBridge.operatorControl(globalThis.__terrariumTabs.activeId, 'commandeer', 'smoke done'));
+  const afterCmd = await app.evaluate(() => {
+    const tabs = globalThis.__terrariumTabs;
+    return {
+      state: tabs.controlOf(tabs.activeId),
+      inTree: globalThis.__terrariumWin.contentView.children.includes(tabs.shield),
+      pageFocused: tabs.active().view.webContents.isFocused(),
+    };
+  });
+  assert.equal(afterCmd.state, 'operator', 'commandeer took the tab back');
+  assert.equal(afterCmd.inTree, false, 'shield removed after commandeer');
+  assert.equal(afterCmd.pageFocused, true, 'page focus restored after commandeer');
+  console.log('  fence release ok: commandeer removed the shield');
 
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');

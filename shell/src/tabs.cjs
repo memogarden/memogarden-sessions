@@ -25,6 +25,8 @@ class Tabs {
     this.downloadsDir = downloadsDir;
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
+    this.shield = null; // fencing shield view over the ACTIVE agent-held tab (syncShield)
+    this._shieldReason = null;
     this.closedStack = []; // serialized tabs, newest first (Ctrl+Shift+T reopen; in-memory v0 — dies with the shell)
     this.nextId = 1;
     this.activeId = null;
@@ -111,6 +113,7 @@ class Tabs {
     this.layout();
     this.push();
     this.syncTitle();
+    this.syncShield();
   }
 
   close(id) {
@@ -200,8 +203,12 @@ class Tabs {
     if (!this.views.has(id)) return;
     const prev = this.controls.get(id);
     const prevReason = prev && typeof prev === 'object' ? prev.reason : undefined;
-    this.controls.set(id, { state, reason: state === 'pending' ? (reason || prevReason) : undefined });
+    // reason survives grant (the held banner shows the agent's why);
+    // commandeer/release back to operator clears it
+    const keep = (state === 'pending' || state === 'agent') ? (reason ?? prevReason) : undefined;
+    this.controls.set(id, { state, reason: keep });
     this.push();
+    this.syncShield();
   }
 
   /** A newly connected daemon owns arbitration — a fresh arbiter knows
@@ -209,6 +216,43 @@ class Tabs {
   resetControls() {
     this.controls.clear();
     this.push();
+    this.syncShield();
+  }
+
+  // ---- held-tab fence + banner (ISSUES.md #1.1–#1.3) ----
+  // While the ACTIVE tab is agent-held, a transparent shield view stacked
+  // ABOVE the page: operator pointer/scroll input lands here (inert) and
+  // the shield holds focus so physical keystrokes never reach the page.
+  // Agent dispatch is unaffected — fill/press_key/set_files are
+  // per-webContents API calls, not focused-window input. The tab strip
+  // (top 76px) is NOT fenced: commandeer stays one click away (soft lock
+  // guards against accidents, not against the operator).
+  syncShield() {
+    const t = this.active();
+    const held = !!(t && this.controlOf(t.id) === 'agent');
+    if (held) {
+      if (!this.shield) {
+        this.shield = this.surface.view.createShield();
+        this.shield.webContents.on('before-input-event', (_e, input) => {
+          try { input.preventDefault(); } catch {} // nothing here reacts to anything
+        });
+      }
+      const reason = this.controlMeta(t.id).reason;
+      if (!this._shieldLoaded || reason !== this._shieldReason) {
+        this._shieldReason = reason;
+        this._shieldLoaded = true;
+        const opts = reason ? { query: { reason } } : {};
+        try { this.shield.webContents.loadFile(path.join(__dirname, 'chrome', 'held.html'), opts); } catch {}
+      }
+      try { this.win.contentView.removeChildView(this.shield); } catch {}
+      try { this.win.contentView.addChildView(this.shield); } catch {} // re-add = topmost
+      try { this.shield.webContents.focus(); } catch {}
+    } else if (this.shield) {
+      try { this.win.contentView.removeChildView(this.shield); } catch {}
+      this._shieldReason = null;
+      this._shieldLoaded = false; // re-show reloads the banner (fresh reason)
+      if (t) try { t.view.webContents.focus(); } catch {} // give the page input back
+    }
   }
 
   /** Tab summaries for the daemon/agent (push() reuses this). */
@@ -398,7 +442,9 @@ class Tabs {
     const t = this.active();
     if (!t) return;
     const b = this.win.getContentBounds();
-    t.view.setBounds({ x: 0, y: HEADER_H, width: b.width, height: Math.max(0, b.height - HEADER_H) });
+    const pageBounds = { x: 0, y: HEADER_H, width: b.width, height: Math.max(0, b.height - HEADER_H) };
+    t.view.setBounds(pageBounds);
+    if (this.shield) this.shield.setBounds(pageBounds); // track the page under it
   }
 
   serialize() {

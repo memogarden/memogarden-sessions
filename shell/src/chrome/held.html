@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Fencing shield page (ISSUES.md #1): shown by shell/src/tabs.cjs in a
+     transparent WebContentsView stacked ABOVE an agent-held tab's page.
+     Operator pointer/scroll input lands HERE (inert) instead of the page;
+     the view also holds focus so physical keystrokes land here. The veil
+     is deliberately light — the operator still watches the agent work. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+               font-family: system-ui, sans-serif; }
+  #veil { position: fixed; inset: 0; background: rgba(15, 15, 15, 0.12); }
+  #bar { position: fixed; top: 0; left: 0; right: 0;
+         background: rgba(27, 94, 32, 0.95); color: #fff;
+         padding: 7px 14px; font-size: 13px; font-weight: 600;
+         user-select: none; cursor: default;
+         box-shadow: 0 1px 5px rgba(0, 0, 0, .35); }
+  #bar .why { font-weight: 400; opacity: .85; }
+  #bar code { font-family: ui-monospace, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div id="veil"></div>
+  <div id="bar">🤖 Agent holds this tab — your clicks &amp; typing are inert here.
+    <span class="why" id="why"></span>
+    Take it back: ⬅ in the tab strip, or <code>terrarium commandeer</code>.
+  </div>
+  <script>
+    // Show the agent's request reason (passed as ?reason=… by tabs.cjs)
+    try {
+      const r = new URLSearchParams(location.search).get('reason');
+      if (r) document.getElementById('why').textContent = 'Why: “' + r + '”. ';
+    } catch {}
+    // Belt and braces: nothing on this page should react to anything
+    addEventListener('keydown', (e) => e.preventDefault(), true);
+    addEventListener('contextmenu', (e) => e.preventDefault(), true);
+    addEventListener('wheel', (e) => e.preventDefault(), { passive: false, capture: true });
+  </script>
+</body>
+</html>

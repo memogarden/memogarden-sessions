@@ -38,6 +38,25 @@ module.exports = {
         },
       });
     },
+    /**
+     * Fencing shield over agent-held tabs (ISSUES.md #1): transparent view
+     * stacked ABOVE the page — swallows pointer/scroll input, shows the
+     * held banner, and holds focus so physical keystrokes land here (not
+     * in the page). Transparent view background is the documented
+     * requirement for views inside a BaseWindow (electron.d.ts).
+     */
+    createShield() {
+      const v = new WebContentsView({
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          partition: 'shield', // local file only; isolated + non-persistent
+        },
+      });
+      v.setBackgroundColor('#00000000'); // page stays visible under the veil
+      return v;
+    },
   },
 
   session: {
