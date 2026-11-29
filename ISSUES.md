@@ -1,0 +1,111 @@
+# ISSUES — memogarden-sessions
+
+In-repo issue tracker (this repo has no remote — GitHub issues are not
+available; HANDOVER.md narrates, this file tracks). Findings reference the
+first cooperative-session field review:
+`~/sysinfo/incidents/2026-11-29-terrarium-first-coop-session-review.md`
+(F = agent-side finding, O = operator observation).
+
+Status vocabulary: `open` → `in progress` → `fixed (commit)` → `verified (e2e date)`.
+
+---
+
+## 1. Held-state slice: input fencing + held banner + grant notification
+
+**Status:** open
+**Findings:** O3 (operator input NOT fenced on agent-held tabs — a click
+landed mid-hold and opened a modal), F4/O2 (grant produces no signal to the
+agent — poll-watcher workaround), compound: no visible banner indicated the
+control flip.
+
+While a tab is agent-held:
+
+1. **Pointer/scroll fencing** — operator clicks and wheel events on the page
+   area must be inert (they currently reach the page and can disturb ongoing
+   agent work). Operator override stays live: the tab strip (top 76px) is
+   NOT fenced — commandeer (⬅) remains one click away (soft lock guards
+   against accidents, not against the operator; arbiter docstring contract).
+2. **Held-state banner** — an unmissable visual state on the fenced page:
+   the operator must be able to SEE that the agent holds the tab and how to
+   take it back.
+3. **Keyboard fencing** — physical keystrokes must not land in the page
+   while agent-held. Mechanism must NOT block agent dispatch
+   (`fill`/`press_key` are per-webContents API calls, not focused-window
+   input).
+4. **Grant notification** — `request_tab` must resolve when the grant lands
+   (daemon-side grant OR tab-UI grant), instead of the agent polling
+   `tabs`. Commandeer-while-pending and tab close resolve the waiter with
+   an error. Operator-side CLI `request` stays non-blocking (legacy
+   behavior preserved when `wait` is absent/0).
+
+**Acceptance:** smoke e2e — granted tab shows banner; synthetic pointer
+events over the page area do not reach the page; release/commandeer
+removes the fence; blocking `request_tab` resolves the moment a grant
+arrives from either grant path; unit tests cover waiter resolution
+(including overtake + timeout).
+
+---
+
+## 2. Dispatch coverage: `navigate` + `press_key` + `set_files`
+
+**Status:** open
+**Findings:** F1 (no agent `navigate` — URL changes needed the
+operator-side CLI, which opens a NEW tab, losing the held control),
+F3 (no keyboard dispatch — slider-bound React inputs revert synthetic
+value-sets), F2 (no file-input dispatch — photo upload forced a human
+handover; `fill` cannot set `<input type="file">`).
+
+Three new GATED dispatch verbs (agent-held tabs only, same gate as
+fill/click):
+
+1. **`navigate`** — in-place `webContents.loadURL` on the held tab.
+   Returns the final URL; refs die as documented (re-snapshot).
+2. **`press_key`** — real keystrokes via `webContents.sendInputEvent`
+   (aliases for special keys, modifier support, optional `target` ref to
+   focus-then-type).
+3. **`set_files`** — file inputs via CDP `DOM.setFileInputFiles`
+   (`webContents.debugger`): selector/ref + absolute paths; honest errors
+   for missing files, non-file targets, debugger conflict (open DevTools).
+
+**Acceptance:** smoke e2e — navigate changes the held tab's URL in place;
+press_key types into a focused input and drives a keydown-bound handler;
+set_files sets files on a file input and the change event fires (upload
+handlers run); all three refused while operator-held (existing refusal
+facts).
+
+---
+
+## 3. Client fixes: truthful fill, truthful snapshot, honest CLI output
+
+**Status:** open
+**Findings:** F5 (React controlled inputs revert `fill`s — framework value
+tracker dedupes direct `.value` assignment, so the synthetic `input` event
+is ignored and a re-render silently reverts), F8 (snapshot exposes no
+selection state — checkbox/radio/chip picks unverifiable), F7 (agent CLI
+`snapshot` output truncated mid-JSON at 4000 chars — unparseable), F6
+(`content` is blind to form values — reads textContent, not `.value`;
+verification channel lies).
+
+1. **fill** — set values through the NATIVE value setter
+   (`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set`)
+   so React's value tracker records the change; then input/change events.
+   Works for input/textarea/select.
+2. **snapshot** — add `checked` (bool | "mixed"), `pressed`, `selected`,
+   `disabled` to walker entries.
+3. **bridge_agent CLI** — full JSON by default (no mid-JSON truncation);
+   `--out FILE` writes the full payload and prints a one-line summary;
+   `content` untruncated.
+4. **Skill documents the `content` blind spot** (form values live in
+   `snapshot`, not `content`) — see issue 3's skill half in the same
+   commit series as the SKILL.md update.
+
+**Acceptance:** unit-level: snapshot entries carry selection fields (smoke
+page with checkbox/chip); CLI snapshot emits parseable full JSON;
+`--out` works. fill fix verified against a React-controlled input in the
+live re-test (F5/F6/F7 are the review's regression canaries).
+
+---
+
+*Filed: 2026-11-29, from the first coop-session field review.*
+*Tracker note: move items to "fixed (commit)" inline as chunks land; the
+final e2e pass flips them to "verified".*
