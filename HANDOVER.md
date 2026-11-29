@@ -19,6 +19,17 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 - Schema: `schemas/sessions.yaml` committed in the root repo (two-layer model;
   verb surface + resolved/remaining gaps).
 
+## Agent skill (2026-11-29, main @ 327c44f)
+
+`shell/skill/terrarium/SKILL.md` = the agent-facing template (prereqs, the
+one rule, verb table gated/ungated, etiquette, limitations, custody
+awareness). Source of truth in the repo; harnesses install by SYMLINK
+(ZCode: `~/.zcode/skills/terrarium` + `~/.agents/skills/terrarium` → repo
+path — always current, zero sync); packaged copy at
+`/usr/lib/terrarium/skill/terrarium/SKILL.md`; `terrarium skill` prints the
+path. STANDING RULE: skill content changes land in the repo — symlinked
+harnesses pick them up automatically; only COPY-based harnesses need re-sync.
+
 ## Terrarium — slice 3a UI surface (2026-11-28, main @ 34b08cc): grant/commandeer IN the tab strip
 
 Operator control lives in the tab UI now: pending tabs show ✓ (one click
