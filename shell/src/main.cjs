@@ -85,16 +85,18 @@ function reveal(win, focus = true) {
   // tokens): honored → raise; denied → the window is marked
   // demands-attention and the taskbar flashes. Either way there is a
   // visible signal — never a silent background tab.
-  // Issue #3 v2 (operator live-check 2026-11-30): showInactive() still
-  // RAISES the window to the top of the stacking order — "it popped up in
-  // front of ZCode". The Firefox taskbar-flash model wants the window to
-  // never appear over the operator's current window: MINIMIZE it. A
-  // minimized window keeps its taskbar entry (the presence signal, one
-  // click away) but never overlays the operator's work. Paired with
-  // backgroundThrottling:false so SPA timers keep ticking while minimized.
+  // Issue #3 v3 (research 2026-12-01, two failed live checks): both
+  // showInactive() and minimize() map the window on Linux — showInactive
+  // raises to the top of the stacking order (electron#7259/#32373/#48436),
+  // and Wayland's xdg_toplevel has no start-minimized state so minimize()
+  // on a never-shown window maps it first. The only guaranteed-never-
+  // overlay path is to NEVER MAP: --mg-background boots leave the window
+  // unmapped (show: false, JS runs normally with backgroundThrottling
+  // off); the Tray icon (attached below) is the presence signal and the
+  // one-click reveal. Operator-initiated second-instance forwards keep
+  // reveal() focused (the handler below).
   try {
-    if (!focus) { win.minimize(); }
-    else { win.show(); win.focus(); }
+    if (focus) { win.show(); win.focus(); }
   } catch {}
 }
 
@@ -204,6 +206,28 @@ async function main() {
     log,
     'operator'
   );
+
+  // Issue #3 Rank 1 (research 2026-12-01): background boots never map the
+  // window — the Tray (SNI) icon IS the presence signal and the one-click
+  // reveal (Plasma system tray). Linux SNI requires a context menu set
+  // immediately after creation. A hidden window has no taskbar entry, so
+  // the tray is the ONLY presence signal for an unmapped session.
+  if (backgroundOpen) {
+    const trayIcon = path.join(__dirname, '..', 'packaging', 'icons', 'terrarium-256.png');
+    try {
+      surface.tray.create({
+        iconPath: fs.existsSync(trayIcon) ? trayIcon : undefined,
+        tooltip: 'Terrarium session ' + sessionName + ' (background)',
+        menuTemplate: [
+          { label: 'Show ' + sessionName, click: () => reveal(globalThis.__terrariumWin) },
+          { type: 'separator' },
+          { label: 'Quit shell', click: () => surface.app.quit() },
+        ],
+        onClick: () => reveal(globalThis.__terrariumWin),
+      });
+      log.emit('tray_attached', { background: true });
+    } catch (e) { console.error('[tray] ' + e.message); }
+  }
 
   // Extensions: best-effort load from the harvested dir. electron-chrome-
   // extensions polyfills land with the integration slice (M8 gate).

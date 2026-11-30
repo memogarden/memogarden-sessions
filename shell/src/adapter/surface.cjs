@@ -79,4 +79,23 @@ module.exports = {
     build(template) { return Menu.buildFromTemplate(template); },
     set(menu) { Menu.setApplicationMenu(menu); },
   },
+
+  tray: {
+    // Issue #3 Rank 1 (research 2026-12-01): background boots never map
+    // the window — the Tray (SNI) icon IS the presence signal and the
+    // one-click reveal (Plasma system tray). Linux SNI requires a context
+    // menu set immediately after creation.
+    create(opts) {
+      const { Tray, nativeImage } = electron;
+      const icon = opts.iconPath
+        ? nativeImage.createFromPath(opts.iconPath)
+        : nativeImage.createEmpty();
+      const tray = new Tray(icon);
+      if (opts.tooltip) tray.setToolTip(opts.tooltip);
+      if (opts.menuTemplate) tray.setContextMenu(Menu.buildFromTemplate(opts.menuTemplate));
+      if (opts.onClick) tray.on('click', opts.onClick);
+      return tray;
+    },
+    destroy(tray) { try { tray.destroy(); } catch {} },
+  },
 };
