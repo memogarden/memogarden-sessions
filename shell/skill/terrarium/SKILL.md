@@ -154,6 +154,17 @@ publish click. Never trust a single post-fill snapshot on such pages.
 6. **Downloads and visits are facts too**: your clicks capture custody
    artifacts the same as the operator's. You are building someone's memory
    — act like it.
+7. **Verify in a scratch session — never in the operator's live one.**
+   Testing shell/bridge work: `terrarium begin` a fresh session, verify
+   inside it, `terrarium close` it afterwards (default = close; the
+   operator will ask to keep it open when they want to look themselves).
+   A live session holds work that exists only in renderer memory:
+   dehydrate/rehydrate restores tab history but SPA form state dies
+   (operator correction 2026-11-30 — an in-progress listing draft was
+   lost to a verification restart). Same for tab grabs: don't
+   request_tab/new_tab into an operator's session without their explicit
+   say-so for that session. Daemon restarts are always safe (it owns no
+   browser handles).
 
 ## Known limitations (tell the operator, don't hide them)
 
