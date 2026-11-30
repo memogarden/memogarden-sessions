@@ -65,7 +65,7 @@ class BridgeAgent:
     def content(self, session: str, tab: int) -> dict:
         return self._call("content", session=session, tab=tab)
 
-    # ---- control: request and yield only ----
+    # ---- control: request, direct-claim, and yield ----
 
     def request_tab(self, session: str, tab: int, reason: str | None = None,
                     wait: float = 300.0) -> dict:
@@ -84,6 +84,21 @@ class BridgeAgent:
 
     def release(self, session: str, tab: int) -> dict:
         return self._call("release", session=session, tab=tab)
+
+    def claim(self, session: str, tab: int, reason: str | None = None) -> dict:
+        """Take control of an UNCLAIMED tab immediately — no grant
+        round-trip (2026-11-30 operator request). The shell pings the
+        operator's desktop instead of blocking you, so `reason` still
+        matters: it lands in the notification AND the custody fact.
+
+        Refused (BridgeError) when the tab is operator-CLAIMED (the pin
+        holds — read the refusal, don't retry) or PENDING (your earlier
+        request awaits the operator's decision — wait for the grant or
+        let it time out) or already agent-held."""
+        params: dict = {"session": session, "tab": tab}
+        if reason:
+            params["reason"] = reason
+        return self._call("claim", **params)
 
     # ---- tab creation (born agent-held) ----
 
@@ -157,6 +172,10 @@ if __name__ == "__main__":
                                        args[2] if len(args) > 2 else None, wait=0)))
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
+    elif verb == "claim":
+        # claim <session> <tab> [reason] — immediate (no grant wait)
+        print(json.dumps(a.claim(session, int(args[1]),
+                                 args[2] if len(args) > 2 else None)))
     elif verb == "new_tab":
         # new_tab [session] [url] [reason]
         print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
@@ -190,7 +209,7 @@ if __name__ == "__main__":
         paths = args[3].split(",")
         print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
     else:
-        print("verbs: tabs|new_tab|request_tab|release|snapshot|content|fill|"
+        print("verbs: tabs|new_tab|request_tab|claim|release|snapshot|content|fill|"
               "click|navigate|press_key|set_files [session] [tab] ...",
               file=sys.stderr)
         sys.exit(1)

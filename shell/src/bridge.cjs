@@ -35,6 +35,7 @@ function withTimeout(p, ms, label) {
 
 const FACT_WHITELIST = new Set([
   'agent_request', 'operator_grant', 'operator_commandeer', 'agent_release',
+  'agent_claim', 'operator_claim', 'operator_unclaim',
   'dispatch_refused', 'transition_refused',
 ]);
 
@@ -60,12 +61,16 @@ function createFrameSplitter(onFrame) {
 }
 
 class Bridge {
-  constructor({ socketPath, tabs, log, sessionName, machine }) {
+  constructor({ socketPath, tabs, log, sessionName, machine, notify }) {
     this.socketPath = socketPath;
     this.tabs = tabs;
     this.log = log;
     this.sessionName = sessionName;
     this.machine = machine;
+    // Desktop-notification hook (2026-11-30 operator request): agent-actor
+    // control moves ping the operator — visibility is the governance for
+    // direct claims. Optional; tests inject a stub.
+    this.notify = notify || null;
     this.conns = new Set();
     this.server = null;
   }
@@ -195,9 +200,29 @@ class Bridge {
       if (broadcast) {
         this.broadcast({ type: 'event', event: 'control_changed', tab, state: t.state, action, actor });
       }
+      if (actor === 'agent' && this.notify) this.notifyAgentMove(tab, t.event, reason);
     }
     if (!t.ok) { const e = new Error(t.reason); e.refused = true; throw e; }
     return { state: t.state, event: t.event };
+  }
+
+  /** Agent-actor control moves ping the operator's desktop (request is
+   *  critical: the agent is BLOCKED until the grant lands). Operator-actor
+   *  moves never notify — the operator just did them. */
+  notifyAgentMove(tab, event, reason) {
+    const summary = {
+      agent_request: 'Terrarium: agent requests a tab',
+      agent_claim: 'Terrarium: agent claimed a tab',
+      agent_release: 'Terrarium: agent released a tab',
+    }[event];
+    if (!summary) return;
+    let title = null;
+    try { title = (this.tabs.list().tabs.find((t) => t.id === tab) || {}).title || null; } catch {}
+    const what = this.sessionName + ' · tab ' + tab + (title ? ' — ' + title : '');
+    const body = event === 'agent_request'
+      ? what + '\n' + (reason || '(no reason given)')
+      : what + (reason ? '\n' + reason : '');
+    try { this.notify(summary, body, { urgency: event === 'agent_request' ? 'critical' : 'normal' }); } catch {}
   }
 
   operatorControl(tab, action, reason) {
@@ -208,7 +233,13 @@ class Bridge {
   gate(tab) {
     const state = this.tabs.controlOf(tab);
     if (!canDispatch(state)) {
-      const e = new Error('tab ' + tab + ' is ' + state + '-held');
+      const holder = {
+        operator: 'operator-held',
+        pending: 'pending (agent request awaiting grant)',
+        agent: 'agent-held',
+        claimed: 'claimed by the operator',
+      }[state] || state + '-held';
+      const e = new Error('tab ' + tab + ' is ' + holder);
       e.refused = true;
       throw e;
     }

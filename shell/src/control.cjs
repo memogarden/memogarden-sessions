@@ -8,6 +8,12 @@
 const OPERATOR = 'operator';
 const PENDING = 'pending';
 const AGENT = 'agent';
+// Operator-CLAIMED: the operator's pin on a tab — agents can neither
+// request nor direct-claim it (the grab-proof guarantee). Not a fencing
+// state: the operator uses the tab normally; only agent acquisition is
+// blocked. Does not survive a daemon restart (same as grants — the daemon
+// arbiter is the in-memory authority).
+const CLAIMED = 'claimed';
 
 // action → {from[], to, event, actor: 'agent'|'operator'}
 const TRANSITIONS = {
@@ -15,6 +21,16 @@ const TRANSITIONS = {
   grant: { from: [PENDING], to: AGENT, event: 'operator_grant', mover: 'operator' },
   commandeer: { from: [PENDING, AGENT], to: OPERATOR, event: 'operator_commandeer', mover: 'operator' },
   release: { from: [AGENT], to: OPERATOR, event: 'agent_release', mover: 'agent' },
+  // Direct agent acquisition (2026-11-30 operator request): takes an
+  // UNCLAIMED tab immediately — no grant round-trip; the shell notifies
+  // the operator instead. Refused from claimed (the pin holds) and from
+  // pending (a pending request awaits the operator's decision, not a
+  // self-grant).
+  claim: { from: [OPERATOR], to: AGENT, event: 'agent_claim', mover: 'agent' },
+  // Operator pin (unclaim = release it back). From pending it doubles as
+  // the request DENIAL: the pending request dies as the tab pins.
+  operator_claim: { from: [OPERATOR, PENDING], to: CLAIMED, event: 'operator_claim', mover: 'operator' },
+  operator_unclaim: { from: [CLAIMED], to: OPERATOR, event: 'operator_unclaim', mover: 'operator' },
 };
 
 /** Pure transition: returns {ok, state, event, reason?}. */
@@ -32,4 +48,4 @@ function transition(state, action, actor) {
 
 function canDispatch(state) { return state === AGENT; }
 
-module.exports = { OPERATOR, PENDING, AGENT, TRANSITIONS, transition, canDispatch };
+module.exports = { OPERATOR, PENDING, AGENT, CLAIMED, TRANSITIONS, transition, canDispatch };

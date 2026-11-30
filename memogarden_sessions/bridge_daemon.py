@@ -38,7 +38,7 @@ ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
 DAEMON_SOCK = ROOT / "daemon.pid" and ROOT / "daemon.sock"
 PID_FILE = ROOT / "daemon.pid"
 
-OPERATOR, PENDING, AGENT = "operator", "pending", "agent"
+OPERATOR, PENDING, AGENT, CLAIMED = "operator", "pending", "agent", "claimed"
 
 # State machine — PARITY with shell/src/control.cjs TRANSITIONS.
 TRANSITIONS: dict[str, dict] = {
@@ -46,9 +46,30 @@ TRANSITIONS: dict[str, dict] = {
     "grant": {"from": [PENDING], "to": AGENT, "event": "operator_grant", "mover": "operator"},
     "commandeer": {"from": [PENDING, AGENT], "to": OPERATOR, "event": "operator_commandeer", "mover": "operator"},
     "release": {"from": [AGENT], "to": OPERATOR, "event": "agent_release", "mover": "agent"},
+    # Direct agent acquisition (2026-11-30 operator request): takes an
+    # UNCLAIMED tab immediately — no grant round-trip; the shell notifies
+    # the operator instead. Refused from claimed (the pin holds) and from
+    # pending (a pending request awaits the operator's decision, not a
+    # self-grant).
+    "claim": {"from": [OPERATOR], "to": AGENT, "event": "agent_claim", "mover": "agent"},
+    # Operator pin (operator_unclaim releases it back). From pending it
+    # doubles as the request DENIAL: the pending request dies as the tab
+    # pins (the blocked agent's waiter resolves with an error).
+    "operator_claim": {"from": [OPERATOR, PENDING], "to": CLAIMED, "event": "operator_claim", "mover": "operator"},
+    "operator_unclaim": {"from": [CLAIMED], "to": OPERATOR, "event": "operator_unclaim", "mover": "operator"},
 }
 
 DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files"}
+
+
+def holder_name(state: str) -> str:
+    """Human-shaped holder for refusal messages ('claimed-held' reads badly)."""
+    return {
+        OPERATOR: "operator-held",
+        PENDING: "pending (agent request awaiting grant)",
+        AGENT: "agent-held",
+        CLAIMED: "claimed by the operator",
+    }.get(state, state + "-held")
 
 
 class Arbiter:
@@ -218,7 +239,7 @@ class BridgeConnection:
             # agent gating stays correct
             t = frame.get("tab")
             st = frame.get("state")
-            if t is not None and st in (OPERATOR, PENDING, AGENT):
+            if t is not None and st in (OPERATOR, PENDING, AGENT, CLAIMED):
                 self.arbiter.tabs[(self.session, t)] = st
                 if self.daemon is not None:
                     if st == AGENT:
@@ -229,6 +250,12 @@ class BridgeConnection:
                         self.daemon._resolve_waiter(
                             self.session, t, granted=False,
                             why="request overtaken: operator commandeered the tab")
+                    elif st == CLAIMED and frame.get("action") == "operator_claim":
+                        # the UI pin path (denying a pending request): unblock
+                        # the agent's waiter the same as the daemon-verb path
+                        self.daemon._resolve_waiter(
+                            self.session, t, granted=False,
+                            why="request denied: operator claimed the tab")
 
     async def request(self, verb: str, params: dict, timeout: float | None = None) -> dict:
         timeout = timeout or self.VERB_TIMEOUTS.get(verb, 10.0)
@@ -295,7 +322,8 @@ class BridgeDaemon:
             if isinstance(tab_id, int):
                 self.arbiter.tabs[(session, tab_id)] = AGENT
             return res
-        if verb in ("request_tab", "grant", "commandeer", "release"):
+        if verb in ("request_tab", "claim", "grant", "commandeer", "release",
+                    "operator_claim", "operator_unclaim"):
             action = {"request_tab": "request"}.get(verb, verb)
             ok, state, reason = await self.arbiter.transition(session, tab, action, actor)
             if not ok:
@@ -319,10 +347,15 @@ class BridgeDaemon:
                 # commandeer from PENDING overtakes a waiting request
                 self._resolve_waiter(session, tab, granted=False,
                                      why="request overtaken: operator commandeered the tab")
+            elif verb == "operator_claim":
+                # pinning from PENDING is the request DENIAL — a blocked
+                # agent's waiter must not hang until timeout
+                self._resolve_waiter(session, tab, granted=False,
+                                     why="request denied: operator claimed the tab")
             return {"ok": True, "state": state, "tab": tab}
         if verb in DISPATCH_VERBS:
             if self.arbiter.check(session, tab) != AGENT:
-                reason = f"tab {tab} is {self.arbiter.check(session, tab)}-held"
+                reason = f"tab {tab} is {holder_name(self.arbiter.check(session, tab))}"
                 await self._emit_fact(session, "dispatch_refused",
                                       {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
                 raise RuntimeError("dispatch_refused: " + reason)

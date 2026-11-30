@@ -51,10 +51,15 @@ function usage() {
   python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
 
   tabs <name>                        list tabs + control state
-  request <name> <tab>               agent requests control (operator side: use grant)
+  request <name> <tab>               agent requests control (non-blocking;
+                                     operator side: use grant)
   grant <name> <tab>                 grant a pending agent request
   commandeer <name> <tab> [reason]   take a tab back (operator override)
   release <name> <tab>               agent yields control
+  claim <name> <tab>                 CLAIM the tab (operator pin — agents
+                                     can neither request nor claim it;
+                                     release it with unclaim)
+  unclaim <name> <tab>               release the operator claim
   snapshot <name> <tab>              a11y-ish element list (refs usable as targets)
   content <name> <tab>               page text
   fill <name> <tab> <ref|sel> <val>  gated dispatch (agent-held tabs only)
@@ -62,6 +67,11 @@ function usage() {
   navigate <name> <tab> <url>        gated in-place navigation
   press_key <name> <tab> <key>       gated real keystroke (Enter, a, …)
   set_files <name> <tab> <paths>     gated file-input set (comma-separated)
+
+  Agent claim path: the python bridge client's claim verb takes an
+  UNCLAIMED tab immediately (no grant round-trip — the operator gets a
+  desktop notification instead). Operator-claimed tabs refuse both claim
+  and request.
 `);
 }
 
@@ -511,10 +521,15 @@ const cmds = {
   },
 
   tabs(name) { return daemonVerb('tabs', { session: name }, (r) => JSON.stringify(r, null, 2)); },
-  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]), wait: 0 }); },
+  // request/release are AGENT moves (the daemon's mover check enforces
+  // actor) — they were dead verbs before 2026-11-30: the actor field was
+  // missing and defaulted to 'operator', so every call was refused.
+  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]), wait: 0, actor: 'agent' }); },
   grant(name, rest) { return daemonVerb('grant', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'granted: tab ' + r.tab + ' now ' + r.state); },
   commandeer(name, rest) { return daemonVerb('commandeer', { session: name, tab: Number(rest[0]), reason: rest[1] || undefined, actor: 'operator' }, (r) => 'commandeered: tab ' + r.tab + ' now ' + r.state); },
-  release(name, rest) { return daemonVerb('release', { session: name, tab: Number(rest[0]) }, (r) => 'released: tab ' + r.tab + ' now ' + r.state); },
+  release(name, rest) { return daemonVerb('release', { session: name, tab: Number(rest[0]), actor: 'agent' }, (r) => 'released: tab ' + r.tab + ' now ' + r.state); },
+  claim(name, rest) { return daemonVerb('operator_claim', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'claimed: tab ' + r.tab + ' now ' + r.state + ' (agents cannot request or claim it)'); },
+  unclaim(name, rest) { return daemonVerb('operator_unclaim', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'unclaimed: tab ' + r.tab + ' now ' + r.state); },
   snapshot(name, rest) { return daemonVerb('snapshot', { session: name, tab: Number(rest[0]) }, (r) => JSON.stringify(r, null, 2)); },
   content(name, rest) { return daemonVerb('content', { session: name, tab: Number(rest[0]) }, (r) => r.text); },
   fill(name, rest) { return daemonVerb('fill', { session: name, tab: Number(rest[0]), target: rest[1], value: rest.slice(2).join(' ') }, (r) => JSON.stringify(r)); },

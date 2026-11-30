@@ -7,6 +7,59 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Tab claims slice (2026-11-30, feat/tab-claims)
+
+Operator ask (4 bullets): differentiate unclaimed vs operator-claimed
+tabs with a claim surface ("guaranteed against grabbing"), a release
+surface for the claim, an agent CLI to claim/release without the old
+`send`→grant round-trip (legacy `cli.py send` = the request verb), and
+desktop notifications on agent request/claim/release. Governance model
+shift, operator-granted: **direct claim + notification** replaces
+approve-first as the default acquisition path; the operator pin is the
+protection.
+
+- **New state `claimed`** (§12.1 vocabulary extended; parity asserted by
+  `test_state_machine_parity_with_shell_control_cjs`): the operator's pin
+  — agents can neither `request` nor `claim` it. Not a fencing state: the
+  operator uses the tab normally; only agent acquisition is blocked. Does
+  NOT survive a daemon restart (same as grants — in-memory arbiter; SKILL
+  limitation noted).
+- **Transitions**: `claim` (agent: operator→agent, event `agent_claim` —
+  immediate, refused from claimed AND pending: a pending request awaits
+  the operator's decision, not a self-grant); `operator_claim` (operator:
+  operator|pending→claimed, event `operator_claim` — from pending it IS
+  the request denial); `operator_unclaim` (operator: claimed→operator).
+- **Daemon**: routes verbs `claim` / `operator_claim` / `operator_unclaim`;
+  pin-from-pending resolves the blocked agent's waiter with "request
+  denied" (daemon path AND the tab-UI `control_changed` broadcast path).
+  Dispatch refusal message is holder-shaped now (`claimed by the
+  operator`), not "claimed-held".
+- **Notifications** (`shell/src/notify.cjs`, best-effort `notify-send`
+  spawn, `TERRARIUM_NOTIFY_BIN` test hook): `Bridge.notify` hook fires on
+  agent-actor control moves ONLY — `agent_request` (urgency critical: the
+  agent is blocked on the grant), `agent_claim`, `agent_release` (normal).
+  Body carries session · tab id · title · reason. Operator moves never
+  notify (they just did it). `new_tab` doesn't notify either (the strip
+  shows 🤖 immediately). `FACT_WHITELIST` += the three new events (drain
+  is envelope-as-data — no importer change).
+- **Tab UI**: 📌 button on unclaimed tabs = claim; same slot toggles to
+  release on claimed tabs; claimed styling (blue tint, 📌 title prefix);
+  ipc `claim_tab`/`unclaim_tab` → `operatorControl`.
+- **JS CLI**: `terrarium claim|unclaim <name> <tab>` (operator moves).
+  ALSO FIXED, latent: `terrarium request`/`release` never passed `actor`,
+  defaulted to 'operator', and the mover check refused every call — dead
+  verbs since the §12.1 actor rules landed; now `actor: 'agent'`.
+- **Agent client**: `BridgeAgent.claim(session, tab, reason)` + CLI verb
+  (non-blocking; the notification replaces the wait).
+- Tests: 5 new python (`test_claim_*`, waiter denial on pin, holder
+  message) + 5 new js (transitions, actor rules, notify hook, socket
+  claim→pin→unclaim flow, whitelist set). 44 py green; js 63 pass / 1
+  fail = `cli-close` (pre-existing on main: needs `npm i` in shell/ for
+  the electron dep; not touched).
+- Deploy: same shape as the new_tab slice — pkgrel bump + makepkg +
+  `pacman -U` + daemon restart + open-session shell restarts (stale
+  shells answer "unknown verb" for the new actions until restarted).
+
 ## Agent new_tab slice (2026-11-30, feat/agent-new-tab)
 
 Operator ask ("CLI surface for agents to open new tabs/sessions"): the

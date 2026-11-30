@@ -8,8 +8,9 @@ description: Drive the Terrarium browser (memogarden-sessions session shell) —
 Terrarium is the memogarden-sessions session shell: a browser whose
 trajectory (pages visited, downloads captured, control transitions) is
 recorded as first-class facts in the operator's memory system. Agents drive
-it through the **bridge daemon** over unix sockets. Every control handover
-is operator-governed — you request, they approve in the tab UI.
+it through the **bridge daemon** over unix sockets. Control handovers are
+operator-governed: you request (they approve in the tab UI) or claim
+unclaimed tabs directly (a desktop notification pings them instead).
 
 ## Prerequisites
 
@@ -27,16 +28,36 @@ is operator-governed — you request, they approve in the tab UI.
 
 ## The one rule
 
-Control is operator-governed. You **request** and **yield**; `grant` and
-`commandeer` are operator moves — the agent client has no such verbs *by
-construction*. Always say WHY:
-`request_tab <session> <tab> "<reason>"` — the reason appears in the
-operator's tab UI (hover + grant flow) **and stays on the held banner**
-while they watch you work. "Because I want to" is noise.
+Control is operator-governed. Your acquisition paths, in order of
+politeness:
 
-**The one exception:** tabs you CREATE (`new_tab`) are born agent-held by
-design — no grant round-trip. Still say why: `reason` lands on the held
-banner, and the operator can commandeer any time.
+1. **`request_tab`** — ask and BLOCK until they approve in the tab UI
+   (or `terrarium grant`). For planned handovers ("for the form fill
+   after your login") — the request marks the tab amber, a claim on
+   future use.
+2. **`claim`** — take an UNCLAIMED tab immediately, no grant round-trip
+   (2026-11-30 operator grant of this path). The shell pings the
+   operator's desktop on your behalf — you don't wait, but you ARE
+   visible. Use it when the operator has already told you to go work in
+   a session; don't use it to sneak up on a tab they're actively using
+   (they can commandeer mid-keystroke, and you'll corrupt each other's
+   work). Still say WHY: the `reason` lands in the notification AND the
+   custody fact.
+
+`grant` and `commandeer` remain operator moves — the agent client has no
+such verbs *by construction*. **Operator-CLAIMED tabs** (📌 in the strip)
+refuse BOTH `request_tab` and `claim` — that pin is the operator's
+grab-proof guarantee. Read the refusal, don't retry; ask the operator to
+unclaim if the task genuinely needs that tab.
+
+The reason discipline is unchanged: `reason` appears in the operator's
+tab UI (hover + grant flow) **and stays on the held banner** while they
+watch you work. "Because I want to" is noise.
+
+**Tabs you CREATE (`new_tab`) are born agent-held** by design — no grant
+round-trip (no notification either: the tab strip shows 🤖 immediately).
+Still say why: `reason` lands on the held banner, and the operator can
+commandeer any time.
 
 **Never dispatch into a tab you don't hold.** The gated verbs refuse it at
 two layers (daemon arbiter + shell) — the refusals are facts, not
@@ -53,8 +74,9 @@ truncates nothing anymore, but the Python surface is the complete one).
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
 | `tabs` | session | no | list tabs (id, control state, url). **Always run first** — ids renumber across session restarts |
-| `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (the one exception to request-and-yield): no grant round-trip; `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https). Run `tabs` after: you need the new id, and ids renumber |
-| `request_tab` | session tab [reason] [wait=300] | — | ask for control → **BLOCKS until the grant lands** (either grant path: tab-UI ✓ or `terrarium grant`). No polling needed. Overtaken (commandeer/tab close) → error; timeout → request stays pending. `wait=0` = legacy immediate reply |
+| `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (the exception to request-and-yield): no grant round-trip; `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https). Run `tabs` after: you need the new id, and ids renumber |
+| `claim` | session tab [reason] | — | take an UNCLAIMED tab NOW — immediate, no grant wait. The operator gets a desktop notification (your `reason` rides in it). Refused on operator-CLAIMED (📌 pin — never retry) and PENDING tabs (your request awaits their decision — don't self-grant) |
+| `request_tab` | session tab [reason] [wait=300] | — | ask for control → **BLOCKS until the grant lands** (either grant path: tab-UI ✓ or `terrarium grant`). No polling needed. Overtaken (commandeer/tab close/**operator claim**) → error; timeout → request stays pending. `wait=0` = legacy immediate reply |
 | `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
 | `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |
 | `fill` | session tab ref value | **yes** | set a field via the native value setter (React controlled inputs commit; fires input/change) |
@@ -62,7 +84,7 @@ truncates nothing anymore, but the Python surface is the complete one).
 | `navigate` | session tab url | **yes** | in-place navigation of the HELD tab — control persists. Refs die; re-snapshot after |
 | `press_key` | session tab key [modifiers] [target] | **yes** | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
 | `set_files` | session tab paths [target] [index] | **yes** | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
-| `release` | session tab | — | yield control back. Do this when done |
+| `release` | session tab | — | yield control back. Do this when done (the operator gets a desktop notification) |
 
 - Gated = refused unless the tab is **agent-held** (granted to you).
   Refusals (`dispatch_refused`, `transition_refused`) are facts with
@@ -131,7 +153,9 @@ WHEN you need it ("for the form fill after your login"). Your request
 marks the tab pending (amber in their UI) — a claim that you'll need it
 next, decoupled from acting immediately. With the default `wait`,
 `request_tab` resolves the moment they grant. Do operator-side steps
-first (e.g. `terrarium open`), claim, then work.
+first (e.g. `terrarium open`), claim, then work. When the operator has
+already told you to work unattended in a session, skip the wait: `claim`
+the tab outright (their desktop pings; the pin 📌 tabs still refuse).
 
 **Re-verify after fills on AI-managed fields.** Sites with AI-suggested
 copy (marketplace listing wizards are the known case) can revert your
@@ -162,9 +186,9 @@ publish click. Never trust a single post-fill snapshot on such pages.
    dehydrate/rehydrate restores tab history but SPA form state dies
    (operator correction 2026-11-30 — an in-progress listing draft was
    lost to a verification restart). Same for tab grabs: don't
-   request_tab/new_tab into an operator's session without their explicit
-   say-so for that session. Daemon restarts are always safe (it owns no
-   browser handles).
+   request_tab/new_tab/claim into an operator's session without their
+   explicit say-so for that session. Daemon restarts are always safe (it
+   owns no browser handles).
 
 ## Known limitations (tell the operator, don't hide them)
 
@@ -179,6 +203,9 @@ publish click. Never trust a single post-fill snapshot on such pages.
   the same tab (one CDP client at a time).
 - **Actor is client-asserted** (`agent`) — per-agent identity mapping is
   pending (RFC-010).
+- **Grants AND claims don't survive a daemon restart** — the arbiter is
+  in-memory and a reconnect resets every tab to operator (operator pins
+  included). Re-check `tabs` after touching the daemon.
 - Ghost-tab guard pending: a request against a stale tab id may be
   accepted by the arbiter but not exist in the shell — `tabs` first, always.
 

@@ -15,6 +15,7 @@ const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
 const { Tabs } = require('./tabs.cjs');
 const { Bridge } = require('./bridge.cjs');
+const { notify } = require('./notify.cjs');
 const keymap = require('./keymap.cjs');
 
 function flag(name) {
@@ -151,6 +152,7 @@ async function main() {
   const bridge = new Bridge({
     socketPath: path.join(sessionDir, 'shell.sock'),
     tabs, log, sessionName, machine: os.hostname(),
+    notify,
   });
   bridge.start();
   globalThis.__terrariumBridge = bridge;
@@ -206,14 +208,21 @@ async function main() {
   // (send-before-subscribe race) — re-push once the chrome UI is live.
   win.webContents.on('did-finish-load', () => tabs.push());
   surface.ipc.handle('chrome:invoke', (_e, action, args) => {
-    // Operator control verbs from the tab UI (grant ✓ / commandeer): the
-    // shell applies them locally (state authority + single writer) and
-    // broadcasts control_changed so the daemon's arbiter mirror syncs.
+    // Operator control verbs from the tab UI (grant ✓ / commandeer /
+    // claim 📌 / unclaim): the shell applies them locally (state authority
+    // + single writer) and broadcasts control_changed so the daemon's
+    // arbiter mirror syncs.
     if (action === 'grant_tab') {
       return bridge.operatorControl(args.id, 'grant', args.reason);
     }
     if (action === 'commandeer_tab') {
       return bridge.operatorControl(args.id, 'commandeer', args.reason || 'operator took back');
+    }
+    if (action === 'claim_tab') {
+      return bridge.operatorControl(args.id, 'operator_claim', args.reason);
+    }
+    if (action === 'unclaim_tab') {
+      return bridge.operatorControl(args.id, 'operator_unclaim', args.reason);
     }
     return tabs.handle(action, args || {});
   });

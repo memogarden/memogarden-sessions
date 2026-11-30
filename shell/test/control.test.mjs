@@ -234,7 +234,115 @@ test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails l
 
 test('FACT_WHITELIST is exactly the §12.1 set', () => {
   assert.deepEqual([...FACT_WHITELIST].sort(), [
-    'agent_release', 'agent_request', 'dispatch_refused',
-    'operator_commandeer', 'operator_grant', 'transition_refused',
+    'agent_claim', 'agent_release', 'agent_request', 'dispatch_refused',
+    'operator_claim', 'operator_commandeer', 'operator_grant',
+    'operator_unclaim', 'transition_refused',
   ]);
+});
+
+// ---- claims (2026-11-30 slice): direct agent claim + operator pin ----
+
+test('claim: direct agent acquisition, operator side only in operator state', () => {
+  const t = transition('operator', 'claim', 'agent');
+  assert.equal(t.ok, true);
+  assert.equal(t.state, 'agent');
+  assert.equal(t.event, 'agent_claim');
+  // no self-grant over a pending request — that decision is the operator's
+  assert.equal(transition('pending', 'claim', 'agent').ok, false);
+  // the operator pin holds
+  assert.equal(transition('claimed', 'claim', 'agent').ok, false);
+  assert.equal(transition('agent', 'claim', 'agent').ok, false);
+});
+
+test('operator_claim pins (from pending it denies the request); unclaim frees', () => {
+  const pin = transition('operator', 'operator_claim', 'operator');
+  assert.equal(pin.ok, true);
+  assert.equal(pin.state, 'claimed');
+  assert.equal(pin.event, 'operator_claim');
+  const deny = transition('pending', 'operator_claim', 'operator');
+  assert.equal(deny.ok, true);
+  assert.equal(deny.state, 'claimed');
+  const free = transition('claimed', 'operator_unclaim', 'operator');
+  assert.equal(free.ok, true);
+  assert.equal(free.state, 'operator');
+  assert.equal(free.event, 'operator_unclaim');
+});
+
+test('claim/pin actor rules; claimed is not dispatchable or grantable', () => {
+  assert.equal(transition('operator', 'claim', 'operator').ok, false);
+  assert.equal(transition('operator', 'operator_claim', 'agent').ok, false);
+  assert.equal(transition('claimed', 'operator_unclaim', 'agent').ok, false);
+  assert.equal(canDispatch('claimed'), false);
+  assert.equal(transition('claimed', 'grant', 'operator').ok, false);
+});
+
+test('agent-actor control moves fire the notify hook; operator moves do not', () => {
+  const controls = new Map();
+  const notes = [];
+  const b = new Bridge({
+    socketPath: path.join(os.tmpdir(), 'terr-notify-' + process.pid + '.sock'),
+    tabs: fakeTabs(controls),
+    log: { emit: () => {} },
+    sessionName: 's',
+    machine: 'm',
+    notify: (summary, body, opts) => notes.push({ summary, body, opts }),
+  });
+  b.applyControl(1, 'request', 'agent', 'fill the form after your login', { broadcast: false });
+  b.applyControl(1, 'grant', 'operator', undefined, { broadcast: false });
+  b.applyControl(1, 'release', 'agent', undefined, { broadcast: false });
+  b.applyControl(1, 'operator_claim', 'operator', undefined, { broadcast: false });
+  b.applyControl(1, 'operator_unclaim', 'operator', undefined, { broadcast: false });
+  b.applyControl(1, 'claim', 'agent', 're-running the export', { broadcast: false });
+  assert.deepEqual(notes.map((n) => n.summary), [
+    'Terrarium: agent requests a tab',
+    'Terrarium: agent released a tab',
+    'Terrarium: agent claimed a tab',
+  ]);
+  assert.match(notes[0].body, /fill the form after your login/);
+  assert.equal(notes[0].opts.urgency, 'critical'); // the agent is blocked on the grant
+  assert.equal(notes[2].opts.urgency, 'normal');
+  assert.match(notes[2].body, /re-running the export/);
+});
+
+test('bridge over the socket: claim → dispatch opens; operator_claim pins it shut; unclaim reopens', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-claim-'));
+  const controls = new Map([[1, 'operator']]);
+  const log = new EventLog(tmp, 0, 's', 'm');
+  const b = startBridge(tmp, controls, log);
+  await new Promise((r) => setTimeout(r, 120));
+  const sock = net.connect(path.join(tmp, 'shell.sock'));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // direct claim: no request step, dispatch gate opens
+  const c = await req(sock, 'control', { tab: 1, action: 'claim', actor: 'agent', reason: 'fill it now' });
+  assert.equal(c.ok, true);
+  const f = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
+  assert.equal(f.ok, true);
+
+  // release, operator pins: dispatch + any agent acquisition refuse
+  await req(sock, 'control', { tab: 1, action: 'release', actor: 'agent' });
+  const pin = await req(sock, 'control', { tab: 1, action: 'operator_claim', actor: 'operator' });
+  assert.equal(pin.ok, true);
+  const f2 = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
+  assert.equal(f2.ok, false);
+  assert.match(f2.error, /claimed by the operator/);
+  const rq = await req(sock, 'control', { tab: 1, action: 'request', actor: 'agent' });
+  assert.equal(rq.ok, false);
+
+  // unclaim: the pin is gone, claim works again
+  const un = await req(sock, 'control', { tab: 1, action: 'operator_unclaim', actor: 'operator' });
+  assert.equal(un.ok, true);
+  const c2 = await req(sock, 'control', { tab: 1, action: 'claim', actor: 'agent' });
+  assert.equal(c2.ok, true);
+
+  // §12.1 facts landed (shell = single writer)
+  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const names = lines.map((r) => r.event);
+  for (const ev of ['agent_claim', 'agent_release', 'operator_claim', 'operator_unclaim']) {
+    assert.ok(names.includes(ev), ev + ' fact emitted');
+  }
+
+  sock.destroy();
+  b.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

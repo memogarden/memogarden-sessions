@@ -17,13 +17,16 @@ function render() {
     const el = document.createElement('div');
     el.className = 'tab' + (t.active ? ' active' : '')
       + (t.control === 'agent' ? ' agent-held' : '')
-      + (t.control === 'pending' ? ' pending-request' : '');
+      + (t.control === 'pending' ? ' pending-request' : '')
+      + (t.control === 'claimed' ? ' claimed' : '');
     // mouseover context (native tooltip): control state + the agent's reason
     el.title = t.control === 'agent'
       ? 'Held by agent' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (⬅ takes it back, reason required)'
       : t.control === 'pending'
         ? 'Agent requests control' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (✓ grants, from your side)'
-        : '';
+        : t.control === 'claimed'
+          ? 'Claimed by you — agents cannot request or claim it (📌 releases the claim)'
+          : '';
     el.onclick = () => window.terrarium.invoke('activate', { id: t.id });
 
     if (t.favicon) {
@@ -32,7 +35,9 @@ function render() {
       el.appendChild(i);
     }
     const label = document.createElement('span');
-    const tag = t.control === 'agent' ? '🤖 ' : t.control === 'pending' ? '🤖? ' : '';
+    const tag = t.control === 'agent' ? '🤖 '
+      : t.control === 'pending' ? '🤖? '
+      : t.control === 'claimed' ? '📌 ' : '';
     label.textContent = (t.loading ? '⏳ ' : '') + tag + (t.title || 'New tab');
     el.appendChild(label);
 
@@ -60,6 +65,22 @@ function render() {
         openCommandeer(t.id);
       };
       el.appendChild(c);
+    }
+
+    // unclaimed: 📌 claim — pin the tab against agent request/claim
+    // (grab-proof). claimed: the same slot toggles to release the claim.
+    if (t.control === 'operator' || t.control === 'claimed') {
+      const p = document.createElement('button');
+      p.className = 'ctl ' + (t.control === 'claimed' ? 'unclaim' : 'claim');
+      p.textContent = '📌';
+      p.title = t.control === 'claimed'
+        ? 'Release the claim — agents may request/claim this tab again'
+        : 'Claim this tab — agents can no longer request or claim it';
+      p.onclick = (e) => {
+        e.stopPropagation();
+        window.terrarium.invoke(t.control === 'claimed' ? 'unclaim_tab' : 'claim_tab', { id: t.id });
+      };
+      el.appendChild(p);
     }
 
     const x = document.createElement('button');

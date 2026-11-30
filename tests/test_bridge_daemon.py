@@ -13,6 +13,7 @@ import subprocess
 
 from memogarden_sessions.bridge_daemon import (
     AGENT,
+    CLAIMED,
     OPERATOR,
     PENDING,
     TRANSITIONS,
@@ -502,6 +503,156 @@ def test_request_tab_without_wait_stays_nonblocking(tmp_path):
                 "session": "x", "tab": 1, "actor": "agent"}})
             assert res == {"ok": True, "state": PENDING, "tab": 1}
             assert d._waiters == {}
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+# ------------------------------------------------- claims (2026-11-30 slice)
+
+
+def test_claim_direct_and_pin_refusals(tmp_path):
+    """claim: the agent takes an UNCLAIMED tab immediately (no grant
+    round-trip). Refused from claimed (the operator pin holds) and from
+    pending (a self-grant would bypass the operator's decision)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            res = await d.handle({"verb": "claim", "params": {
+                "session": "x", "tab": 1, "actor": "agent",
+                "reason": "fill the form now"}})
+            assert res == {"ok": True, "state": AGENT, "tab": 1}
+            assert d.arbiter.check("x", 1) == AGENT
+            sent = [r["params"] for r in fake.requests if r["verb"] == "control"]
+            assert [c["action"] for c in sent] == ["claim"]
+
+            # release, operator pins: both agent acquisition verbs refuse
+            await d.handle({"verb": "release",
+                            "params": {"session": "x", "tab": 1, "actor": "agent"}})
+            res = await d.handle({"verb": "operator_claim",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == CLAIMED
+            for verb in ("claim", "request_tab"):
+                try:
+                    await d.handle({"verb": verb, "params": {
+                        "session": "x", "tab": 1, "actor": "agent"}})
+                    raise AssertionError(f"{verb} on an operator-claimed tab should refuse")
+                except RuntimeError as e:
+                    assert "claimed" in str(e)
+
+            # unclaim frees the tab; claim works again
+            res = await d.handle({"verb": "operator_unclaim",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == OPERATOR
+            res = await d.handle({"verb": "claim", "params": {
+                "session": "x", "tab": 1, "actor": "agent"}})
+            assert res["state"] == AGENT
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_claim_refused_while_request_pending(tmp_path):
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "request_tab",
+                            "params": {"session": "x", "tab": 1, "actor": "agent"}})
+            try:
+                await d.handle({"verb": "claim",
+                                "params": {"session": "x", "tab": 1, "actor": "agent"}})
+                raise AssertionError("claim from pending should refuse (no self-grant)")
+            except RuntimeError as e:
+                assert "requires operator" in str(e)
+            assert d.arbiter.check("x", 1) == PENDING
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_operator_claim_denies_pending_request(tmp_path):
+    """Pinning from PENDING is the request DENIAL: the blocked agent's
+    waiter resolves with an error instead of hanging until timeout."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            res = await d.handle({"verb": "operator_claim",
+                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            assert res["state"] == CLAIMED
+            try:
+                await asyncio.wait_for(task, 2)
+                raise AssertionError("denied request should raise")
+            except RuntimeError as e:
+                assert "denied" in str(e)
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_operator_claim_denies_via_tab_ui_broadcast(tmp_path):
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await asyncio.sleep(0.05)
+            conn._handle_event({"type": "event", "event": "control_changed",
+                                "tab": 1, "state": CLAIMED, "action": "operator_claim",
+                                "actor": "operator"})
+            try:
+                await asyncio.wait_for(task, 2)
+                raise AssertionError("denied request should raise")
+            except RuntimeError as e:
+                assert "denied" in str(e)
+            assert d.arbiter.check("x", 1) == CLAIMED
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_claim_actor_rules_and_holder_refusal_message(tmp_path):
+    """Agent attempting the operator pin refuses (mover rule); dispatch
+    into a claimed tab carries the holder-shaped reason."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "operator_claim",
+                            "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await d.handle({"verb": "fill", "params": {
+                    "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
+                raise AssertionError("fill should have been refused")
+            except RuntimeError as e:
+                assert "claimed by the operator" in str(e)
+            try:
+                await d.handle({"verb": "operator_claim",
+                                "params": {"session": "x", "tab": 2, "actor": "agent"}})
+                raise AssertionError("agent operator_claim should refuse")
+            except RuntimeError as e:
+                assert "operator move" in str(e)
         finally:
             await conn.close()
             await fake.stop()
