@@ -42,6 +42,9 @@ if (!sessionName || !root) {
 const sessionDir = path.join(root, sessionName);
 
 surface.app.setUserData(path.join(sessionDir, 'profile'));
+// UA-sniffing sites (WhatsApp Web's "Chrome 100+" gate, live 2026-11-30)
+// reject the Electron UA tokens — present as plain Chrome instead.
+surface.app.presentAsChrome();
 
 // Browser behavior: links arriving via xdg-open while this session is
 // already open forward to the RUNNING instance as a new tab (per-session

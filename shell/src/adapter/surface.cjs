@@ -7,12 +7,19 @@
 
 const electron = require('electron');
 const { app, BrowserWindow, WebContentsView, session, ipcMain, Menu } = electron;
+const { plainChromeUa } = require('../ua.cjs');
 
 module.exports = {
   electron,
 
   app: {
     setUserData(p) { app.setPath('userData', p); },
+    // Present as plain Chrome to UA-sniffing sites (why: ua.cjs). Sets
+    // app.userAgentFallback — the default for every session unless one
+    // explicitly setUserAgent()s. Call before any session exists.
+    presentAsChrome() {
+      app.userAgentFallback = plainChromeUa(app.userAgentFallback);
+    },
     userDataPath() { return app.getPath('userData'); },
     homePath() { return app.getPath('home'); },
     whenReady() { return app.whenReady(); },
