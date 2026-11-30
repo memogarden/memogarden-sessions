@@ -34,6 +34,10 @@ construction*. Always say WHY:
 operator's tab UI (hover + grant flow) **and stays on the held banner**
 while they watch you work. "Because I want to" is noise.
 
+**The one exception:** tabs you CREATE (`new_tab`) are born agent-held by
+design — no grant round-trip. Still say why: `reason` lands on the held
+banner, and the operator can commandeer any time.
+
 **Never dispatch into a tab you don't hold.** The gated verbs refuse it at
 two layers (daemon arbiter + shell) — the refusals are facts, not
 suggestions. An unclaimed fill invites operator/other-agent nudges that
@@ -49,6 +53,7 @@ truncates nothing anymore, but the Python surface is the complete one).
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
 | `tabs` | session | no | list tabs (id, control state, url). **Always run first** — ids renumber across session restarts |
+| `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (the one exception to request-and-yield): no grant round-trip; `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https). Run `tabs` after: you need the new id, and ids renumber |
 | `request_tab` | session tab [reason] [wait=300] | — | ask for control → **BLOCKS until the grant lands** (either grant path: tab-UI ✓ or `terrarium grant`). No polling needed. Overtaken (commandeer/tab close) → error; timeout → request stays pending. `wait=0` = legacy immediate reply |
 | `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
 | `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |

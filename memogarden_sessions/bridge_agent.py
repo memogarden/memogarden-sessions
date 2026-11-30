@@ -85,6 +85,23 @@ class BridgeAgent:
     def release(self, session: str, tab: int) -> dict:
         return self._call("release", session=session, tab=tab)
 
+    # ---- tab creation (born agent-held) ----
+
+    def new_tab(self, session: str, url: str | None = None,
+                reason: str | None = None) -> dict:
+        """Open a NEW tab in an existing session. Agent-created tabs are
+        born agent-held — the one exception to request-and-yield (the
+        composition-era design rule): no grant round-trip. Pass `reason`:
+        it shows on the operator's held banner. Returns {'tab': <id>,
+        'control': 'agent'}; ids renumber across session restarts — run
+        `tabs` after."""
+        params: dict = {}
+        if url:
+            params["url"] = url
+        if reason:
+            params["reason"] = reason
+        return self._call("new_tab", session=session, **params)
+
     # ---- gated dispatch (refused unless the tab is agent-held) ----
 
     def fill(self, session: str, tab: int, target: str, value: str) -> dict:
@@ -140,6 +157,10 @@ if __name__ == "__main__":
                                        args[2] if len(args) > 2 else None, wait=0)))
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
+    elif verb == "new_tab":
+        # new_tab [session] [url] [reason]
+        print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
+                                   args[2] if len(args) > 2 else None)))
     elif verb == "snapshot":
         res = a.snapshot(session, int(args[1]))
         # FULL JSON — the old [:4000] slice cut mid-object and produced
@@ -169,7 +190,7 @@ if __name__ == "__main__":
         paths = args[3].split(",")
         print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
     else:
-        print("verbs: tabs|request_tab|release|snapshot|content|fill|click|"
-              "navigate|press_key|set_files [session] [tab] ...",
+        print("verbs: tabs|new_tab|request_tab|release|snapshot|content|fill|"
+              "click|navigate|press_key|set_files [session] [tab] ...",
               file=sys.stderr)
         sys.exit(1)

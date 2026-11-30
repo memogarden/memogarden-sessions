@@ -49,6 +49,7 @@ function fakeTabs(controls) {
     controlOf: (id) => controls.get(id) || 'operator',
     setControl: (id, st) => controls.set(id, st),
     gate: () => {},
+    create: (url) => { calls.push(['create', url]); return 9; },
     list: () => ({ tabs: [{ id: 1, title: 'T', control: controls.get(1) || 'operator' }], activeId: 1, session: 's' }),
     resetControls: () => controls.clear(),
     snapshot: async (tab) => ({ title: 'T', entries: [{ ref: 'e1', tag: 'a', name: 'link' }] }),
@@ -181,6 +182,50 @@ test('operatorControl: UI-initiated grant/commandeer — local transition, fact,
   catch (e) { assert.match(e.message, /requires pending/); }
   const lines3 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(lines3.some((r) => r.event === 'transition_refused'));
+
+  sock.destroy();
+  b.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails loudly', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-newtab-'));
+  const controls = new Map([[1, 'operator']]);
+  const log = new EventLog(tmp, 0, 's', 'm');
+  const b = startBridge(tmp, controls, log);
+  await new Promise((r) => setTimeout(r, 120));
+  const sock = net.connect(path.join(tmp, 'shell.sock'));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // bare host gets a scheme (omnibox semantics); the tab is born
+  // agent-held with the reason carried for the held banner
+  const r = await req(sock, 'new_tab', { url: 'example.com/pricing', actor: 'agent', reason: 'compare plans' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.result, { tab: 9, control: 'agent' });
+  assert.deepEqual(b.tabs.calls.find((c) => c[0] === 'create'), ['create', 'https://example.com/pricing']);
+  assert.equal(controls.get(9), 'agent');
+  let lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const opened = lines.find((x) => x.event === 'tab_opened');
+  assert.ok(opened, 'tab_opened fact emitted');
+  assert.equal(opened.tab, 9);
+  assert.equal(opened.actor, 'agent');
+  assert.equal(opened.born, 'agent');
+  assert.equal(opened.reason, 'compare plans');
+  assert.equal(opened.session, 's');
+  assert.equal(opened.machine, 'm');
+
+  // unparseable URL → honest error, no tab created
+  const bad = await req(sock, 'new_tab', { url: '   ', actor: 'agent' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /cannot parse URL/);
+  assert.equal(b.tabs.calls.filter((c) => c[0] === 'create').length, 1);
+
+  // bare new_tab (no url) → blank tab, still born agent-held
+  const bare = await req(sock, 'new_tab', { actor: 'agent' });
+  assert.equal(bare.ok, true);
+  assert.deepEqual(bare.result, { tab: 9, control: 'agent' });
+  assert.deepEqual(b.tabs.calls[1], ['create', null]);
+  assert.equal(controls.get(9), 'agent');
 
   sock.destroy();
   b.close();

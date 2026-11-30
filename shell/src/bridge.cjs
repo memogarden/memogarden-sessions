@@ -15,6 +15,7 @@
 const fs = require('fs');
 const net = require('net');
 const { transition, canDispatch } = require('./control.cjs');
+const { toURL } = require('./urlnorm.cjs');
 
 // Timeouts are per-verb and page-bound verbs race the clock (a hung
 // renderer must never wedge the bridge; a late result is discarded —
@@ -23,6 +24,7 @@ const VERB_TIMEOUT_MS = {
   snapshot: 10000, content: 10000, fill: 10000, click: 10000,
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
   press_key: 5000, set_files: 20000, // CDP round-trips per file
+  new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
 };
 function withTimeout(p, ms, label) {
   return Promise.race([
@@ -115,6 +117,24 @@ class Bridge {
   async route(verb, params) {
     switch (verb) {
       case 'tabs': return this.tabs.list();
+      case 'new_tab': {
+        // Agent-created tabs are BORN AGENT-HELD (composition-era design
+        // rule carried into the shell era): no grant round-trip. The
+        // daemon mirrors its arbiter from the returned id; the operator
+        // sees the held banner + reason and can commandeer as always.
+        const url = params.url ? toURL(params.url) : null;
+        if (params.url && !url) {
+          throw new Error('cannot parse URL: ' + String(params.url).slice(0, 120));
+        }
+        const id = this.tabs.create(url);
+        this.tabs.setControl(id, 'agent', params.reason);
+        this.log.emit('tab_opened', {
+          tab: id, actor: 'agent', born: 'agent',
+          url: url || undefined, reason: params.reason || undefined,
+          session: this.sessionName, machine: this.machine,
+        });
+        return { tab: id, control: 'agent' };
+      }
       case 'snapshot': return withTimeout(this.tabs.snapshot(params.tab), VERB_TIMEOUT_MS.snapshot, 'snapshot');
       case 'content': return { text: await withTimeout(this.tabs.content(params.tab), VERB_TIMEOUT_MS.content, 'content') };
       case 'fill': {

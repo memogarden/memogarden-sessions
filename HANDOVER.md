@@ -7,6 +7,35 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Agent new_tab slice (2026-11-30, feat/agent-new-tab)
+
+Operator ask ("CLI surface for agents to open new tabs/sessions"): the
+shell-era agent surface had no tab-creation verb — `new_tab` existed only
+in the composition-stage stack (`agent_client.py` + `daemon.py`, legacy
+CDP era). Carried the design rule over: **agent-created tabs are born
+agent-held**.
+
+- **`bridge_agent` CLI**: `new_tab [session] [url] [reason]` (and
+  `BridgeAgent.new_tab`). No grant round-trip; `reason` shows on the held
+  banner. `url` optional, omnibox semantics via urlnorm `toURL` (bare
+  hosts → https); an unparseable URL fails honestly with NO tab created.
+  Returns `{"tab": <id>, "control": "agent"}` — run `tabs` after.
+- **Daemon**: proxies to the shell, mirrors the arbiter from the returned
+  id — the dispatch gates open immediately (still armed: `tab_closed`
+  events drop the mirror entry as before).
+- **Shell**: `bridge.cjs` route `new_tab` — `tabs.create()` +
+  `setControl('agent', reason)` + a `tab_opened` custody fact. Drains as
+  a generic `SessionEvent` fact (importer envelope-as-data — no importer
+  change).
+- New SESSIONS were already agent-reachable (`terrarium begin`, the JS
+  CLI); this slice is the tab half.
+- Tests: `test_bridge_daemon.py::test_new_tab_born_agent_held` (daemon
+  mirror through the fake shell) + the `new_tab` bridge test in
+  `shell/test/control.test.mjs` (born-held, fact, bad-URL refusal).
+- Deploy: pkgrel bump + makepkg (re-clones main) + `pacman -U` + daemon
+  restart + shell restart — a stale running shell just answers
+  "unknown verb new_tab" until restarted (same for the daemon side).
+
 ## Scope-picker slice (2026-11-30, feat/begin-scope-picker)
 
 Operator-requested GUI surface for scope-at-birth ("terrarium: what's my
