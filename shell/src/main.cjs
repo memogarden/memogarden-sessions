@@ -234,7 +234,13 @@ async function main() {
       // the operator's screencast: the prompt flashed and vanished). The
       // main process opens it only after the flip, so nothing steals
       // focus back from it.
-      try { focusChromeView(); win.webContents.send('chrome:grab-note', args.id); } catch {}
+      // The note prompt only has a recipient when the take-over PREEMPTED
+      // an agent — acquiring an open tab has nobody to address, so no
+      // "reason → agent" field (operator report 2026-11-30: it appeared
+      // even on plain open-tab use).
+      if (res.outcome === 'preempt') {
+        try { focusChromeView(); win.webContents.send('chrome:grab-note', args.id); } catch {}
+      }
       return res;
     }
     if (action === 'release_tab') {
