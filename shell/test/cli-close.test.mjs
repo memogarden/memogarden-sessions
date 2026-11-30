@@ -22,7 +22,15 @@ try {
   const created = spawnSync(process.execPath, ['bin/terrarium.js', 'create', NAME, '--root', root], { cwd: shellDir, encoding: 'utf8' });
   assert.equal(created.status, 0, 'create failed: ' + created.stderr);
 
-  const electronPath = require('electron');
+  // electron lives in dependencies but only materializes via `npm ci` in
+  // shell/ — checkouts without node_modules skip cleanly (issue #8).
+  let electronPath;
+  try {
+    electronPath = require('electron');
+  } catch {
+    console.log('CLI-CLOSE SKIP: electron not installed — run `npm ci` in shell/');
+    process.exit(0);
+  }
   const child = spawn(electronPath, [shellDir, '--mg-session', NAME, '--mg-root', root], { stdio: 'ignore', detached: true });
   child.unref();
 
