@@ -85,14 +85,15 @@ function reveal(win, focus = true) {
   // tokens): honored → raise; denied → the window is marked
   // demands-attention and the taskbar flashes. Either way there is a
   // visible signal — never a silent background tab.
-  // Issue #3: --mg-background boots (agent-driven unparks) show the window
-  // WITHOUT taking keyboard/cursor focus — showInactive() keeps the window
-  // visible (the compositor may still mark it demands-attention) but never
-  // takes keyboard/cursor focus. Presence stays signaled; only focus theft
-  // is banned (operator refinement 2026-11-30). Operator-initiated
-  // second-instance forwards keep default reveal() — focused (below).
+  // Issue #3 v2 (operator live-check 2026-11-30): showInactive() still
+  // RAISES the window to the top of the stacking order — "it popped up in
+  // front of ZCode". The Firefox taskbar-flash model wants the window to
+  // never appear over the operator's current window: MINIMIZE it. A
+  // minimized window keeps its taskbar entry (the presence signal, one
+  // click away) but never overlays the operator's work. Paired with
+  // backgroundThrottling:false so SPA timers keep ticking while minimized.
   try {
-    if (!focus) { win.showInactive(); }
+    if (!focus) { win.minimize(); }
     else { win.show(); win.focus(); }
   } catch {}
 }
@@ -166,6 +167,10 @@ async function main() {
       preload: path.join(__dirname, 'chrome-preload.cjs'),
       sandbox: true,
       contextIsolation: true,
+      // Issue #3: background boots minimize the window — keep SPA timers
+      // (websocket heartbeats, lazy-load scroll handlers) running at full
+      // rate so agent-driven ingestion sees a live DOM while minimized.
+      backgroundThrottling: !backgroundOpen,
     },
   });
 
