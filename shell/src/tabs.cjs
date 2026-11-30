@@ -39,6 +39,10 @@ class Tabs {
     this.shield = null; // fencing shield view over the ACTIVE agent-held tab (syncShield)
     this._shieldReason = null;
     this.closedStack = []; // serialized tabs, newest first (Ctrl+Shift+T reopen; in-memory v0 — dies with the shell)
+    // Optional hook (main wires it to the bridge): tab closures reach the
+    // daemon as tab_closed events (arbiter mirror entry dropped, queued
+    // agent uses resolve) — see bridge.cjs close_tab + main.cjs wiring.
+    this.onTabClosed = null;
     this.nextId = 1;
     this.activeId = null;
     win.on('resize', () => this.layout());
@@ -158,6 +162,7 @@ class Tabs {
     try { t.view.webContents.close(); } catch {}
     this.views.delete(id);
     this.controls.delete(id);
+    try { if (this.onTabClosed) this.onTabClosed(id); } catch {}
     if (this.activeId === id) {
       const ids = [...this.views.keys()];
       if (ids.length) this.activate(ids[ids.length - 1]);

@@ -167,6 +167,11 @@ async function main() {
   });
   bridge.start();
   globalThis.__terrariumBridge = bridge;
+  // Tab closures reach the daemon as tab_closed events: its arbiter drops
+  // the mirror entry and a queued agent use resolves ("tab closed before
+  // the handover") instead of hanging until bridge loss. The daemon's
+  // handler existed since slice 3a — this is its missing emitter (#1).
+  tabs.onTabClosed = (id) => bridge.broadcast({ type: 'event', event: 'tab_closed', tab: id });
 
   custody.attach(
     surface.session.partition('persist:main'),

@@ -227,6 +227,8 @@ class FakeShell:
                         res["result"] = {"ok": True, "len": 1}
                     elif frame["verb"] == "new_tab":
                         res["result"] = {"tab": 7, "control": "agent"}
+                    elif frame["verb"] == "close_tab":
+                        res["result"] = {"ok": True}
                     writer.write(encode_frame(res))
                     await writer.drain()
             writer.close()
@@ -345,6 +347,70 @@ def test_new_tab_born_agent_held(tmp_path):
             await fake.stop()
 
     asyncio.run(main())
+
+
+def test_close_tab_agent_held_only(tmp_path):
+    """close_tab (issue #1): proxied only when the agent HOLDS the tab;
+    refused on open and operator-held tabs (dispatch_refused fact, daemon
+    layer + shell layer), and the shell's tab_closed event drops the
+    arbiter entry so nothing goes stale."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+    facts: list[tuple[str, str, dict]] = []
+
+    async def emit(session, event, fields):
+        facts.append((session, event, fields))
+
+    async def main():
+        d.arbiter.bind(emit)
+        await fake.start()
+        try:
+            # open tab → refused (the operator's browsing is theirs)
+            try:
+                await d.handle({"verb": "close_tab", "params": {
+                    "session": "x", "tab": 1, "actor": "agent"}})
+                raise AssertionError("open-tab close should refuse")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+                assert "held by the agent" not in str(e)
+
+            # operator holds → refused with the holder-shaped reason
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await d.handle({"verb": "close_tab", "params": {
+                    "session": "x", "tab": 1, "actor": "agent"}})
+                raise AssertionError("operator-held close should refuse")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+                assert "held by the operator" in str(e)
+
+            # the agent queues, then the release hands the tab over →
+            # the agent holds → close is proxied
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 0}})
+            await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "close_tab", "params": {
+                "session": "x", "tab": 1, "actor": "agent"}})
+            assert res == {"ok": True}
+            sent = [r for r in fake.requests if r["verb"] == "close_tab"]
+            assert len(sent) == 1 and sent[0]["params"]["tab"] == 1
+
+            # the (real shell now broadcasts) tab_closed event drops the
+            # arbiter mirror entry — nothing stale survives the close
+            conn._handle_event({"event": "tab_closed", "tab": 1})
+            assert ("x", 1) not in d.arbiter.tabs
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+    # daemon-layer refusals ride emit-fact to the shell (the custody log;
+    # fields nest under params.fields)
+    refused = [r for r in fake.requests if r["verb"] == "emit-fact"
+               and r["params"]["event"] == "dispatch_refused"
+               and r["params"]["fields"]["verb"] == "close_tab"]
+    assert len(refused) == 2, "both daemon-layer refusals emitted the fact"
 
 
 def test_note_routes_to_shell(tmp_path):

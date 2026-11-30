@@ -75,9 +75,10 @@ on operator-held tabs** — the refusals (`dispatch_refused`,
 
 ## Verbs
 
-`PYTHONPATH=<sessions-checkout> python3 -m memogarden_sessions.bridge_agent <verb> …`
-(or import `BridgeAgent` — same shape; the import is preferred: the CLI
-truncates nothing anymore, but the Python surface is the complete one).
+`PYTHONPATH=<sessions-checkout> ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_agent <verb> …`
+(or import `BridgeAgent` with the same interpreter/PYTHONPATH — the
+import is preferred: the CLI truncates nothing anymore, but the Python
+surface is the complete one).
 
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
@@ -85,6 +86,7 @@ truncates nothing anymore, but the Python surface is the complete one).
 | `use` | session tab [reason] [wait] | — | exclusive use: open → yours now (operator pinged); operator-held → **queues and BLOCKS until their release** (default `wait=None` = no timeout; `wait=N` withdraws after N s; `wait=0` queue-and-return). Overtaken by their take-over or tab close → error; re-`use` to re-queue |
 | `release` | session tab | — | let go → open. While only queued: withdraws your ask |
 | `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (a `use` at birth); `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https). Run `tabs` after: you need the new id, and ids renumber |
+| `close_tab` | session tab | — | close a tab YOU hold — the tidy-up half of `new_tab`; scratch tabs don't linger. Refused on open and operator-held tabs (the operator's browsing is theirs) |
 | `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
 | `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |
 | `fill` | session tab ref value | dispatch | set a field via the native value setter (React controlled inputs commit; fires input/change). Allowed on open + agent-held; refused on operator-held |

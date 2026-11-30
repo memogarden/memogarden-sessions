@@ -391,6 +391,33 @@ try {
   assert.equal(chk.checked, true, 'snapshot exposes checked after the click');
   console.log('  snapshot selection state ok: pressed + checked verifiable');
 
+  // agent close_tab (#1): the tidy-up half of new_tab — refused while the
+  // operator holds (and on open tabs), fine on the agent's own held tab
+  const ct = await app.evaluate(async () => {
+    const b = globalThis.__terrariumBridge, tabs = globalThis.__terrariumTabs;
+    const id = tabs.activeId; // agent-held here (post-handover)
+    // a scratch tab (born agent-held) opens + closes cleanly
+    const nt2 = await b.route('new_tab', { url: 'file:///nonexistent-close-me' });
+    const before = tabs.views.size;
+    const done = await b.route('close_tab', { tab: nt2.tab });
+    // tabs.close activates the LAST-inserted tab (pre-existing parity nit;
+    // close-activation policy = future pass) — put the operator's viewing
+    // tab back so the close side effect doesn't move their view
+    tabs.activate(id);
+    // operator briefly holds the active tab → close refused → handback
+    b.operatorControl(id, 'use', 'smoke close-refusal');
+    let refusal = null;
+    try { await b.route('close_tab', { tab: id }); } catch (e) { refusal = String(e.message || e); }
+    b.operatorControl(id, 'release'); // handback → agent again
+    return { before, done, refusal, after: tabs.views.size, stillActive: tabs.activeId === id };
+  });
+  assert.equal(ct.stillActive, true, 'activation restored after the scratch close');
+  assert.equal(ct.done.ok, true, 'agent closed its own held tab');
+  assert.equal(ct.after, ct.before - 1, 'scratch tab gone');
+  assert.match(ct.refusal, /held by the operator/, 'close refused on operator-held');
+  assert.match(ct.refusal, /agents close only agent-held/, 'refusal names the rule');
+  console.log('  close_tab ok: own tab closed, operator-held refused');
+
   // agent releases the held tab before close (letgo → open) — the tab is
   // operator-less and agent-less for a clean manifest
   const letgo = await app.evaluate(() =>
