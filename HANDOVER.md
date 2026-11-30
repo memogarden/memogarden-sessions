@@ -7,7 +7,7 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
-## Issue sweep, 2026-11-30 evening (7 PRs merged to main; NOTHING INSTALLED — 0.1.0-12 still live)
+## Issue sweep, 2026-11-30 evening (7 PRs merged to main; **0.1.0-13 INSTALLED ~23:15 +08** — pkgrel bump 158e4d5 in sysadmin, sudo-gate tap; bridge daemon restarted onto the sweep python code, default session undisturbed, daemon→shell verified)
 
 The full open-issue board was drained + fixed in one pass (one squash PR
 per issue; ISSUES.md retired to a pointer, GitHub issues are the tracker):
@@ -38,11 +38,14 @@ tab (pre-existing parity nit — an agent closing a background scratch tab
 can move the operator's active tab; the smoke re-activates around it).
 Close-activation policy = candidate for a future pass.
 
-**Deploy state**: all 7 PRs are main-only — the installed 0.1.0-12
-binary and the running daemon predate them. Shell fixes go live at the
-next makepkg build + install (FIDO tap) or sudo-cp + session restart;
-daemon/agent-client fixes go live at the next daemon restart (browser
-restart — batch with a natural boundary). Verification green at merge:
+**Deploy state (RESOLVED same evening)**: 0.1.0-13 built from main
+(b3a768f) and installed via the sudo-gate pacman -U flow; the bridge
+daemon was restarted onto the sweep python (zero holds/queues at
+restart — the daemon owns no browser handles, the running `default`
+session kept its WhatsApp tab and state). Everything in this sweep is
+LIVE except behavior inside already-open tabs' pages (a session
+rehydrate picks up nothing new — the shell files are already the new
+ones at next boot). Verification green at merge:
 npm test 73/73, python 48/48, SMOKE PASS per PR. Next-session verb
 queue: #2 query, #3 background open, #4 wait_for, #18 screenshot.
 
