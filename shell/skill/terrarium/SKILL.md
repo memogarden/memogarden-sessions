@@ -220,8 +220,8 @@ publish click. Never trust a single post-fill snapshot on such pages.
 ## Harness installation (this file is the template)
 
 - Source of truth: `<memogarden-sessions>/shell/skill/terrarium/SKILL.md`.
-- Packaged copy: `/usr/lib/terrarium/skill/SKILL.md` (`terrarium skill`
-  prints the path).
+- Packaged copy: `/usr/lib/terrarium/skill/terrarium/SKILL.md`
+  (`terrarium skill` prints the path — note the nested `terrarium/` dir).
 - Harnesses install by **symlink** (stays current with the repo — no sync
   step). ZCode: `ln -s <repo>/shell/skill/terrarium ~/.zcode/skills/terrarium`
   and the same under `~/.agents/skills/`. Copy instead if your harness

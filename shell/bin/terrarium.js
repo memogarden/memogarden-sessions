@@ -15,8 +15,15 @@ let ROOT = process.env.MEMOGARDEN_SESSIONS_ROOT
 function usage() {
   console.log(`terrarium — the memogarden-sessions session shell
 
-  create <name>            new session (profile/, custody dirs, manifest)
-  open <name> [url]        open the session in Terrarium (returns immediately)
+  create <name> [--keep]   new session (profile/, custody dirs, manifest);
+                           --keep opts out of cull --expired sweeps
+                           (provider sessions whose login lives in the
+                           profile — RFC-016)
+  open <name> [url] [--background]
+                           open the session in Terrarium (returns
+                           immediately); --background shows the window
+                           WITHOUT taking focus (agent-driven unparks;
+                           presence stays signaled via the compositor)
   close <name>             SIGTERM the shell; waits for graceful save
   list                     sessions in the root
   items <name> [--out F]   render the memogarden items this session would drain
@@ -27,7 +34,7 @@ function usage() {
 
   Lifecycle (session-per-task — RFC-013 §SESSION CONFIG):
   begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
-                        [--pick-scope]
+                        [--keep] [--background] [--pick-scope]
                         create + open a fresh session (auto-name
                         s-<YYYYMMDDHHMMSS> UTC, stdout = JSON summary);
                         --task/--scope stamp the manifest (the drain turns
@@ -83,7 +90,7 @@ function die(msg) { console.error('terrarium: ' + msg); process.exit(1); }
 // --leading value dies too (`begin --task` must not silently skip the task).
 function parseFlags(rest, allowed) {
   const flags = {}; const positional = [];
-  const BOOL = new Set(['no-open', 'yes', 'force', 'clear', 'pick-scope']);
+  const BOOL = new Set(['no-open', 'yes', 'force', 'clear', 'pick-scope', 'keep', 'background']);
   for (let i = 0; i < rest.length; i++) {
     if (rest[i].startsWith('--')) {
       const key = rest[i].slice(2);
@@ -236,6 +243,9 @@ function cullExpired(flags) {
     try { if (!fs.statSync(path.join(ROOT, name)).isDirectory()) continue; } catch { continue; }
     const m = readManifest(path.join(ROOT, name));
     if (!m || m.state !== 'dehydrated') continue; // open/culled never sweep
+    if (m.keep) continue; // keep-flagged sessions never sweep (RFC-016 §5 —
+                          // the profile IS the login; sweeping it destroys
+                          // the WhatsApp linked-device login)
     const closed = m.last_closed_at ? Date.parse(m.last_closed_at) : NaN;
     if (!Number.isFinite(closed) || closed > cutoff) continue; // can't date it → don't cull it
     if (cullOne(name, flags, true)) n++;
@@ -292,6 +302,12 @@ const cmds = {
     if (!name) return usage();
     const d = sdir(name);
     if (fs.existsSync(d)) die('session exists: ' + name);
+    // --keep: the session opts out of `cull --expired` sweeps (RFC-016 §5 —
+    // a provider session whose login lives in the profile must never be
+    // swept; the sweep destroys the profile and the WhatsApp linked-device
+    // login with it).
+    const rest = Array.isArray(opts) ? opts : [];
+    const keep = Array.isArray(opts) ? rest.includes('--keep') : !!(opts && opts.keep);
     for (const sub of ['profile', 'downloads', 'screenshots']) {
       fs.mkdirSync(path.join(d, sub), { recursive: true });
     }
@@ -307,8 +323,9 @@ const cmds = {
       tabs: [],
       scope: null,
       task: null,
+      keep: keep ? true : null,
     });
-    (opts && opts.quiet ? console.error : console.log)('created ' + d);
+    (opts && !Array.isArray(opts) && opts.quiet ? console.error : console.log)('created ' + d);
   },
 
   // BEGIN — the session-per-task entry point: create (+task/scope stamps)
@@ -324,7 +341,7 @@ const cmds = {
     // parse the full span.
     const { flags, positional } = parseFlags(
       [name, ...(rest || [])].filter((a) => a !== undefined),
-      new Set(['name', 'url', 'task', 'scope']));
+      new Set(['name', 'url', 'task', 'scope', 'keep', 'background']));
     let sessionName = flags.name || positional[0];
     if (!sessionName) {
       const base = 's-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
@@ -354,13 +371,13 @@ const cmds = {
         if (!scope || scope.length > 200) die('picked scope must be a non-empty label (≤200 chars)');
       }
     }
-    cmds.create(sessionName, { quiet: true });
+    cmds.create(sessionName, { quiet: true, keep: !!flags['keep'] });
     const m = readManifest(d);
     if (taskUid) m.task = { source: 'tada', source_id: taskUid, url: flags.task };
     if (scope) m.scope = scope;
     writeManifest(d, m);
     if (!flags['no-open']) {
-      cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true });
+      cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true, background: !!flags['background'] });
       // The shell flips the manifest to open asynchronously (~1s after
       // spawn); give it a moment so the summary reports reality instead
       // of the spawn race (found live 2026-11-29: summary said
@@ -451,8 +468,19 @@ const cmds = {
     const electronPath = (() => {
       try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; }
     })();
+    // --background (issue #3): agent-driven opens must not steal the
+    // operator's focus — the shell shows the window without taking focus
+    // (showInactive; presence stays signaled via the compositor).
+    // Flags ride WITH the url: strip them so restArr[0] stays the
+    // positional url even for `open <name> --background <url>` (#3
+    // lookover — '--background' was winning the --mg-url slot and the
+    // real url was dropped).
+    const restArr = (Array.isArray(rest) ? rest : (rest || [])).filter((a) => a !== '--background');
+    const background = Array.isArray(opts) ? false : !!(opts && opts.background)
+      || (Array.isArray(rest) ? rest : (rest || [])).includes('--background');
     const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=terrarium'];
-    if (rest[0]) args.push('--mg-url', rest[0]);
+    if (background) args.push('--mg-background');
+    if (restArr[0]) args.push('--mg-url', restArr[0]);
     const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
     child.unref();
     say((forwarding ? 'forwarded to ' : 'opening ') + name
