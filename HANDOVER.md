@@ -7,6 +7,49 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Scope-picker slice (2026-11-30, feat/begin-scope-picker)
+
+Operator-requested GUI surface for scope-at-birth ("terrarium: what's my
+surface for beginning a new session in a specific scope?"). Until now only
+the CLI could stamp scope at birth — the desktop action and Ctrl+N both ran
+bare `begin` (→ triage). Chrome's pick-a-profile dialog, translated:
+
+- **Desktop action "Begin New Scoped Session"** (`terrarium.desktop`) →
+  `terrarium begin --pick-scope` → the CLI spawns **`src/picker.cjs`**, a
+  standalone Electron entry (requires the seam adapter, no electron
+  directly — seam test scans it), as a SYNCHRONOUS child before any session
+  dir is created. Cancel/failure/crash → `die()` (exit 1), no half-made
+  session (validate-then-create discipline holds).
+- **`src/chrome/picker.html`** — self-contained page (held.html idiom):
+  configured labels as cards, "(no scope — triage)" card, free-text for a
+  new label, Esc cancels. Scope list arrives via loadFile `query` object
+  (NOT a raw `search` string — a leading '?' breaks the file URL silently;
+  found live: window never showed, ready-to-show never fired).
+- **Config = `~/.config/terrarium/scopes.json`** `{"scopes": […labels…]}` —
+  pure module **`src/scopes.cjs`** (keymap.cjs doctrine: XDG paths,
+  never throws, warnings on junk). `terrarium scopes` renders the effective
+  list + path. Seeded 2026-11-30 with the six live Core Scope labels
+  (Personal/Household/Finances/NS/NYJC/Private) minus Triage/Untrusted
+  (the no-scope card is its picker representation).
+- **`TERRARIUM_PICKER_BIN`** env overrides the electron binary for the
+  picker spawn — the test hook (picker-stub.cjs) that keeps the six new
+  lifecycle tests headless. `did-fail-load` → stderr + exit 2 (loud: the
+  CLI surfaces picker stderr on a bad exit; a page that never loads must
+  never hide forever).
+- **Loud-failure ruling kept**: ungranted-but-resolved scope fails the
+  drain loudly (operator wants to find out during testing). NOTE: as of
+  2026-11-30 the `sessions-daemon` trigger key holds NO scope grants, so
+  ANY scoped drain fails loudly until grants are provisioned — expected
+  during this testing phase.
+- **Verification method worth keeping**: xdotool is blind to these windows
+  (packaged Electron 45 = native Wayland) — drive the real picker through
+  Playwright `_electron.launch({executablePath:
+  '/opt/terrarium/electron/terrarium', args: [picker.cjs, …]})`; clicks
+  land in the DOM, and the app.exit() mid-dispatch just rejects the
+  driver's promise (catch it, assert on exit + choice file). All five
+  paths verified live: card-click, triage-null, Esc-cancel, free-text,
+  render.
+
 ## Session lifecycle slice (2026-11-29 late, feat/session-lifecycle)
 
 Session-per-task management, operator-requested ("terrarium: session

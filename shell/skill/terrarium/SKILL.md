@@ -78,6 +78,7 @@ session lifecycle — sessions are first-class from birth to cull:
 
 ```
 terrarium begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
+terrarium begin --pick-scope        # GUI scope chooser first (cancel = no session)
 terrarium dehydrate <name>          # = close: tabs + profile parked, caches purged
 terrarium rehydrate <name> [url]    # = open: tab set restored, incoming URL wins
 terrarium scope <name> [SCOPE]      # set/clear the scope stamp (dehydrated only)
@@ -103,6 +104,10 @@ terrarium cull --expired <days> --yes
   for it — a resolved-but-ungranted scope fails the drain run loudly; an
   unknown scope name silently falls to triage (check the run log).
   Sessions begun without a scope drain into the ordinary triage flow.
+  `--pick-scope` (the desktop action "Begin New Scoped Session") opens the
+  operator's GUI chooser instead: configured labels from
+  `~/.config/terrarium/scopes.json` (`terrarium scopes` renders the list),
+  free text, or triage; a cancel or picker failure creates no session.
 - `dehydrate`/`rehydrate` are exact aliases of close/open — one lifecycle,
   two words. State survives: tabs (with per-tab history), profile, events.
   Hands can switch operator↔agent freely across dehydrate/rehydrate.

@@ -22,15 +22,20 @@ function usage() {
   items <name> [--out F]   render the memogarden items this session would drain
   skill                    print the agent-skill template path (install into your harness)
   keymap                   show the effective keyboard map + config path
+  scopes                   show the scope-picker list + config path
+                           (~/.config/terrarium/scopes.json)
 
   Lifecycle (session-per-task — RFC-013 §SESSION CONFIG):
   begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
-                           create + open a fresh session (auto-name
-                           s-<YYYYMMDDHHMMSS> UTC, stdout = JSON summary);
-                           --task/--scope stamp the manifest (the drain turns
-                           scope into fact scopes; task linkage rides the
-                           memogarden CLI:
-                           'memogarden link --session-name <name> <target-uuid>')
+                        [--pick-scope]
+                        create + open a fresh session (auto-name
+                        s-<YYYYMMDDHHMMSS> UTC, stdout = JSON summary);
+                        --task/--scope stamp the manifest (the drain turns
+                        scope into fact scopes; task linkage rides the
+                        memogarden CLI:
+                        'memogarden link --session-name <name> <target-uuid>');
+                        --pick-scope opens the GUI scope picker first
+                        (cancel = no session; needs a display)
   dehydrate <name>         alias of close — park the session (tabs + profile saved)
   rehydrate <name> [url]   alias of open — restore the tab set
   scope <name> [SCOPE]     set (or clear with --clear) the session scope;
@@ -68,7 +73,7 @@ function die(msg) { console.error('terrarium: ' + msg); process.exit(1); }
 // --leading value dies too (`begin --task` must not silently skip the task).
 function parseFlags(rest, allowed) {
   const flags = {}; const positional = [];
-  const BOOL = new Set(['no-open', 'yes', 'force', 'clear']);
+  const BOOL = new Set(['no-open', 'yes', 'force', 'clear', 'pick-scope']);
   for (let i = 0; i < rest.length; i++) {
     if (rest[i].startsWith('--')) {
       const key = rest[i].slice(2);
@@ -87,6 +92,38 @@ function parseTaskUid(ref) {
   const m = String(ref).match(/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/);
   if (!m) die('cannot parse a task uid from: ' + ref + ' (tada URL .../i/<uuid> or bare uuid expected)');
   return m[1].toLowerCase();
+}
+// GUI scope picker (src/picker.cjs) — the machinery behind `begin
+// --pick-scope` and the "Begin New Scoped Session" desktop action. Spawns
+// the picker as a SYNCHRONOUS child (the CLI must wait for the choice),
+// reads the atomic choice file, and dies on cancel/failure BEFORE any
+// session dir exists (validate-then-create). TERRARIUM_PICKER_BIN
+// overrides the electron binary — the test hook (mirrors the keymap env
+// pattern; tests stub the picker headlessly with it).
+function pickScopeViaGui() {
+  const pickerEntry = path.join(__dirname, '..', 'src', 'picker.cjs');
+  const electronPath = process.env.TERRARIUM_PICKER_BIN
+    || (() => { try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; } })();
+  const choiceFile = path.join(os.tmpdir(), 'terrarium-scope-pick-' + process.pid + '-' + Date.now() + '.json');
+  const res = spawnSync(electronPath, [pickerEntry, '--out', choiceFile, '--class=terrarium'], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  if (res.error) {
+    die('scope picker failed to launch (' + res.error.message + ') — pass --scope SCOPE instead');
+  }
+  if (res.status !== 0) {
+    const detail = res.stderr ? res.stderr.toString().trim().split('\n').slice(-1)[0] : '';
+    die(detail
+      ? 'scope picker reports: ' + detail
+      : 'scope picker cancelled — no session created (or pass --scope SCOPE)');
+  }
+  let choice = null;
+  try { choice = JSON.parse(fs.readFileSync(choiceFile, 'utf8')); } catch { /* fall through */ }
+  try { fs.unlinkSync(choiceFile); } catch { /* best effort */ }
+  if (!choice || typeof choice !== 'object' || !('scope' in choice)) {
+    die('scope picker returned no choice — pass --scope SCOPE instead');
+  }
+  return choice.scope;
 }
 // Agent-facing begin summary: everything the memogarden CLI linkage needs.
 function beginSummary(name, m) {
@@ -296,6 +333,17 @@ const cmds = {
       scope = String(flags.scope).trim();
       if (!scope || scope.length > 200) die('scope must be a non-empty label (≤200 chars)');
     }
+    // --pick-scope: the GUI chooser decides the scope (or null = triage).
+    // Runs AFTER the explicit --scope check (mutually exclusive in
+    // practice; explicit wins) and BEFORE create — a cancel or picker
+    // failure exits here, leaving no session directory behind.
+    if (flags['pick-scope'] && !scope) {
+      scope = pickScopeViaGui();
+      if (scope !== null) {
+        scope = String(scope).trim();
+        if (!scope || scope.length > 200) die('picked scope must be a non-empty label (≤200 chars)');
+      }
+    }
     cmds.create(sessionName, { quiet: true });
     const m = readManifest(d);
     if (taskUid) m.task = { source: 'tada', source_id: taskUid, url: flags.task };
@@ -487,6 +535,19 @@ const cmds = {
       if (item.type === 'separator') { console.log('  ---'); continue; }
       console.log('  ' + item.accelerators[0].padEnd(22) + item.label + '  [' + item.action + ']');
     }
+  },
+
+  // SCOPES — render the picker's effective list (pure-module doctrine:
+  // "edit file + restart" — here not even that, the picker reads it fresh
+  // on every begin). The operator's steering wheel for where GUI-born
+  // sessions can land; see scopes.cjs for the config contract.
+  scopes() {
+    const { loadScopes } = require('../src/scopes.cjs');
+    const sc = loadScopes(process.env.TERRARIUM_SCOPES);
+    console.log('config: ' + sc.path + (sc.loaded ? '' : '  (absent — empty list)'));
+    for (const w of sc.warnings) console.error('warning: ' + w);
+    if (!sc.scopes.length) console.log('  (no scopes configured — picker offers free text + triage)');
+    for (const s of sc.scopes) console.log('  ' + s);
   },
 
   items(name, rest) {

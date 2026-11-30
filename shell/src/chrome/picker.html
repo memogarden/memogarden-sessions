@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- Scope picker: shown by src/picker.cjs, the standalone Electron entry
+     behind `terrarium begin --pick-scope` and the "Begin New Scoped
+     Session" desktop action. Chrome's pick-a-profile dialog, translated:
+     configured scope labels as cards, free-text for a new label,
+     "(no scope — triage)" always present. Self-contained like held.html —
+     the scope list arrives via ?scopes= (URLSearchParams), the choice
+     leaves via the picker-preload.cjs bridge. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Begin New Session</title>
+<style>
+  :root { --bar: #eceff3; --line: #d3d8df; --ink: #22272e; --muted: #6b7280; --accent: #2b6e5a; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background: var(--bar);
+    user-select: none;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    padding: 18px 20px 14px;
+    gap: 12px;
+  }
+  header h1 { font-size: 15px; font-weight: 600; }
+  header p { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  #cards {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 2px;
+  }
+  .card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    width: 100%;
+  }
+  .card:hover { border-color: var(--accent); box-shadow: 0 1px 4px rgba(43,110,90,.18); }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .card .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  .card.none .dot { background: var(--muted); }
+  .card .name { font-weight: 600; }
+  .card .hint { color: var(--muted); font-size: 12px; margin-left: auto; }
+  #custom {
+    display: flex;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  #custom input {
+    flex: 1;
+    font: inherit;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ink);
+  }
+  #custom input:focus { outline: none; border-color: var(--accent); }
+  #custom button {
+    font: inherit;
+    font-weight: 600;
+    padding: 7px 14px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+  }
+  #custom button:disabled { opacity: .45; cursor: default; }
+  footer { color: var(--muted); font-size: 11px; }
+  footer code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Begin New Session</h1>
+    <p>Everything browsed in this session is born into the scope you pick.</p>
+  </header>
+  <div id="cards"></div>
+  <div id="custom">
+    <input id="newscope" maxlength="200" placeholder="New scope label…">
+    <button id="beginscope" disabled>Begin</button>
+  </div>
+  <footer>
+    Configured labels come from <code>~/.config/terrarium/scopes.json</code>.
+    An unconfigured label resolves at drain time; if the sessions trigger key
+    lacks its grant, the drain <b>fails loudly</b> — you find out, nothing
+    falls to triage silently. <code>Esc</code> cancels.
+  </footer>
+  <script>
+    // Scope list arrives via ?scopes= (held.html ?reason= idiom).
+    let scopes = [];
+    try {
+      const r = new URLSearchParams(location.search).get('scopes');
+      if (r) scopes = JSON.parse(r);
+    } catch {}
+    // Render cards + wire the bridge (picker-preload.cjs).
+    const cards = document.getElementById('cards');
+    for (const s of scopes) {
+      const b = document.createElement('button');
+      b.className = 'card';
+      b.type = 'button';
+      const dot = document.createElement('span'); dot.className = 'dot';
+      const name = document.createElement('span'); name.className = 'name';
+      name.textContent = s;
+      b.append(dot, name);
+      b.addEventListener('click', () => window.terrarium.choose(s));
+      cards.appendChild(b);
+    }
+    {
+      const b = document.createElement('button');
+      b.className = 'card none';
+      b.type = 'button';
+      const dot = document.createElement('span'); dot.className = 'dot';
+      const name = document.createElement('span'); name.className = 'name';
+      name.textContent = '(no scope — triage)';
+      const hint = document.createElement('span'); hint.className = 'hint';
+      hint.textContent = 'ordinary triage flow';
+      b.append(dot, name, hint);
+      b.addEventListener('click', () => window.terrarium.choose(null));
+      cards.appendChild(b);
+    }
+    const input = document.getElementById('newscope');
+    const beginBtn = document.getElementById('beginscope');
+    input.addEventListener('input', () => { beginBtn.disabled = !input.value.trim(); });
+    const submit = () => {
+      const v = input.value.trim();
+      if (v) window.terrarium.choose(v);
+    };
+    beginBtn.addEventListener('click', submit);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    addEventListener('keydown', (e) => { if (e.key === 'Escape') window.terrarium.cancel(); });
+    input.focus();
+  </script>
+</body>
+</html>

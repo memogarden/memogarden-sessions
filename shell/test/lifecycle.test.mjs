@@ -329,3 +329,83 @@ test('cull of a stale-open session (dead pid) proceeds', () => {
     assert.equal(readManifest(root, 'zomb').state, 'culled');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// ---- begin --pick-scope (the GUI chooser, stubbed headlessly) ----
+
+// The stub plays src/picker.cjs's contract (see test/picker-stub.cjs);
+// spawnCli doesn't pass env, so these tests wrap it.
+function spawnPicked(args, root, env) {
+  const { spawnSync } = require('node:child_process');
+  return spawnSync(process.execPath, ['bin/terrarium.js', ...args, '--root', root], {
+    cwd: shellDir, encoding: 'utf8',
+    env: { ...process.env, TERRARIUM_PICKER_BIN: path.join(shellDir, 'test', 'picker-stub.cjs'), ...env },
+  });
+}
+
+test('begin --pick-scope: stubbed picker choice lands in manifest + summary', () => {
+  const root = fixture();
+  try {
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root, { STUB_PICK_SCOPE: 'Finances' });
+    assert.equal(r.status, 0, r.stderr);
+    const summary = JSON.parse(r.stdout); // stdout stays pure JSON
+    assert.equal(summary.scope, 'Finances');
+    assert.equal(readManifest(root, summary.name).scope, 'Finances');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --pick-scope: picked triage (null) stays null — plain-begin parity', () => {
+  const root = fixture();
+  try {
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root, { STUB_PICK_SCOPE: 'null' });
+    assert.equal(r.status, 0, r.stderr);
+    const summary = JSON.parse(r.stdout);
+    assert.equal(summary.scope, null);
+    assert.equal(readManifest(root, summary.name).scope, null);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --pick-scope: cancel → exit 1, no session directory', () => {
+  const root = fixture();
+  try {
+    const before = fs.readdirSync(root);
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root, {}); // stub: no scope = cancel
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /cancelled|no session created/);
+    assert.deepEqual(fs.readdirSync(root), before, 'cancel must leave no half-made session');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --pick-scope: picker crash surfaces the picker stderr, no session', () => {
+  const root = fixture();
+  try {
+    const before = fs.readdirSync(root);
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root, { STUB_PICK_EXIT: '3' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /stub picker: scripted failure/);
+    assert.deepEqual(fs.readdirSync(root), before);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --pick-scope: unlaunchable picker dies with --scope guidance, no session', () => {
+  const root = fixture();
+  try {
+    const before = fs.readdirSync(root);
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root,
+      { TERRARIUM_PICKER_BIN: '/nonexistent/terrarium-picker' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /pass --scope SCOPE/);
+    assert.deepEqual(fs.readdirSync(root), before);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --pick-scope + explicit --scope: explicit wins, picker never runs', () => {
+  const root = fixture();
+  try {
+    // A nonexistent picker binary would die loudly if the picker ran —
+    // the pass proves the guard short-circuits on explicit --scope.
+    const r = spawnPicked(['begin', '--pick-scope', '--scope', 'Work', '--no-open'], root,
+      { TERRARIUM_PICKER_BIN: '/nonexistent/terrarium-picker' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).scope, 'Work');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

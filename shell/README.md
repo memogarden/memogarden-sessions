@@ -78,6 +78,20 @@ overrides): **[docs/keymap.md](docs/keymap.md)**. Quick example:
 `TERRARIUM_KEYMAP` overrides the config path (tests / alternate profiles).
 Only brand-new functionality (a verb that doesn't exist) needs a rebuild.
 
+### Scoped sessions — the scope picker
+
+The task-manager context menu has two begin actions: **Begin New Session**
+(plain, drains to triage) and **Begin New Scoped Session** — a
+pick-a-profile-style dialog (`src/picker.cjs`, spawned by
+`terrarium begin --pick-scope`). Pick a configured label, type a new one,
+or take the "(no scope — triage)" card; Esc/close cancels and **no session
+is created**. The label list lives in `~/.config/terrarium/scopes.json`
+(`{"scopes": ["Personal", …]}` — edit + done; `terrarium scopes` shows the
+effective list). Scope semantics: facts from the session are born into the
+scope at drain time (SG-7); an ungranted label fails the drain loudly —
+never a silent triage fall. `TERRARIUM_PICKER_BIN` overrides the picker
+electron binary (test hook).
+
 ## Session layout (custody parity with the composition stage)
 
 ```
