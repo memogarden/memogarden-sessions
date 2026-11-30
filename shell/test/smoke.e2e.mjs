@@ -209,32 +209,36 @@ try {
   assert.ok(saved.sha256, 'saved page hashed at capture');
   console.log('  zoom + save-page custody ok:', saved.filename);
 
-  // -- fencing shield (ISSUES.md #1): grant → banner view covers the page,
-  // input lands on the shield, agent dispatch unaffected, commandeer → gone
+  // -- two-verb control fence (ported to use/release, issue #8): agent use
+  // acquires the open tab → shield covers the page, input lands on the
+  // shield, agent dispatch unaffected; operator use PREEMPTS instantly
+  // (agent remembered for hand-back); agent use on an operator-held tab
+  // QUEUES and the operator's release hands it over.
   const fence = await app.evaluate(() => {
     const tabs = globalThis.__terrariumTabs, bridge = globalThis.__terrariumBridge;
     const id = tabs.activeId;
-    // request must come from the agent side (daemon arbiter path); grant is
-    // the real operator path (shell-authoritative → setControl → syncShield)
-    bridge.applyControl(id, 'request', 'agent', 'smoke fence test', { broadcast: false });
-    bridge.operatorControl(id, 'grant', 'smoke fence test');
+    // agent-side acquire via the daemon path (broadcast:false = the daemon
+    // already mirrored its arbiter); operator verbs ride operatorControl
+    const r = bridge.applyControl(id, 'use', 'agent', 'smoke fence test', { broadcast: false });
     const shield = tabs.shield;
     const kids = globalThis.__terrariumWin.contentView.children;
     return {
+      outcome: r.outcome,
       held: tabs.controlOf(id),
       hasShield: !!shield,
       topmost: kids.length > 1 && kids[kids.length - 1] === shield,
       pageFocused: tabs.active().view.webContents.isFocused(),
     };
   });
-  assert.equal(fence.held, 'agent', 'grant flipped control to agent');
-  assert.ok(fence.hasShield, 'shield view created on grant');
+  assert.equal(fence.outcome, 'acquire', 'agent use acquired the open tab');
+  assert.equal(fence.held, 'agent', 'agent holds the tab');
+  assert.ok(fence.hasShield, 'shield view created on agent hold');
   assert.ok(fence.topmost, 'shield is the topmost view (pointer input lands there)');
   assert.equal(fence.pageFocused, false, 'page lost focus to the shield (physical keys land there)');
   await sleep(600); // held.html loads async
   const shieldUrl = await app.evaluate(() => globalThis.__terrariumTabs.shield.webContents.getURL());
   assert.match(shieldUrl, /held\.html/, 'shield shows the held banner');
-  assert.match(shieldUrl, /reason=smoke%20fence%20test/, 'banner carries the request reason');
+  assert.match(shieldUrl, /reason=smoke%20fence%20test/, 'banner carries the use reason');
   // agent dispatch still lands in the page while fenced (per-webContents API)
   const fillRes = await app.evaluate(() =>
     globalThis.__terrariumTabs.fill(globalThis.__terrariumTabs.activeId, '#field', 'filled-under-fence'));
@@ -243,43 +247,53 @@ try {
     globalThis.__terrariumTabs.active().view.webContents.executeJavaScript('document.getElementById("field").value'));
   assert.equal(filled, 'filled-under-fence', 'fill reached the page under the fence');
   console.log('  fence ok: banner up, input fenced, dispatch unaffected');
-  // commandeer (operator override) → shield gone, page focus back
+
+  // operator use PREEMPTS instantly (two-verb hierarchy); the preempted
+  // agent is remembered for hand-back
   await app.evaluate(() =>
-    globalThis.__terrariumBridge.operatorControl(globalThis.__terrariumTabs.activeId, 'commandeer', 'smoke done'));
-  const afterCmd = await app.evaluate(() => {
+    globalThis.__terrariumBridge.operatorControl(globalThis.__terrariumTabs.activeId, 'use', 'smoke done'));
+  const afterPre = await app.evaluate(() => {
     const tabs = globalThis.__terrariumTabs;
     return {
-      state: tabs.controlOf(tabs.activeId),
+      meta: tabs.controlMeta(tabs.activeId),
       inTree: globalThis.__terrariumWin.contentView.children.includes(tabs.shield),
       pageFocused: tabs.active().view.webContents.isFocused(),
     };
   });
-  assert.equal(afterCmd.state, 'operator', 'commandeer took the tab back');
-  assert.equal(afterCmd.inTree, false, 'shield removed after commandeer');
-  assert.equal(afterCmd.pageFocused, true, 'page focus restored after commandeer');
-  console.log('  fence release ok: commandeer removed the shield');
+  assert.equal(afterPre.meta.control, 'operator', 'operator use took the tab back');
+  assert.equal(afterPre.meta.handback, true, 'preempted agent remembered for hand-back');
+  assert.equal(afterPre.inTree, false, 'shield removed after the preempt');
+  assert.equal(afterPre.pageFocused, true, 'page focus restored after the preempt');
+  console.log('  preempt ok: operator use lifted the fence');
 
-  // -- dispatch coverage (ISSUES.md #2): navigate / press_key / set_files.
-  // Refused while operator-held (shell-side gate — defense in depth):
+  // -- dispatch coverage slice (#10 archival): navigate / press_key /
+  // set_files. Refused while operator-held (shell-side gate — defense in
+  // depth; the gate inverts only there — open and agent-held tabs accept
+  // light agent input):
   await assert.rejects(
     () => app.evaluate(() => globalThis.__terrariumBridge.route('navigate', { tab: globalThis.__terrariumTabs.activeId, url: 'file:///x' })),
-    /operator-held/, 'navigate refused while operator-held');
+    /held by the operator/, 'navigate refused while operator-held');
   await assert.rejects(
     () => app.evaluate(() => globalThis.__terrariumBridge.route('press_key', { tab: globalThis.__terrariumTabs.activeId, key: 'x' })),
-    /operator-held/, 'press_key refused while operator-held');
+    /held by the operator/, 'press_key refused while operator-held');
   await assert.rejects(
     () => app.evaluate(() => globalThis.__terrariumBridge.route('set_files', { tab: globalThis.__terrariumTabs.activeId, target: '#up', paths: ['/etc/hostname'] })),
-    /operator-held/, 'set_files refused while operator-held');
+    /held by the operator/, 'set_files refused while operator-held');
   console.log('  dispatch refusals ok (operator-held)');
 
-  // re-grant through the operator path, then exercise all three
-  await app.evaluate(() => {
-    const tabs = globalThis.__terrariumTabs, bridge = globalThis.__terrariumBridge;
-    const id = tabs.activeId;
-    bridge.applyControl(id, 'request', 'agent', 'smoke dispatch coverage', { broadcast: false });
-    bridge.operatorControl(id, 'grant', 'smoke dispatch coverage');
-  });
-  await sleep(500);
+  // agent use on the operator-held tab QUEUES; the operator's release
+  // hands the tab over automatically (the queued reason rides along)
+  const q = await app.evaluate(() =>
+    globalThis.__terrariumBridge.applyControl(globalThis.__terrariumTabs.activeId, 'use', 'agent', 'smoke dispatch coverage', { broadcast: false }));
+  assert.equal(q.outcome, 'queue', 'agent use queued against the operator-held tab');
+  const queuedMeta = await app.evaluate(() => globalThis.__terrariumTabs.controlMeta(globalThis.__terrariumTabs.activeId));
+  assert.equal(queuedMeta.control, 'operator', 'queueing took no control');
+  assert.equal(queuedMeta.useQueued, true, 'ask recorded on the tab');
+  const handover = await app.evaluate(() =>
+    globalThis.__terrariumBridge.operatorControl(globalThis.__terrariumTabs.activeId, 'release'));
+  assert.equal(handover.outcome, 'letgo', 'operator released');
+  assert.equal(handover.control, 'agent', 'release handed the tab to the queued agent');
+  console.log('  queue→handover ok: agent now holds the tab');
   const nav = await app.evaluate(() =>
     globalThis.__terrariumBridge.route('navigate', { tab: globalThis.__terrariumTabs.activeId, url: 'file://' + process.env.TERRARIUM_FIXTURE }));
   assert.equal(nav.ok, true, 'navigate ok');
@@ -357,6 +371,14 @@ try {
   assert.equal(chip.pressed, 'true', 'snapshot exposes aria-pressed after the click');
   assert.equal(chk.checked, true, 'snapshot exposes checked after the click');
   console.log('  snapshot selection state ok: pressed + checked verifiable');
+
+  // agent releases the held tab before close (letgo → open) — the tab is
+  // operator-less and agent-less for a clean manifest
+  const letgo = await app.evaluate(() =>
+    globalThis.__terrariumBridge.applyControl(globalThis.__terrariumTabs.activeId, 'release', 'agent', undefined, { broadcast: false }));
+  assert.equal(letgo.outcome, 'letgo', 'agent released');
+  assert.equal(letgo.control, 'open', 'tab back to open');
+  console.log('  release ok: tab back to open');
 
   await app.close();
   console.log('  close ok: manifest dehydrated by before-quit');
