@@ -301,6 +301,25 @@ try {
   await sleep(700); // reload settles; refs die as documented
   console.log('  navigate ok (in-place):', nav.url);
 
+  // stale-ref errors close the recovery loop (#5): a dead ref says SO
+  // (with orientation), a dead selector says THAT — different recoveries
+  const stale = await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('click', { tab: globalThis.__terrariumTabs.activeId, target: 'e1' }));
+  assert.equal(stale.ok, false, 'dead ref refused');
+  assert.match(stale.error, /stale ref e1/, 'named as a stale ref with the ref');
+  assert.match(stale.error, /snapshot again/, 'recovery hint present');
+  assert.equal(stale.staleRef, true, 'flagged staleRef');
+  assert.match(stale.url, /fixture\.html$/, 'orientation: current url');
+  const missSel = await app.evaluate(() =>
+    globalThis.__terrariumBridge.route('click', { tab: globalThis.__terrariumTabs.activeId, target: '#definitely-not-there' }));
+  assert.equal(missSel.ok, false, 'selector miss refused');
+  assert.match(missSel.error, /no element matches selector/, 'selector miss distinguished from a stale ref');
+  assert.equal(missSel.staleRef, undefined, 'selector miss is NOT flagged staleRef');
+  await assert.rejects(
+    () => app.evaluate(() => globalThis.__terrariumBridge.route('press_key', { tab: globalThis.__terrariumTabs.activeId, key: 'x', target: 'e1' })),
+    /stale ref e1 .*fixture\.html/, 'thrown-path verbs carry orientation in the message');
+  console.log('  stale-ref errors ok: distinction + orientation');
+
   // press_key: a REAL keystroke — value AND keydown both recorded.
   // Clear first with fill (also proves fill+press_key compose); the reload
   // above reset the field to its markup value.
