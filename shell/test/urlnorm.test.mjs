@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { toURL, visitable } = require('../src/urlnorm.cjs');
+const { toURL, visitable, URL_SHAPE } = require('../src/urlnorm.cjs');
 
 test('explicit scheme passes through', () => {
   assert.equal(toURL('https://pib.uob.com.sg/auth/'), 'https://pib.uob.com.sg/auth/');
@@ -45,4 +45,21 @@ test('edge policy: real pages are visitable', () => {
   assert.equal(visitable('https://pib.uob.com.sg/auth/'), true);
   assert.equal(visitable('file:///tmp/fixture.html'), true);
   assert.equal(visitable('http://localhost:7428/'), true);
+});
+
+test('URL shape: scheme-bearing strings look like URLs (issue #13)', () => {
+  assert.equal(URL_SHAPE.test('https://example.com'), true);
+  assert.equal(URL_SHAPE.test('file:///tmp/a.html'), true);
+  assert.equal(URL_SHAPE.test('data:text/html,<h1>ok</h1>'), true);
+  assert.equal(URL_SHAPE.test('data:text/plain,hello'), true);
+  assert.equal(URL_SHAPE.test('mailto:x@example.com'), true);
+});
+
+test('URL shape: non-URLs do not pass', () => {
+  assert.equal(URL_SHAPE.test('--mg-url'), false);
+  assert.equal(URL_SHAPE.test('--class=terrarium'), false);
+  assert.equal(URL_SHAPE.test('/home/user/sessions'), false);
+  assert.equal(URL_SHAPE.test('s-20261130021738'), false);
+  assert.equal(URL_SHAPE.test('plain text here'), false);
+  assert.equal(URL_SHAPE.test('123:456'), false);
 });
