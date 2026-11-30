@@ -63,9 +63,13 @@ session still runs -10 until the operator next dehydrates/rehydrates it):
    prompt opens focused, Enter lands `use_note`. Live-verified on repo
    code in a CDP-driven scratch session (five-step probe: open-tab use
    → no prompt; release → agent acquire → preempt → prompt; note
-   emitted; `tab_used preempted` fact recorded). NOT yet installed —
-   ships with the next rebuild; the running 0.1.0-11 `default` session
-   still shows the old behavior until then.
+   emitted; `tab_used preempted` fact recorded). **0.1.0-12 INSTALLED
+   2026-11-30 ~21:47 +08** (pkgrel bump + makepkg re-clone + sudo-gate
+   `pacman -U`; payload diffed against repo main before install) and the
+   `default` session restarted onto it (old 0.1.0-11 shell exited,
+   rehydrated fresh). Six-stage probe re-run against the INSTALLED
+   code in a scratch session: all stages pass (open-tab use → no
+   prompt; preempt → prompt + focused; use_note emitted).
 
 **Healing pass same day** (pre-handoff sweep): README rewritten for the
 current era (two-verb surfaces + Terrarium) with daemon-v0/Exhibit A
