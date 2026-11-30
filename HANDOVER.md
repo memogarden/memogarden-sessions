@@ -10,9 +10,11 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 ## Deploy-day findings, 0.1.0-9 → 0.1.0-11 (2026-11-30, all fixed + pushed; each caught live)
 
 Post-redesign deploy + operator co-testing shook out five defects. All in
-main; **0.1.0-11 BUILT but NOT yet installed** (held for another session's
-WhatsApp Web changes — build from main when that lands; the sysinfo
-PKGBUILD is already at pkgrel 11):
+main; **0.1.0-11 INSTALLED 2026-11-30 ~20:52 +08** — rebuilt fresh from
+main (makepkg re-clone picked up the WhatsApp Web UA fix `96b0250` +
+healing `5c64a5f` alongside these five), FIDO sudo-gate tap, no daemon
+restart needed for this slice (shell-only changes; the running `default`
+session still runs -10 until the operator next dehydrates/rehydrates it):
 
 1. **Daemon sigterm ownership** (`7e6218f`): the SIGTERM handler unlinked
    pid+sock UNCONDITIONALLY — a hung daemon TERM'd twice deleted the
@@ -39,6 +41,17 @@ PKGBUILD is already at pkgrel 11):
    ("reason → agent:" chip), autofocus re-assert, `+` beside the last tab
    (tabs shrink to 40px under pressure), omnibox focus+select on a new
    blank tab (+ and Ctrl+T; URL-carrying opens never steal focus).
+6. **WhatsApp Web "Chrome 100+" gate** (`96b0250`): the shell sent the
+   stock Electron UA (`…memogarden-terrarium/0.1.0 Chrome/156…Electron/45.5.0…`)
+   and WhatsApp's sniffer rejected the unknown tokens with its update-
+   Chrome interstitial despite Chromium 156. `presentAsChrome()` on the
+   surface facade (pure derivation in `src/ua.cjs`, plain-node tests)
+   strips both tokens from `app.userAgentFallback`; the shell now
+   presents a plain-Chrome UA everywhere. Verified live end-to-end: QR
+   login loads in scratch sessions on repo code AND on the installed
+   package. Watch-item: other UA-sniffing sites may behave differently
+   under the plain-Chrome UA (site-probing headers, UA-CH brands — not
+   touched; nothing else observed to care yet).
 
 **Healing pass same day** (pre-handoff sweep): README rewritten for the
 current era (two-verb surfaces + Terrarium) with daemon-v0/Exhibit A
