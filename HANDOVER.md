@@ -52,6 +52,20 @@ session still runs -10 until the operator next dehydrates/rehydrates it):
    package. Watch-item: other UA-sniffing sites may behave differently
    under the plain-Chrome UA (site-probing headers, UA-CH brands — not
    touched; nothing else observed to care yet).
+7. **Reason prompt on open-tab use** (`f94606b`, post-install finding):
+   `use_tab` unconditionally sent `chrome:grab-note`, so 📌-ing a plain
+   OPEN tab — no agent ever involved — still popped the
+   "reason → agent:" field (operator screenshot 2026-11-30). The note
+   only has a recipient when the use PREEMPTED an agent-held tab, so
+   the prompt is now gated on `operatorControl`'s
+   `outcome === 'preempt'` (USE_TABLE discriminator; acquire → no
+   prompt). Agent-held take-overs keep the full path: fence lifts,
+   prompt opens focused, Enter lands `use_note`. Live-verified on repo
+   code in a CDP-driven scratch session (five-step probe: open-tab use
+   → no prompt; release → agent acquire → preempt → prompt; note
+   emitted; `tab_used preempted` fact recorded). NOT yet installed —
+   ships with the next rebuild; the running 0.1.0-11 `default` session
+   still shows the old behavior until then.
 
 **Healing pass same day** (pre-handoff sweep): README rewritten for the
 current era (two-verb surfaces + Terrarium) with daemon-v0/Exhibit A
