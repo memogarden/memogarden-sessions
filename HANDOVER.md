@@ -7,6 +7,72 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Verb cluster: #2 query + #4 wait_for + #18 screenshot (+ #3 background-open merge), 2026-11-30 late night (PRs #23–#26 merged to main @ 1a2960a; bridge daemon RESTARTED onto main python — daemon half of all three verbs LIVE; **shell half NOT installed** — sessions opened by 0.1.0-13 answer "unknown verb"; needs 0.1.0-14 rebuild+install, operator tap)
+
+The WhatsApp-ingestion verb queue drained in one session (one squash PR
+per issue, live-verified each in a scratch session):
+
+**#3 first** (the WhatsApp session's pushed branch, lookover+merge):
+`--background` open (showInactive reveal — focus theft banned, presence
+still signaled; second-instance forwards stay focused) + `--keep` cull
+exemption (RFC-016 §5: the WhatsApp provider session's profile IS the
+linked-device login; `cull --expired` skips keep-flagged sessions).
+**Lookover found a real bug** (fixed dff42da in-branch): `--background`
+won the `--mg-url` slot (`restArr[0]` unfiltered) so
+`open <name> --background <url>` silently dropped the url (forwarding
+and cold paths). Verified live: focus stayed with the operator's app
+during a background begin (screenshot check), forwarding + cold open
+with flag-before/after-url via daemon `tabs`.
+
+**#2 query** (PR#24) — THE scraper-v2 unblocker:
+`query <session> <tab> <selector> [--limit N] [--attrs a,b] [--html]`.
+CSS selector → bounded matches with attributes + text over the same
+executeJavaScript path as snapshot/content. Sees `data-*` (WhatsApp's
+per-message data-id) and virtualized rows the a11y snapshot structurally
+cannot. Bounds by design, no JS-eval surface: ≤500 rows (default 50),
+300-char text, 200-char attr values, 2000-char html, ≤16 attr names
+(default `data-id,id,role,aria-label`). Invalid selector → structured
+ok:false. A live snapshot ref rides in `ref` — click/fill a match
+directly. Static builder `Tabs.buildQueryJs` is plain-node testable.
+
+**#4 wait_for** (PR#25): `wait_for <session> <tab> --text S |
+--text-gone S | --selector CSS | --quiet SEC [--timeout N]` — exactly
+one condition; in-page polling promise (250ms; quiet rides a
+MutationObserver); expiry is a structured `{ok:false, timedOut}` RESULT
+(not an exception — the condition may still land later). Caller's
+`--timeout` (default 20, cap 60) drives the in-page deadline AND pads
+the bridge/daemon/client budgets so the structured result wins the race.
+`--quiet` never settles on live SPAs — prefer text/selector.
+
+**#18 screenshot** (PR#26): `screenshot <session> <tab> [--out F]
+[--clip x,y,w,h]` — CDP Page.captureScreenshot (same debugger as
+set_files; fails honestly if DevTools holds the tab). **Default landing
+zone = the session's screenshots/ dir, already a custody stream**
+(items.cjs STREAM_DIRS + trigger staged_captures) — captures drain as
+Attachment facts like downloads; the login-QR capture becomes trajectory
+for free. `--clip` = viewport-relative CSS px. Multimodal agents Read
+the returned `path` directly.
+
+**Gating decision (all three): UNGATED — introspection class.** They
+only read (pixels/state), never input; RFC-013 §12.4 always-look. The
+#4 issue said "dispatch-class" — read as cost/latency, not the input
+gate. Daemon routes them in the snapshot/content branch; shell routes
+ungated; unit-tested that they route on operator-held tabs.
+
+**Verification:** js 84/84 (electron installed), python 65/65, SMOKE
+PASS (full electron loop incl. my tabs.cjs constructor change), live
+scratch checks per verb (bounded rows + ref composition; genuine 1.5s
+mid-wait; PNG magic + clip region render). Scratch sessions closed
+after each. **Deploy state:** daemon = main python (restarted twice
+during the session; zero holds/queues, no open sessions at the time).
+Shell + JS CLI (`terrarium` binary incl. the #3 url fix) = NOT
+installed — 0.1.0-13 predates everything above; rebuild
+(sysadmin aur/terrarium-sessions, makepkg re-clone from main) +
+sudo-gate install before a WhatsApp session can drive these verbs.
+Worktree hygiene: npm ci in a scratch worktree is needed for js
+tests now (sessions-spike worktree is gone; shell/node_modules absent
+from the primary checkout).
+
 ## Issue sweep, 2026-11-30 evening (7 PRs merged to main; **0.1.0-13 INSTALLED ~23:15 +08** — pkgrel bump 158e4d5 in sysadmin, sudo-gate tap; bridge daemon restarted onto the sweep python code, default session undisturbed, daemon→shell verified)
 
 The full open-issue board was drained + fixed in one pass (one squash PR
