@@ -207,6 +207,15 @@ async function main() {
   // The initial tabs.push() may fire before the renderer finished loading
   // (send-before-subscribe race) — re-push once the chrome UI is live.
   win.webContents.on('did-finish-load', () => tabs.push());
+  // Omnibox / chrome-UI focus handoff: the RENDERER's omni.focus() only
+  // matters if the chrome webContents holds VIEW focus — after opening a
+  // tab, focus sits in the page's WebContentsView and the hotkey looked
+  // dead (in-document focus moved, keystrokes kept flowing to the page;
+  // operator report 2026-11-30). Focus the chrome view from MAIN first,
+  // then hand off in-document. Grab-note reuses it for the same reason.
+  const focusChromeView = () => { try { win.webContents.focus(); } catch {} };
+  const focusOmni = () => { focusChromeView(); try { win.webContents.send('chrome:focus-omni'); } catch {} };
+
   surface.ipc.handle('chrome:invoke', (_e, action, args) => {
     // Operator control verbs from the tab UI (use 📌/⬅ · release): the
     // shell applies them locally (state authority + single writer) and
@@ -222,7 +231,7 @@ async function main() {
       // the operator's screencast: the prompt flashed and vanished). The
       // main process opens it only after the flip, so nothing steals
       // focus back from it.
-      try { win.webContents.send('chrome:grab-note', args.id); } catch {}
+      try { focusChromeView(); win.webContents.send('chrome:grab-note', args.id); } catch {}
       return res;
     }
     if (action === 'release_tab') {
@@ -237,7 +246,7 @@ async function main() {
       // the stale URL (URL-carrying opens and agent new_tab never steal
       // focus; they don't ride this ipc action).
       const r = tabs.handle(action, args || {});
-      try { win.webContents.send('chrome:focus-omni'); } catch {}
+      focusOmni();
       return r;
     }
     return tabs.handle(action, args || {});
@@ -258,7 +267,7 @@ async function main() {
       // Ctrl+T: blank tab + Chromium-style omnibox focus (see the ipc
       // new_tab branch for the rationale)
       tabs.create(null);
-      try { win.webContents.send('chrome:focus-omni'); } catch {}
+      focusOmni();
     },
     // Chrome's Ctrl+N = new window; session-per-task translates that to a
     // whole NEW SESSION. Spawns the CLI's begin (auto-name + manifest +
@@ -283,7 +292,7 @@ async function main() {
     reopen_closed: () => tabs.reopenLastClosed(),
     next_tab: () => tabs.cycle(1),
     prev_tab: () => tabs.cycle(-1),
-    focus_omnibox: () => { try { win.webContents.send('chrome:focus-omni'); } catch {} },
+    focus_omnibox: () => focusOmni(),
     devtools: () => tabs.devTools(),
     devtools_console: () => tabs.devTools(), // detached — console reachable from there
     inspect_element: () => tabs.inspectElement(),
