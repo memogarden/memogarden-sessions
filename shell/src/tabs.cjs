@@ -2,9 +2,9 @@
 // Tab model: one WebContentsView per tab over the session's persisted
 // partition. Restored tabs are OUR entries — the composition stage's
 // adoption gap (restored tabs never firing page events) does not exist
-// here. All dispatch in slice 1 is operator-physical, so actor is
-// 'operator'; co-control (grant/commandeer/agent dispatch) lands with
-// integration.
+// here. Co-control is the two-verb model (use/release, §12.1 as amended
+// 2026-11-30): control meta mirrors the daemon arbiter, dispatch is
+// refused only on operator-held tabs.
 const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso } = require('./events.cjs');
 const { sha256File } = require('./custody.cjs');
@@ -246,8 +246,8 @@ class Tabs {
   // the shield holds focus so physical keystrokes never reach the page.
   // Agent dispatch is unaffected — fill/press_key/set_files are
   // per-webContents API calls, not focused-window input. The tab strip
-  // (top 76px) is NOT fenced: commandeer stays one click away (soft lock
-  // guards against accidents, not against the operator).
+  // (top 76px) is NOT fenced: the ⬅ take-over stays one click away (soft
+  // lock guards against accidents, not against the operator).
   syncShield() {
     const t = this.active();
     const held = !!(t && this.controlOf(t.id) === 'agent');

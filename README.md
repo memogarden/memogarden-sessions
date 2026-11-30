@@ -14,9 +14,20 @@ extension, soft-lock pane with in-browser commandeer override, dual
 dispatch paths (Input = physical, Runtime = agent-on-locked-tabs). Findings
 and mechanism decisions are recorded in RFC-013 §12.
 
-Next phase: the session daemon — the daemon API as contract, and the Core
-schema (session entities + lifecycle/control facts). **Lifecycle v0 is
-built** (below); the §10 verdict gate is passed; schema work may begin.
+**Current era — Terrarium (the Electron session shell) + the bridge
+daemon**, shipped as the `terrarium-sessions` package. Control is the
+**two-verb model** (2026-11-30 operator redesign; RFC-013 §12.1
+amendments): `use` and `release` over `open`/`held` with the operator
+above the agent — an agent's `use` of an operator-held tab QUEUES for
+auto-handover on their release; the operator's `use` of an agent-held tab
+preempts instantly and returns to the agent on their release; agent input
+is refused only on operator-held tabs. Surfaces: the `terrarium` JS CLI
+(lifecycle + `use`/`release`), the python **`bridge_agent`** (agent verbs —
+[`shell/skill/terrarium/SKILL.md`](shell/skill/terrarium/SKILL.md) is the
+agent-facing doc), `memogarden_sessions.bridge_daemon` (the arbiter).
+Mechanics of record: [`HANDOVER.md`](HANDOVER.md). The daemon-v0 stack
+documented below is **LEGACY** (composition-stage CDP era, retiring; its
+`send`/`grant`/`commandeer` verbs are its own, not the current model).
 
 Key constraints (from RFC-013, see there for full list):
 
@@ -49,7 +60,12 @@ Key constraints (from RFC-013, see there for full list):
 - Unit tests: `.venv/bin/python -m pytest tests/`
 - Spike reference (co-control mechanics the daemon adopted): `spike/README.md`.
 
-### Governed sessions (daemon v0)
+### Governed sessions (daemon v0) — LEGACY composition-stage stack
+
+> Retiring: the CDP-era daemon (`memogarden_sessions daemon.py` + `cli.py
+> --governed` + `agent_client.py`). Kept for the spike scenarios; the live
+> control plane is `bridge_daemon` + the Terrarium shell (two-verb
+> use/release — the verbs below belong to THIS stack, not the current one).
 
 ```bash
 .venv/bin/python -m memogarden_sessions open finances --governed   # auto-spawns the daemon
@@ -76,7 +92,7 @@ Key constraints (from RFC-013, see there for full list):
 - Content-script signaling (strips/pane) works on http(s) pages; `file://`
   pages lack extension access, so no strips there (arbiter still works).
 
-### Exhibit A scenario — login + 2FA handover (the co-control prototype)
+### Exhibit A scenario — login + 2FA handover (the co-control PROTOTYPE, legacy stack)
 
 ```bash
 .venv/bin/python -m scenarios.exhibit_a            # interactive — you are the operator

@@ -7,6 +7,48 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Deploy-day findings, 0.1.0-9 → 0.1.0-11 (2026-11-30, all fixed + pushed; each caught live)
+
+Post-redesign deploy + operator co-testing shook out five defects. All in
+main; **0.1.0-11 BUILT but NOT yet installed** (held for another session's
+WhatsApp Web changes — build from main when that lands; the sysinfo
+PKGBUILD is already at pkgrel 11):
+
+1. **Daemon sigterm ownership** (`7e6218f`): the SIGTERM handler unlinked
+   pid+sock UNCONDITIONALLY — a hung daemon TERM'd twice deleted the
+   SUCCESSOR's files (replacement alive but unreachable). Guard: unlink
+   only when the pid file still names its own pid. Restart recipe: TERM,
+   wait, `-9` is now file-safe. (The process lingering after TERM is a
+   pre-existing quirk.)
+2. **Agent-client blocking timeout** (`8383d60`): `_call` used
+   `_timeout or self.timeout` — the `or` swallowed an explicit None, so
+   the blocking `use` died at 10s while the daemon kept the queued ask
+   (operator's release still handed the tab over; only the agent never
+   saw it). None now means no timeout; wait=0/N keep wait+30.
+3. **Grab-note prompt focus race** (`4f6c4e8`): the ⬅ click opened the
+   note field inline; the take-over's syncShield then restored page focus
+   and blur-to-close killed the field in the same frame (operator
+   screencast). Main now sends `chrome:grab-note` AFTER the flip, and
+   focuses the chrome view first.
+4. **Chrome-view focus for omnibox handoffs** (`1349169`): Ctrl+L fired
+   but `omni.focus()` is in-document only — after opening a tab, view
+   focus sat in the page's WebContentsView, keystrokes kept flowing there
+   ("hotkey stopped working"). `focusOmni()` helper focuses the chrome
+   view first; used by focus_omnibox/Ctrl+T/+/grab-note.
+5. **UI polish bundle** (`d05cb4e` + `1813b1e`): labelled reason field
+   ("reason → agent:" chip), autofocus re-assert, `+` beside the last tab
+   (tabs shrink to 40px under pressure), omnibox focus+select on a new
+   blank tab (+ and Ctrl+T; URL-carrying opens never steal focus).
+
+**Healing pass same day** (pre-handoff sweep): README rewritten for the
+current era (two-verb surfaces + Terrarium) with daemon-v0/Exhibit A
+marked LEGACY; stale grant/commandeer comments fixed in tabs.cjs,
+bridge.cjs, keymap.md; the `ROOT / "daemon.pid" and ROOT / "daemon.sock"`
+oddity straightened; architecture-electron-shell.html carries a
+SUPERSEDED-vocabulary banner (design intent readable, naming obsolete).
+Legacy stack (`daemon.py`/`cli.py`/`agent_client.py`/`arbiter.py`/
+`governed.py`) is by-design stale — retiring, do not modernize.
+
 ## Two-verb control redesign (2026-11-30, feat/tab-claims — SUPERSEDES the tab-claims slice below)
 
 The operator reviewed the claims design and ruled it **verb bloat**:

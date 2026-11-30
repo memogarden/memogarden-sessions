@@ -80,6 +80,16 @@
   <em>before</em> code exists. Nothing here amends RFC-013 invariants; §4 of the RFC remains the contract.
 </div>
 
+<div class="banner">
+  <strong>Update 2026-11-30 — control vocabulary SUPERSEDED.</strong> This proposal's
+  <code>commandeer</code>/<code>grant</code>/<code>agent_request</code> naming reflects the pre-shell
+  vocabulary. The shipped model (Terrarium, in production since 0.1.0-9) is the two-verb
+  <code>use</code>/<code>release</code> machine with the operator-over-agent hierarchy — RFC-013 §12.1
+  amendments of 2026-11-30 are the design of record; the mechanics live in
+  <code>shell/src/control.cjs</code> + <code>memogarden_sessions/bridge_daemon.py</code> (parity-tested).
+  Read this document for the architecture intent, not the control vocabulary.
+</div>
+
 <nav class="toc">
   <strong>Contents</strong>
   <ol>

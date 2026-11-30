@@ -97,9 +97,10 @@ not deduplicated — the menu build order wins, so avoid collisions.
 - **Bind new functionality.** The config maps *actions that exist* to
   keys. New verbs (e.g. a find bar, downloads listing) are code changes →
   rebuild + `pacman -U`.
-- **Bind control-plane verbs.** Grant/commandeer are tab-UI buttons and
-  CLI/bridge verbs by design (operator sovereignty is not a keystroke
-  away from an agent's cursor).
+- **Bind control-plane verbs.** Use/release live in the tab-UI buttons
+  and the CLI/bridge verbs by design (the control hierarchy is not a
+  keystroke away from an agent's cursor; `focus_omnibox` is the
+  sanctioned exception — it targets chrome, not tabs).
 - **Per-session maps.** One user config drives every session shell;
   sessions are identity/custody containers, not UI profiles (for now).
 

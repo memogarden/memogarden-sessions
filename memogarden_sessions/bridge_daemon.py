@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
-DAEMON_SOCK = ROOT / "daemon.pid" and ROOT / "daemon.sock"
+DAEMON_SOCK = ROOT / "daemon.sock"
 PID_FILE = ROOT / "daemon.pid"
 
 OPEN, OPERATOR, AGENT = "open", "operator", "agent"

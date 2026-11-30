@@ -122,10 +122,10 @@ class Bridge {
     switch (verb) {
       case 'tabs': return this.tabs.list();
       case 'new_tab': {
-        // Agent-created tabs are BORN AGENT-HELD (composition-era design
-        // rule carried into the shell era): no grant round-trip. The
+        // Agent-created tabs are BORN AGENT-HELD (a `use` at birth — the
+        // composition-era design rule carried into the shell era). The
         // daemon mirrors its arbiter from the returned id; the operator
-        // sees the held banner + reason and can commandeer as always.
+        // sees the held banner + reason and can take over as always.
         const url = params.url ? toURL(params.url) : null;
         if (params.url && !url) {
           throw new Error('cannot parse URL: ' + String(params.url).slice(0, 120));

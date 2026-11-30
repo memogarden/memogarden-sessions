@@ -333,7 +333,7 @@ test('FACT_WHITELIST is exactly the §12.1 set', () => {
 
 test('USE_TABLE/RELEASE_TABLE cover every state×actor cell', () => {
   for (const st of [OPEN, OPERATOR, AGENT]) {
-    for (const actor of [OPEN && 'agent', 'operator']) {
+    for (const actor of ['agent', 'operator']) {
       assert.ok(USE_TABLE[st][actor], 'use ' + st + '/' + actor);
       assert.ok(RELEASE_TABLE[st][actor], 'release ' + st + '/' + actor);
     }
