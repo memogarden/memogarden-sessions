@@ -162,61 +162,99 @@ class BridgeAgent:
                           target=target, paths=[str(p) for p in paths], index=index)
 
 
+def _usage(err: str | None = None) -> None:
+    """Usage text. With `err`: stderr + exit 1; without: stdout (help).
+    Bare invocation is an ERROR — it used to fall through to `tabs`
+    silently (issue #6)."""
+    text = (
+        "usage: bridge_agent <verb> [session] [args...]\n"
+        "\n"
+        "  tabs <session>                          list tabs + control state (run first)\n"
+        "  use <session> <tab> [reason]            exclusive use; CLI form queues without blocking\n"
+        "  release <session> <tab>                 let go / withdraw a queued ask\n"
+        "  new_tab [session] [url] [reason]        new tab, born agent-held\n"
+        "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
+        "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
+        "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
+        "  click <session> <tab> <ref|sel>\n"
+        "  navigate <session> <tab> <url>\n"
+        "  press_key <session> <tab> <key>\n"
+        "  set_files <session> <tab> <selector> <comma,paths>\n"
+        "\n"
+        "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
+        "(blocking use with wait=None, exceptions instead of exit codes).\n"
+    )
+    if err:
+        print("bridge_agent: " + err, file=sys.stderr)
+        print(text, file=sys.stderr)
+        sys.exit(1)
+    print(text)
+    sys.exit(0)
+
+
 if __name__ == "__main__":
     a = BridgeAgent()
     argv = sys.argv[1:]
     out_file = None
     if "--out" in argv:
         i = argv.index("--out")
+        if i + 1 >= len(argv):
+            _usage("--out needs a file argument")
         out_file = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
-    verb = argv[0] if argv else "tabs"
+    verb = argv[0] if argv else None
+    if verb in ("-h", "--help", "help"):
+        _usage()
+    if verb is None:
+        _usage("bare invocation is an error — name a verb (-h for usage)")
     args = argv[1:]
     session = args[0] if args else "default"
-    if verb == "tabs":
-        print(json.dumps(a.tabs(session), indent=2))
-    elif verb == "use":
-        # use <session> <tab> [reason] — CLI form queues WITHOUT blocking
-        # (wait=0): the import surface is the complete one (default there
-        # blocks until the operator's release).
-        print(json.dumps(a.use(session, int(args[1]),
-                               args[2] if len(args) > 2 else None, wait=0)))
-    elif verb == "release":
-        print(json.dumps(a.release(session, int(args[1]))))
-    elif verb == "new_tab":
-        # new_tab [session] [url] [reason]
-        print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
-                                   args[2] if len(args) > 2 else None)))
-    elif verb == "snapshot":
-        res = a.snapshot(session, int(args[1]))
-        # FULL JSON — the old [:4000] slice cut mid-object and produced
-        # unparseable output (F7); --out redirects the payload to a file
-        text = json.dumps(res, indent=2)
-        if out_file:
-            Path(out_file).write_text(text)
-            print(f"snapshot -> {out_file} ({len(res.get('entries', []))} entries)")
+    try:
+        if verb == "tabs":
+            print(json.dumps(a.tabs(session), indent=2))
+        elif verb == "use":
+            # use <session> <tab> [reason] — CLI form queues WITHOUT blocking
+            # (wait=0): the import surface is the complete one (default there
+            # blocks until the operator's release).
+            print(json.dumps(a.use(session, int(args[1]),
+                                   args[2] if len(args) > 2 else None, wait=0)))
+        elif verb == "release":
+            print(json.dumps(a.release(session, int(args[1]))))
+        elif verb == "new_tab":
+            # new_tab [session] [url] [reason]
+            print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
+                                       args[2] if len(args) > 2 else None)))
+        elif verb == "snapshot":
+            res = a.snapshot(session, int(args[1]))
+            # FULL JSON — the old [:4000] slice cut mid-object and produced
+            # unparseable output (F7); --out redirects the payload to a file
+            text = json.dumps(res, indent=2)
+            if out_file:
+                Path(out_file).write_text(text)
+                print(f"snapshot -> {out_file} ({len(res.get('entries', []))} entries)")
+            else:
+                print(text)
+        elif verb == "content":
+            text = a.content(session, int(args[1])).get("text", "")
+            if out_file:
+                Path(out_file).write_text(text)
+                print(f"content -> {out_file} ({len(text)} chars)")
+            else:
+                print(text)  # untruncated (F7)
+        elif verb == "fill":
+            print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
+        elif verb == "click":
+            print(json.dumps(a.click(session, int(args[1]), args[2])))
+        elif verb == "navigate":
+            print(json.dumps(a.navigate(session, int(args[1]), args[2])))
+        elif verb == "press_key":
+            print(json.dumps(a.press_key(session, int(args[1]), args[2])))
+        elif verb == "set_files":
+            paths = args[3].split(",")
+            print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
         else:
-            print(text)
-    elif verb == "content":
-        text = a.content(session, int(args[1])).get("text", "")
-        if out_file:
-            Path(out_file).write_text(text)
-            print(f"content -> {out_file} ({len(text)} chars)")
-        else:
-            print(text)  # untruncated (F7)
-    elif verb == "fill":
-        print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
-    elif verb == "click":
-        print(json.dumps(a.click(session, int(args[1]), args[2])))
-    elif verb == "navigate":
-        print(json.dumps(a.navigate(session, int(args[1]), args[2])))
-    elif verb == "press_key":
-        print(json.dumps(a.press_key(session, int(args[1]), args[2])))
-    elif verb == "set_files":
-        paths = args[3].split(",")
-        print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
-    else:
-        print("verbs: tabs|new_tab|use|release|snapshot|content|fill|"
-              "click|navigate|press_key|set_files [session] [tab] ...",
-              file=sys.stderr)
-        sys.exit(1)
+            _usage("unknown verb: " + str(verb))
+    except IndexError:
+        _usage(f"{verb}: missing arguments")
+    except ValueError as exc:
+        _usage(f"{verb}: bad argument ({exc})")
