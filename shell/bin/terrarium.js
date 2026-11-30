@@ -471,9 +471,13 @@ const cmds = {
     // --background (issue #3): agent-driven opens must not steal the
     // operator's focus — the shell shows the window without taking focus
     // (showInactive; presence stays signaled via the compositor).
-    const restArr = Array.isArray(rest) ? rest : (rest || []);
+    // Flags ride WITH the url: strip them so restArr[0] stays the
+    // positional url even for `open <name> --background <url>` (#3
+    // lookover — '--background' was winning the --mg-url slot and the
+    // real url was dropped).
+    const restArr = (Array.isArray(rest) ? rest : (rest || [])).filter((a) => a !== '--background');
     const background = Array.isArray(opts) ? false : !!(opts && opts.background)
-      || restArr.includes('--background');
+      || (Array.isArray(rest) ? rest : (rest || [])).includes('--background');
     const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=terrarium'];
     if (background) args.push('--mg-background');
     if (restArr[0]) args.push('--mg-url', restArr[0]);
