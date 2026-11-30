@@ -85,3 +85,22 @@ def test_query_value_flag_without_value_is_usage():
     r = run_cli("query", "default", "1", "div", "--attrs")
     assert r.returncode == 1
     assert "--attrs needs a value" in r.stderr
+
+
+def test_wait_for_no_condition_is_usage():
+    r = run_cli("wait_for", "default", "1")
+    assert r.returncode == 1
+    assert "exactly one" in r.stderr
+
+
+def test_wait_for_two_conditions_is_usage():
+    r = run_cli("wait_for", "default", "1", "--text", "a", "--selector", "#b")
+    assert r.returncode == 1
+    assert "exactly one" in r.stderr
+
+
+def test_wait_for_bad_timeout_is_usage_not_a_traceback():
+    r = run_cli("wait_for", "default", "1", "--text", "a", "--timeout", "zzz")
+    assert r.returncode == 1
+    assert "bad argument" in r.stderr
+    assert "Traceback" not in r.stderr

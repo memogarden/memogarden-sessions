@@ -26,6 +26,12 @@ const VERB_TIMEOUT_MS = {
   press_key: 5000, set_files: 20000, // CDP round-trips per file
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
 };
+// wait_for's budget IS the caller's --timeout (≤60s) — the bridge pads it
+// so the in-page deadline fires first and the structured {ok:false,
+// timedOut} result wins the race (a bridge timeout would discard it).
+const WAIT_FOR_MAX_S = 60;
+const waitForBudgetMs = (timeoutS) =>
+  (Number.isFinite(timeoutS) && timeoutS > 0 ? Math.min(timeoutS, WAIT_FOR_MAX_S) : 20) * 1000 + 5000;
 function withTimeout(p, ms, label) {
   return Promise.race([
     p,
@@ -157,6 +163,12 @@ class Bridge {
         return withTimeout(this.tabs.query(params.tab, params.selector, {
           limit: params.limit, attrs: params.attrs, html: params.html,
         }), VERB_TIMEOUT_MS.query, 'query');
+      }
+      case 'wait_for': {
+        // Ungated (introspection): reads state until a condition holds
+        // (issue #4) — composes with snapshot: click → wait_for → snapshot.
+        return withTimeout(this.tabs.waitFor(params.tab, params.kind,
+          params.value, params.timeout), waitForBudgetMs(params.timeout), 'wait_for');
       }
       case 'fill': {
         this.gate(params.tab);

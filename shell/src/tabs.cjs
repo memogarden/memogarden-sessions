@@ -446,6 +446,83 @@ class Tabs {
     return t.view.webContents.executeJavaScript(Tabs.buildQueryJs(selector, opts));
   }
 
+  // ---- wait_for (issue #4): settle/await before snapshot. SPAs re-render
+  // asynchronously after every dispatch; without this the agent's only
+  // recovery is guess-and-re-snapshot loops (WhatsApp chat-list collapse
+  // killed refs between snapshot and click). One executeJavaScript that
+  // returns a POLLING promise (250ms tick) — resolves when the condition
+  // holds, returns a structured {ok:false, timedOut} on expiry. Ungated
+  // like query/content: it only READS, it never inputs. Static builder
+  // plain-node-testable, same contract style as buildQueryJs.
+  static WAIT_MAX_TIMEOUT_S = 60;
+  static WAIT_MAX_QUIET_S = 30;
+  static WAIT_MAX_TEXT = 500;
+
+  /** kind: 'text' | 'text-gone' | 'selector' | 'quiet'; value: needle /
+   *  CSS selector / quiet seconds; timeout: overall budget (s). */
+  static buildWaitJs(kind, value, timeoutS) {
+    const timeout = Number.isFinite(timeoutS) && timeoutS > 0
+      ? Math.min(timeoutS, Tabs.WAIT_MAX_TIMEOUT_S) : 20;
+    const needle = JSON.stringify(String(value ?? '').slice(0, Tabs.WAIT_MAX_TEXT));
+    let condJs;
+    if (kind === 'text' || kind === 'text-gone') {
+      condJs = `(() => { const t = document.body ? document.body.innerText : '';
+        return t.includes(${needle}) ${kind === 'text-gone' ? '=== false' : '=== true'}; })()`;
+    } else if (kind === 'selector') {
+      condJs = `(() => { try { return document.querySelector(${needle}) !== null; }
+        catch (e) { return { invalid: String((e && e.message) || e).slice(0, 160) }; } })()`;
+    } else if (kind === 'quiet') {
+      const quietMs = Math.round(Math.min(Number(value) > 0 ? Number(value) : 2,
+        Tabs.WAIT_MAX_QUIET_S) * 1000);
+      return `(() => new Promise((resolve) => {
+        const t0 = Date.now();
+        const deadline = t0 + ${Math.round(timeout * 1000)};
+        let lastMutation = t0;
+        const obs = new MutationObserver(() => { lastMutation = Date.now(); });
+        obs.observe(document.documentElement, { subtree: true, childList: true,
+          characterData: true, attributes: true });
+        const iv = setInterval(() => {
+          if (Date.now() - lastMutation >= ${quietMs}) {
+            clearInterval(iv); obs.disconnect();
+            resolve({ ok: true, waitedMs: Date.now() - t0, condition: 'quiet' });
+          } else if (Date.now() >= deadline) {
+            clearInterval(iv); obs.disconnect();
+            resolve({ ok: false, timedOut: true, waitedMs: Date.now() - t0,
+              error: 'page never went quiet (still mutating) — live SPAs may never settle' });
+          }
+        }, 150);
+      }))()`;
+    } else {
+      throw new Error('unknown wait condition: ' + String(kind));
+    }
+    return `(() => new Promise((resolve) => {
+      const t0 = Date.now();
+      const deadline = t0 + ${Math.round(timeout * 1000)};
+      const iv = setInterval(() => {
+        let hit;
+        try { hit = ${condJs}; } catch (e) { hit = false; }
+        if (hit && !hit.invalid) {
+          clearInterval(iv);
+          resolve({ ok: true, waitedMs: Date.now() - t0, condition: ${JSON.stringify(kind)} });
+        } else if (hit && hit.invalid) {
+          clearInterval(iv);
+          resolve({ ok: false, error: 'invalid selector: ' + hit.invalid });
+        } else if (Date.now() >= deadline) {
+          clearInterval(iv);
+          resolve({ ok: false, timedOut: true, waitedMs: Date.now() - t0,
+            condition: ${JSON.stringify(kind)},
+            error: ${JSON.stringify(kind)} + ' not satisfied within ${timeout}s' });
+        }
+      }, 250);
+    }))()`;
+  }
+
+  async waitFor(tab, kind, value, timeoutS) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    return t.view.webContents.executeJavaScript(Tabs.buildWaitJs(kind, value, timeoutS));
+  }
+
   // ---- gated dispatch (agent-held tabs only — Runtime path, §12.4) ----
 
   async fill(tab, target, value) {

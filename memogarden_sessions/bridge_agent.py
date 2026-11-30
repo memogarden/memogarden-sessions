@@ -89,6 +89,29 @@ class BridgeAgent:
             params["attrs"] = [str(a) for a in attrs]
         return self._call("query", **params)
 
+    def wait_for(self, session: str, tab: int, text: str | None = None,
+                 text_gone: str | None = None, selector: str | None = None,
+                 quiet: float | None = None, timeout: float = 20.0) -> dict:
+        """Settle/await before snapshot (issue #4) — SPAs re-render async
+        after every dispatch; this replaces guess-and-re-snapshot loops.
+        EXACTLY ONE condition: `text` (appears), `text_gone` (absent),
+        `selector` (matches), or `quiet` (no DOM mutations for N seconds —
+        live SPAs may never settle; prefer text/selector there). Resolves
+        {ok: true, waitedMs}; expiry returns {ok: false, timedOut} —
+        structured, not an exception (a timed-out condition may still land
+        later; re-check with snapshot/query)."""
+        conds = [("text", text), ("text-gone", text_gone),
+                 ("selector", selector), ("quiet", quiet)]
+        given = [(k, v) for k, v in conds if v is not None]
+        if len(given) != 1:
+            raise ValueError("exactly one condition: text / text_gone / "
+                             "selector / quiet")
+        kind, value = given[0]
+        budget = timeout if (isinstance(timeout, (int, float)) and timeout > 0) else 20.0
+        return self._call("wait_for", _timeout=min(budget, 60.0) + 30.0,
+                          session=session, tab=tab, kind=kind, value=value,
+                          timeout=timeout)
+
     # ---- control: use and release (the two verbs) ----
 
     def use(self, session: str, tab: int, reason: str | None = None,
@@ -226,6 +249,8 @@ def _usage(err: str | None = None) -> None:
         "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
         "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
         "  query <session> <tab> <selector>        raw-DOM matches + attrs [--limit N] [--attrs a,b] [--html]\n"
+        "  wait_for <session> <tab> (--text S | --text-gone S | --selector CSS | --quiet SEC)\n"
+        "                                   [--timeout N] — settle before snapshot\n"
         "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
         "  click <session> <tab> <ref|sel>\n"
         "  navigate <session> <tab> <url>\n"
@@ -308,6 +333,20 @@ if __name__ == "__main__":
                 print(f"query -> {out_file} ({res.get('returned', 0)}/{res.get('count', 0)} matches)")
             else:
                 print(json.dumps(res, indent=2))
+        elif verb == "wait_for":
+            pos, fl = _scan_flags(args, ("--text", "--text-gone", "--selector",
+                                         "--quiet", "--timeout"))
+            if len(pos) < 2:
+                _usage("wait_for: missing arguments (need session, tab)")
+            conds = [k for k in ("--text", "--text-gone", "--selector", "--quiet") if k in fl]
+            if len(conds) != 1:
+                _usage("wait_for: exactly one of --text / --text-gone / --selector / --quiet")
+            timeout = float(fl.get("--timeout", "20"))
+            kw = {"--text": "text", "--text-gone": "text_gone",
+                  "--selector": "selector", "--quiet": "quiet"}
+            res = a.wait_for(pos[0], int(pos[1]), timeout=timeout,
+                             **{kw[conds[0]]: fl[conds[0]]})
+            print(json.dumps(res, indent=2))
         elif verb == "fill":
             print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
         elif verb == "click":

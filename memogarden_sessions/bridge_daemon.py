@@ -282,6 +282,9 @@ class BridgeConnection:
         "press_key": 5.0, "set_files": 20.0,
         "new_tab": 10.0, "close_tab": 5.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
+        # wait_for: budget = the caller's --timeout (≤60s, enforced at the
+        # shell) + pad — the in-page deadline must win the race
+        "wait_for": 65.0,
     }
 
     def _handle_event(self, frame: dict) -> None:
@@ -461,6 +464,17 @@ class BridgeDaemon:
             # Introspection (RFC-013 §12.4): always allowed — a selector
             # read sees what `content` sees, structured (issue #2).
             return await self.bridge_for(session).request(verb, params)
+        if verb == "wait_for":
+            # Introspection too (issue #4): it only reads, never inputs —
+            # composes with snapshot (click → wait_for → snapshot).
+            timeout = BridgeConnection.VERB_TIMEOUTS["wait_for"]
+            try:
+                t = float(params.get("timeout"))
+                if t > 0:
+                    timeout = min(t, 60.0) + 5.0
+            except (TypeError, ValueError):
+                pass
+            return await self.bridge_for(session).request(verb, params, timeout=timeout)
         raise RuntimeError(f"unknown verb {verb}")
 
     # ---- queued use → agent notification (the blocking `use`) ----
