@@ -89,6 +89,7 @@ surface is the complete one).
 | `close_tab` | session tab | — | close a tab YOU hold — the tidy-up half of `new_tab`; scratch tabs don't linger. Refused on open and operator-held tabs (the operator's browsing is theirs) |
 | `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
 | `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |
+| `query` | session tab selector [--limit N] [--attrs a,b] [--html] | no | **Raw-DOM query** — CSS selector → matched elements with their attributes + text. Sees what `snapshot` structurally cannot: `data-*` attributes (WhatsApp Web's per-message `data-id` — the scraper-v2 delta key) and virtualized-list rows. Bounded: ≤500 rows (default 50), 300-char text, 200-char attr values, 2000-char `--html`. A live snapshot ref rides in `ref` when the element has one — click/fill it directly |
 | `fill` | session tab ref value | dispatch | set a field via the native value setter (React controlled inputs commit; fires input/change). Allowed on open + agent-held; refused on operator-held |
 | `click` | session tab ref | dispatch | click an element (scrolls into view) |
 | `navigate` | session tab url | dispatch | in-place navigation — control persists. Refs die; re-snapshot after |
@@ -202,8 +203,8 @@ publish click. Never trust a single post-fill snapshot on such pages.
 
 - **Restored tabs** (session reopened) can hang `executeJavaScript` —
   prefer fresh tabs or probe with a cheap `content` first.
-- **Single-frame walker**: iframe content is not reachable yet (CDP
-  accessibility snapshot is the planned robust path).
+- **Single-frame walker**: iframe content is not reachable yet in
+  snapshot/query (CDP accessibility snapshot is the planned robust path).
 - **printable `press_key` chars insert text without a keydown** (Electron
   `char` event) — keydown-dependent widgets need special keys or a
   click-first compose; `set_files`' change events DO fire natively.

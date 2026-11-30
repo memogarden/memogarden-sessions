@@ -276,7 +276,8 @@ class BridgeConnection:
     # per-verb budgets (seconds) — trusted typing later runs longer, so
     # timeouts are per-verb, not one-size
     VERB_TIMEOUTS = {
-        "snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0,
+        "snapshot": 10.0, "content": 10.0, "query": 10.0,
+        "fill": 10.0, "click": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0,
         "new_tab": 10.0, "close_tab": 5.0,
@@ -456,7 +457,9 @@ class BridgeDaemon:
                                       {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
                 raise RuntimeError("dispatch_refused: " + reason)
             return await self.bridge_for(session).request(verb, params)
-        if verb == "snapshot" or verb == "content":
+        if verb in ("snapshot", "content", "query"):
+            # Introspection (RFC-013 §12.4): always allowed — a selector
+            # read sees what `content` sees, structured (issue #2).
             return await self.bridge_for(session).request(verb, params)
         raise RuntimeError(f"unknown verb {verb}")
 
