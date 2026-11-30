@@ -86,7 +86,7 @@ function renderItems(sessionDir, sessionName, machine) {
   const captures = captureIndex(events);
   const out = [];
 
-  // 1. staged artifacts → gmail-parity Attachment facts
+  // 1. staged artifacts → gmail-parity File facts
   for (const [dirName, stream] of STREAM_DIRS) {
     const dir = path.join(sessionDir, dirName);
     let names = [];
@@ -126,7 +126,7 @@ function renderItems(sessionDir, sessionName, machine) {
           url: (ev && ev.url) || null,
           // importer reads event.downloaded_by, but the daemon's
           // _save_download emits actor= — a live field-name mismatch that
-          // stamps every drained Attachment 'unknown'. The proposal
+          // stamps every drained File 'unknown'. The proposal
           // renders the FIXED shape (downloaded_by, actor fallback);
           // slice 2 ratifies the fix on the drain side.
           downloaded_by: (ev && ((ev.downloaded_by ?? ev.actor) || 'unknown')) || 'unknown',

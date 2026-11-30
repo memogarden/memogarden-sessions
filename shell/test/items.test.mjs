@@ -44,11 +44,11 @@ test('items render: artifacts → events → entity, in drain order with exact s
   const { d, manifest } = fixture();
   const items = renderItems(d, 'finance', 'js-xiaomi');
 
-  // order: Attachment(s) first, then facts in event order, entity last
+  // order: File(s) first, then facts in event order, entity last
   assert.equal(items[0].type, 'File');
   assert.equal(items[items.length - 1].proposal, 'entity');
 
-  // -- Attachment: field-for-field importer._fact parity
+  // -- File: field-for-field importer._fact parity
   const att = items[0];
   assert.equal(att.type, 'File');
   assert.equal(att.metadata.stream, 'downloads');
@@ -92,7 +92,7 @@ test('items render: artifacts → events → entity, in drain order with exact s
   assert.equal(ce.data.event, 'operator_commandeer');
   assert.equal(ce.data.reason, 'takeover-test');
 
-  // -- download_captured is EVENTS_SKIP: folded into Attachment, never mirrored
+  // -- download_captured is EVENTS_SKIP: folded into File, never mirrored
   assert.equal(items.filter((x) => x.type === 'SessionEvent' && x.data.event === 'download_captured').length, 0);
 
   // -- malformed line skipped

@@ -2,10 +2,10 @@
 // Native custody capture (architecture §2): downloads land in the session's
 // own dir — no Downloads dir exists at all. Event fields mirror
 // governed._save_download (ingestion register C1) so the drain folds
-// provenance into Attachment metadata identically. Additions over the
+// provenance into File metadata identically. Additions over the
 // daemon's record (sha256, mime, url_chain) are flagged for slice-2
 // evaluation; they are invisible to the current drain (download_captured
-// is EVENTS_SKIP and only named fields feed Attachment metadata).
+// is EVENTS_SKIP and only named fields feed File metadata).
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
