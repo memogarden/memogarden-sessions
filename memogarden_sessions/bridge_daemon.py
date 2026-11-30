@@ -536,14 +536,23 @@ def main() -> None:
     asyncio.set_event_loop(loop)
 
     def _sigterm(*_):
+        # Unlink ONLY if we still own the files: a hung daemon TERM'd twice
+        # re-ran this handler after a successor had already taken over and
+        # deleted the SUCCESSOR's pid+sock (found live 2026-11-30 during the
+        # two-verb deploy — the replacement daemon became unreachable while
+        # still listening on a vanished path).
+        owned = False
         try:
-            PID_FILE.unlink()
-        except FileNotFoundError:
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                owned = True
+                PID_FILE.unlink()
+        except (FileNotFoundError, OSError):
             pass
-        try:
-            DAEMON_SOCK.unlink()
-        except FileNotFoundError:
-            pass
+        if owned:
+            try:
+                DAEMON_SOCK.unlink()
+            except OSError:
+                pass
         loop.stop()
 
     signal.signal(signal.SIGTERM, _sigterm)
