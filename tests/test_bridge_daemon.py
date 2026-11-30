@@ -225,6 +225,10 @@ class FakeShell:
                                          "activeId": 1, "session": "x"}
                     elif frame["verb"] == "fill":
                         res["result"] = {"ok": True, "len": 1}
+                    elif frame["verb"] == "query":
+                        res["result"] = {"title": "t", "url": "https://x/",
+                                         "count": 1, "returned": 1, "truncated": False,
+                                         "matches": [{"tag": "div", "attrs": {"data-id": "m1"}}]}
                     elif frame["verb"] == "new_tab":
                         res["result"] = {"tab": 7, "control": "agent"}
                     elif frame["verb"] == "close_tab":
@@ -654,6 +658,33 @@ def test_blocking_use_fails_on_tab_close_and_bridge_loss(tmp_path):
                 raise AssertionError("bridge-loss use should raise")
             except RuntimeError as e:
                 assert "bridge connection lost" in str(e)
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_query_is_introspection_routes_on_operator_held(tmp_path):
+    """query (issue #2) is a LOOK verb: ungated like snapshot/content — it
+    routes to the shell even while the OPERATOR holds the tab (no input
+    reaches the page; RFC-013 §12.4 always-look)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "query", "params": {
+                "session": "x", "tab": 1, "selector": "[data-id]",
+                "limit": 10, "actor": "agent"}})
+            assert res["count"] == 1
+            assert res["matches"][0]["attrs"]["data-id"] == "m1"
+            qs = [r for r in fake.requests if r["verb"] == "query"]
+            assert len(qs) == 1
+            assert qs[0]["params"]["selector"] == "[data-id]"
+            assert qs[0]["params"]["limit"] == 10
         finally:
             await conn.close()
             await fake.stop()

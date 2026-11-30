@@ -389,6 +389,63 @@ class Tabs {
     return t.view.webContents.executeJavaScript('document.body ? document.body.innerText : ""');
   }
 
+  // ---- raw-DOM query (issue #2): CSS selector -> matched elements with
+  // attributes + text. The a11y snapshot structurally cannot see data-*
+  // attributes (WhatsApp Web's per-message data-id — the delta-detection
+  // key for scraper v2) or virtualized-list rows; this is the targeted
+  // read half of the deferred CDP-snapshot idea. BOUNDED by design (rows,
+  // per-row text/html, attr names, attr values) — a selector read, not a
+  // raw JS-eval surface. Ungated like snapshot/content (RFC-013 §12.4).
+  static QUERY_DEFAULT_ATTRS = ['data-id', 'id', 'role', 'aria-label'];
+
+  /** Static so plain-node tests can assert the bounds/escaping without a
+   *  DOM (the generated JS runs via executeJavaScript). */
+  static buildQueryJs(selector, opts = {}) {
+    const lim = Number.isInteger(opts.limit) && opts.limit > 0 ? Math.min(opts.limit, 500) : 50;
+    const attrs = (Array.isArray(opts.attrs) && opts.attrs.length)
+      ? opts.attrs.map((a) => String(a)).filter((a) => a && a.length <= 128).slice(0, 16)
+      : Tabs.QUERY_DEFAULT_ATTRS;
+    return `(() => {
+      let matches;
+      try { matches = document.querySelectorAll(${JSON.stringify(String(selector))}); }
+      catch (e) { return { ok: false, error: 'invalid selector: ' + String((e && e.message) || e).slice(0, 160) }; }
+      const attrNames = ${JSON.stringify(attrs)};
+      const wantHtml = ${opts.html ? 'true' : 'false'};
+      const lim = ${lim};
+      const out = [];
+      let total = 0;
+      for (const el of matches) {
+        total++;
+        if (out.length >= lim) continue;
+        const attrs = {};
+        for (const a of attrNames) {
+          if (el.hasAttribute(a)) attrs[a] = String(el.getAttribute(a)).slice(0, 200);
+        }
+        const row = {
+          // a live snapshot ref, if this element was marked — the agent can
+          // click/fill it directly without re-snapshotting
+          ref: el.getAttribute('data-mg-ref') || undefined,
+          tag: el.tagName.toLowerCase(),
+          text: String(el.innerText || '').trim().slice(0, 300) || undefined,
+          attrs,
+        };
+        if (wantHtml) row.html = String(el.outerHTML).slice(0, 2000);
+        out.push(row);
+      }
+      return {
+        title: document.title, url: location.href,
+        count: total, returned: out.length, truncated: total > out.length,
+        matches: out,
+      };
+    })()`;
+  }
+
+  async query(tab, selector, opts = {}) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    return t.view.webContents.executeJavaScript(Tabs.buildQueryJs(selector, opts));
+  }
+
   // ---- gated dispatch (agent-held tabs only — Runtime path, §12.4) ----
 
   async fill(tab, target, value) {

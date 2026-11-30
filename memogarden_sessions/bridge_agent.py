@@ -72,6 +72,23 @@ class BridgeAgent:
     def content(self, session: str, tab: int) -> dict:
         return self._call("content", session=session, tab=tab)
 
+    def query(self, session: str, tab: int, selector: str,
+              limit: int = 50, attrs: list[str] | None = None,
+              html: bool = False) -> dict:
+        """Raw-DOM query (issue #2): CSS selector -> matched elements with
+        attributes + text — sees data-* attrs (WhatsApp's per-message
+        data-id) and virtualized rows the a11y snapshot structurally
+        cannot. Bounded: limit (default 50, max 500) rows, 300-char text,
+        200-char attr values, 2000-char html (html=True). Returns {'count',
+        'returned', 'truncated', 'matches': [{ref?, tag, text?, attrs,
+        html?}], title, url}; a live snapshot ref may ride in `ref` so you
+        can click/fill the match directly."""
+        params: dict = {"session": session, "tab": tab,
+                        "selector": selector, "limit": limit, "html": html}
+        if attrs:
+            params["attrs"] = [str(a) for a in attrs]
+        return self._call("query", **params)
+
     # ---- control: use and release (the two verbs) ----
 
     def use(self, session: str, tab: int, reason: str | None = None,
@@ -168,6 +185,32 @@ class BridgeAgent:
                           target=target, paths=[str(p) for p in paths], index=index)
 
 
+def _scan_flags(args: list[str], value_flags: tuple[str, ...],
+                bool_flags: tuple[str, ...] = ()) -> tuple[list[str], dict]:
+    """Pull --flag value / --bool flags out of the tail args, preserving
+    positional order. Unknown or value-less flags are usage errors (the
+    CLI is strict: a typo must not silently change meaning)."""
+    pos: list[str] = []
+    fl: dict = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in value_flags:
+            if i + 1 >= len(args):
+                _usage(f"{a} needs a value")
+            fl[a] = args[i + 1]
+            i += 2
+        elif a in bool_flags:
+            fl[a] = True
+            i += 1
+        elif a.startswith("--"):
+            _usage(f"unknown flag: {a}")
+        else:
+            pos.append(a)
+            i += 1
+    return pos, fl
+
+
 def _usage(err: str | None = None) -> None:
     """Usage text. With `err`: stderr + exit 1; without: stdout (help).
     Bare invocation is an ERROR — it used to fall through to `tabs`
@@ -182,6 +225,7 @@ def _usage(err: str | None = None) -> None:
         "  close_tab <session> <tab>               close a tab YOU hold (new_tab's tidy-up half)\n"
         "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
         "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
+        "  query <session> <tab> <selector>        raw-DOM matches + attrs [--limit N] [--attrs a,b] [--html]\n"
         "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
         "  click <session> <tab> <ref|sel>\n"
         "  navigate <session> <tab> <url>\n"
@@ -250,6 +294,20 @@ if __name__ == "__main__":
                 print(f"content -> {out_file} ({len(text)} chars)")
             else:
                 print(text)  # untruncated (F7)
+        elif verb == "query":
+            pos, fl = _scan_flags(args, ("--limit", "--attrs"), ("--html",))
+            if len(pos) < 3:
+                _usage("query: missing arguments (need session, tab, selector)")
+            limit = int(fl.get("--limit", "50"))
+            attrs = ([a.strip() for a in fl["--attrs"].split(",") if a.strip()]
+                     if "--attrs" in fl else None)
+            res = a.query(pos[0], int(pos[1]), pos[2],
+                          limit=limit, attrs=attrs, html="--html" in fl)
+            if out_file:
+                Path(out_file).write_text(json.dumps(res, indent=2))
+                print(f"query -> {out_file} ({res.get('returned', 0)}/{res.get('count', 0)} matches)")
+            else:
+                print(json.dumps(res, indent=2))
         elif verb == "fill":
             print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
         elif verb == "click":

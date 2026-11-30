@@ -21,7 +21,7 @@ const { toURL } = require('./urlnorm.cjs');
 // renderer must never wedge the bridge; a late result is discarded —
 // timeout is NOT cancellation, the action may still land in the page).
 const VERB_TIMEOUT_MS = {
-  snapshot: 10000, content: 10000, fill: 10000, click: 10000,
+  snapshot: 10000, content: 10000, query: 10000, fill: 10000, click: 10000,
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
   press_key: 5000, set_files: 20000, // CDP round-trips per file
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
@@ -151,6 +151,13 @@ class Bridge {
       }
       case 'snapshot': return withTimeout(this.tabs.snapshot(params.tab), VERB_TIMEOUT_MS.snapshot, 'snapshot');
       case 'content': return { text: await withTimeout(this.tabs.content(params.tab), VERB_TIMEOUT_MS.content, 'content') };
+      case 'query': {
+        // Ungated (introspection): a selector read sees what content sees,
+        // structured — no input reaches the page (issue #2).
+        return withTimeout(this.tabs.query(params.tab, params.selector, {
+          limit: params.limit, attrs: params.attrs, html: params.html,
+        }), VERB_TIMEOUT_MS.query, 'query');
+      }
       case 'fill': {
         this.gate(params.tab);
         return withTimeout(this.tabs.fill(params.tab, params.target, params.value), VERB_TIMEOUT_MS.fill, 'fill');

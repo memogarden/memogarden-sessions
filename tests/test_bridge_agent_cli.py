@@ -59,3 +59,29 @@ def test_out_without_value_is_an_error():
     r = run_cli("snapshot", "default", "1", "--out")
     assert r.returncode == 1
     assert "--out needs a file argument" in r.stderr
+
+
+def test_query_missing_args_is_usage_not_a_traceback():
+    r = run_cli("query", "default", "1")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_query_bad_limit_is_usage_not_a_traceback():
+    r = run_cli("query", "default", "1", "div", "--limit", "abc")
+    assert r.returncode == 1
+    assert "bad argument" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_query_unknown_flag_is_usage():
+    r = run_cli("query", "default", "1", "div", "--frob")
+    assert r.returncode == 1
+    assert "unknown flag: --frob" in r.stderr
+
+
+def test_query_value_flag_without_value_is_usage():
+    r = run_cli("query", "default", "1", "div", "--attrs")
+    assert r.returncode == 1
+    assert "--attrs needs a value" in r.stderr
