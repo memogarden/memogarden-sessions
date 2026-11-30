@@ -4,10 +4,13 @@ Prototype surface: same-machine unix socket, `actor='agent'` as a plain
 string - real agent identity (RFC-010 keys -> daemon sessions) lands with
 the API extraction step.
 
-Deliberately NO operator verbs here: agents request (`request_tab`) and
-yield (`release`); `grant`/`commandeer` are operator actions and live in
-the CLI only. The daemon enforces this regardless; the client shape just
-makes the model visible.
+Deliberately NO operator privileges here: two-verb control (2026-11-30
+redesign) — agents `use` and `release`. The asymmetry is the
+operator-over-agent hierarchy, not the verb set: an agent `use` on an
+operator-held tab QUEUES (their release hands over); their `use` on an
+agent-held tab PREEMPTS instantly (hand-back on their release). The
+daemon enforces this regardless; the client shape just makes the model
+visible.
 """
 
 from __future__ import annotations

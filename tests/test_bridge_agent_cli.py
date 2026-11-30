@@ -1,0 +1,61 @@
+"""CLI-ergonomics guards for bridge_agent (issue #6): help exists, bare
+invocation is an error, arg mistakes produce usage — never an IndexError
+traceback. Every case here exits BEFORE any daemon connection (the
+client connects lazily), so these run daemon-free."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def run_cli(*args):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [sys.executable, "-m", "memogarden_sessions.bridge_agent", *args],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+
+
+def test_help_verbs_print_usage_exit_zero():
+    for h in ("-h", "--help", "help"):
+        r = run_cli(h)
+        assert r.returncode == 0, h
+        assert "usage: bridge_agent" in r.stdout, h
+
+
+def test_bare_invocation_is_an_error_not_a_silent_tabs():
+    r = run_cli()
+    assert r.returncode == 1
+    assert "bare invocation is an error" in r.stderr
+    assert "usage: bridge_agent" in r.stderr
+
+
+def test_unknown_verb_names_the_verb():
+    r = run_cli("frobnicate", "default")
+    assert r.returncode == 1
+    assert "unknown verb: frobnicate" in r.stderr
+
+
+def test_snapshot_dash_arg_is_usage_not_a_traceback():
+    r = run_cli("snapshot", "--help", "default")
+    assert r.returncode == 1
+    assert "bad argument" in r.stderr
+    assert "usage: bridge_agent" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_missing_tab_is_usage_not_a_traceback():
+    r = run_cli("snapshot", "default")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_out_without_value_is_an_error():
+    r = run_cli("snapshot", "default", "1", "--out")
+    assert r.returncode == 1
+    assert "--out needs a file argument" in r.stderr
