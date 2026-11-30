@@ -26,6 +26,13 @@ function flag(name) {
 
 const sessionName = flag('--mg-session');
 const root = flag('--mg-root');
+// Issue #3: agent-driven opens (a scheduled ingestion unparking the
+// session) must not steal the operator's focus. The CLI passes
+// --mg-background on open/rehydrate; the boot reveal shows the window
+// WITHOUT taking keyboard/cursor focus (showInactive — presence stays
+// signaled, the compositor may still mark it demands-attention). Only
+// focus theft is banned (operator refinement 2026-11-30).
+const backgroundOpen = !!flag('--mg-background');
 // Chromium may reorder the spawned command line (switches first, positional
 // values moved to the tail) before/around Node's argv capture — observed
 // live 2026-11-28 (a klauncher link-click landed "New tab" instead of the
@@ -72,13 +79,22 @@ function extractForwardedUrl(argv) {
   if (i >= 0 && argv[i + 1] && URL_SHAPE.test(argv[i + 1])) return argv[i + 1];
   return argv.find((a) => typeof a === 'string' && URL_SHAPE.test(a) && a !== sessionName) || null;
 }
-function reveal(win) {
+function reveal(win, focus = true) {
   // Browser best practice for link activation: always REQUEST focus.
   // The compositor decides (KWin focus-stealing prevention + xdg-activation
   // tokens): honored → raise; denied → the window is marked
   // demands-attention and the taskbar flashes. Either way there is a
   // visible signal — never a silent background tab.
-  try { win.show(); win.focus(); } catch {}
+  // Issue #3: --mg-background boots (agent-driven unparks) show the window
+  // WITHOUT taking keyboard/cursor focus — showInactive() keeps the window
+  // visible (the compositor may still mark it demands-attention) but never
+  // takes keyboard/cursor focus. Presence stays signaled; only focus theft
+  // is banned (operator refinement 2026-11-30). Operator-initiated
+  // second-instance forwards keep default reveal() — focused (below).
+  try {
+    if (!focus) { win.showInactive(); }
+    else { win.show(); win.focus(); }
+  } catch {}
 }
 
 surface.electron.app.on('second-instance', (_e, argv) => {
@@ -218,7 +234,7 @@ async function main() {
   if (!tabs.views.size) tabs.create(null);
   log.emit('session_opened', { pid: process.pid });
 
-  win.once('ready-to-show', () => reveal(win));
+  win.once('ready-to-show', () => reveal(win, !backgroundOpen));
   win.loadFile(path.join(__dirname, 'chrome', 'index.html'));
   // The initial tabs.push() may fire before the renderer finished loading
   // (send-before-subscribe race) — re-push once the chrome UI is live.
