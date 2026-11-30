@@ -45,12 +45,12 @@ test('items render: artifacts → events → entity, in drain order with exact s
   const items = renderItems(d, 'finance', 'js-xiaomi');
 
   // order: Attachment(s) first, then facts in event order, entity last
-  assert.equal(items[0].type, 'Attachment');
+  assert.equal(items[0].type, 'File');
   assert.equal(items[items.length - 1].proposal, 'entity');
 
   // -- Attachment: field-for-field importer._fact parity
   const att = items[0];
-  assert.equal(att.type, 'Attachment');
+  assert.equal(att.type, 'File');
   assert.equal(att.metadata.stream, 'downloads');
   assert.equal(att.data.filename, 'statement.pdf');
   assert.equal(att.data.mime_type, 'application/pdf');
@@ -117,7 +117,7 @@ test('mtim fallback when no provenance event matches (drain parity)', () => {
   fs.writeFileSync(path.join(d, 'session.json'), JSON.stringify({ name: 'x', machine: 'm', state: 'dehydrated', seq: 0 }));
   const items = renderItems(d, 'x', 'm');
   const att = items[0];
-  assert.equal(att.type, 'Attachment');
+  assert.equal(att.type, 'File');
   assert.equal(att.metadata.url, null);
   assert.equal(att.metadata.downloaded_by, 'unknown');
   assert.match(att.canonical_at, /^\d{4}-\d{2}-\d{2}T/); // mtime-derived

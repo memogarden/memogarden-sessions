@@ -255,7 +255,7 @@ class GovernedSession:
         Core drain needs (RFC-013 §8 / ingestion register C1): a
         download_captured event carries origin URL, capture time, who held
         the downloading tab, size and content type. The drain folds this
-        into the Attachment fact's metadata (D2), so nothing here needs to
+        into the File fact's metadata (D2), so nothing here needs to
         reach Core - cache semantics: this dir drains and empties."""
         ddir = self.s.dir / "downloads"
         ddir.mkdir(parents=True, exist_ok=True)

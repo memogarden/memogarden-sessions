@@ -1,6 +1,6 @@
 """Download provenance (ingestion register C1): _save_download persists
 the file AND emits a download_captured event carrying everything the
-Core drain folds into the Attachment fact's metadata."""
+Core drain folds into the File fact's metadata."""
 
 import asyncio
 import json

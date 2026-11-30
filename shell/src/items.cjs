@@ -106,7 +106,7 @@ function renderItems(sessionDir, sessionName, machine) {
       const mime = (ev && ev.content_type) || guessMime(n);
       out.push({
         proposal: 'fact',
-        type: 'Attachment',
+        type: 'File',
         canonical_at: captured_at,
         data: {
           filename: n,
