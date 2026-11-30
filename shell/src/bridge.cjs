@@ -182,7 +182,12 @@ class Bridge {
       }
       case 'click': {
         this.gate(params.tab);
-        return withTimeout(this.tabs.click(params.tab, params.target), VERB_TIMEOUT_MS.click, 'click');
+        // real_click (issue #28): explicit override of the real-input
+        // dispatch path — undefined lets the shell decide (refs default
+        // real, CSS selectors synthetic). The daemon forwards params
+        // generically, so this rides the wire unchanged.
+        return withTimeout(this.tabs.click(params.tab, params.target, { real: params.real_click }),
+          VERB_TIMEOUT_MS.click, 'click');
       }
       case 'navigate': {
         this.gate(params.tab);

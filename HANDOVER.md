@@ -1,5 +1,64 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — branch `fix/real-input-click`; **shell NOT installed** — needs 0.1.0-15 rebuild + operator tap before WhatsApp ticks can use it; python client + daemon need nothing (daemon forwards params generically, untouched))
+
+The WhatsApp provider's five probe ticks (2026-12-01 night) proved
+synthetic `el.click()` cannot activate pointer-gated rows (WhatsApp Web
+chat rows) — `ok: true` while nothing happened. The fix ships a
+REAL-input path on `click` with two legs and honest telemetry:
+
+- **`real_click` option + ref-defaults-real**: snapshot refs (`eN`)
+  dispatch the real path BY DEFAULT; raw CSS selectors stay synthetic
+  unless `--real` (CLI) / `real_click: true` (client). Rationale: the
+  a11y snapshot no longer sees WhatsApp rows at all, so selectors are
+  the provider's actual surface — the explicit `--real` is their knob.
+- **Leg 1 `send-input`** (primary): `webContents.sendInputEvent`
+  mouseMove→mouseDown→mouseUp at the element's bounding-box center —
+  press_key's trusted pipeline, no debugger attach.
+- **Leg 2 `cdp-input`** (fallback): CDP `Input.dispatchMouseEvent`
+  mouseMoved→mousePressed→mouseReleased via `wc.debugger` (the
+  set_files/screenshot pattern). The issue asked for THIS as primary;
+  live testing inverted the priority — see the platform limit below.
+- **Delivery is MEASURED, not assumed**: a trusted-only sentinel
+  (`window.__mgInputProbe`, capture-phase once pointerdown with client
+  coords) is installed before dispatch and polled after — synthetic
+  events (isTrusted=false) can never light it. Results carry
+  `mode` (`real` | `synthetic` | `synthetic-fallback`), `via`
+  (`send-input` | `cdp-input`), `delivered` (±2px at the aim point),
+  and a best-effort `hit`/`hitTag`/`hitTarget` elementFromPoint check.
+  The bare `{ok: true}` that lied is retired.
+- **Fallback discipline**: real→synthetic fallback only when NOTHING
+  has dispatched (zero-size rect probe, debugger attach failure, both
+  legs undelivered); a CDP sequence interrupted mid-flight returns
+  `ok: false, mode: 'real-partial'` — never a synthetic re-fire on top
+  of a possibly-landed press (double-activation).
+
+**Platform limit (live finding, scratch-realclick matrix, gate page
+2026-12-01)**: NO trusted input reaches an UNMAPPED Electron 45 window
+on Plasma Wayland — sendInputEvent AND CDP Input both silently drop
+(commands resolve, nothing arrives; keys too: `press_key` Enter on the
+unmapped scratch window produced no keydown). The issue's evidence
+table had `press_key Enter` arriving as a "real keydown" — that probe
+must have run while the window was mapped. Consequences for the
+provider: background (`--background`/never-mapped, #27 v3) sessions get
+`mode: 'synthetic-fallback'` with reason "not deliverable" — the tick
+should then either scrape the already-open chat (v1 behavior) or the
+operator maps the window for scrape windows (policy call, #27 ranks).
+On mapped windows the full matrix passes: gated-row `--real` activates,
+ref-default-real activates, legacy synthetic still activates click-only
+rows, zero-size falls back + activates, stale refs give the structured
+miss. Also verified: CDP input leg delivers on mapped windows (tested
+pre-cascade), so the two legs are mutually covering, not vestigial.
+
+Tests: JS 95/95 (`click.test.mjs` pins wantsReal / SEND_STEPS /
+CLICK_STEPS / probe builders incl. the load-bearing `button:'left'`),
+python 67/67 (CLI `--real` parse guards). Live: scratch-realclick
+matrix on the gate page (`/tmp/mg-realclick-issue28/`), session closed
+after. Deploy state: daemon = main (UNTOUCHED by this issue); shell =
+this branch → 0.1.0-15 rebuild (sysadmin aur/terrarium-sessions,
+makepkg re-clone, sudo-gate install). Wire compat: old shells ignore
+`real_click`; new shells do the ref-default-real without it.
+
 Debrief for the next session picking this up. Design of record:
 [RFC-013](../plan/rfc_013_browser_session_host_v1.md) — design kernel only
 since 2026-11-28 (§12 carries decisions; the spike *mechanics* it used to

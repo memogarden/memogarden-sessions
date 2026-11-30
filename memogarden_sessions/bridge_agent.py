@@ -193,8 +193,24 @@ class BridgeAgent:
     def fill(self, session: str, tab: int, target: str, value: str) -> dict:
         return self._call("fill", session=session, tab=tab, target=target, value=value)
 
-    def click(self, session: str, tab: int, target: str) -> dict:
-        return self._call("click", session=session, tab=tab, target=target)
+    def click(self, session: str, tab: int, target: str,
+              real_click: bool | None = None) -> dict:
+        """Issue #28: click via a trusted pointer sequence by default on
+        snapshot refs (mouseMoved → mousePressed → mouseReleased at the
+        element's bounding-box center, CDP Input.dispatchMouseEvent) —
+        activates pointer-event-gated rows a synthetic el.click() cannot
+        (WhatsApp Web chat rows). CSS selectors stay synthetic unless
+        real_click=True; real_click=False forces synthetic on a ref. The
+        synthetic click is the automatic fallback when the real path
+        cannot dispatch (debugger held by DevTools, zero-size rect),
+        reported as mode 'synthetic-fallback'. Results carry mode ('real'
+        | 'synthetic' | 'synthetic-fallback') + a best-effort hit-check —
+        the old bare {ok: true} could not tell a landed click from a
+        swallowed one."""
+        params = {"session": session, "tab": tab, "target": target}
+        if real_click is not None:
+            params["real_click"] = bool(real_click)
+        return self._call("click", **params)
 
     def navigate(self, session: str, tab: int, url: str) -> dict:
         """In-place navigation of the HELD tab (F1) — control persists,
@@ -269,7 +285,9 @@ def _usage(err: str | None = None) -> None:
         "  screenshot <session> <tab> [--out F]    tab -> PNG (default: the session's\n"
         "                                   screenshots/ custody stream); --clip x,y,w,h\n"
         "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
-        "  click <session> <tab> <ref|sel>\n"
+        "  click <session> <tab> <ref|sel> [--real]  refs dispatch a REAL pointer\n"
+        "                                   sequence (issue #28); [--real] forces it on\n"
+        "                                   a CSS selector; results carry mode + hit\n"
         "  navigate <session> <tab> <url>\n"
         "  press_key <session> <tab> <key>\n"
         "  set_files <session> <tab> <selector> <comma,paths>\n"
@@ -381,7 +399,11 @@ if __name__ == "__main__":
         elif verb == "fill":
             print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))
         elif verb == "click":
-            print(json.dumps(a.click(session, int(args[1]), args[2])))
+            pos, fl = _scan_flags(args, (), ("--real",))
+            if len(pos) < 3:
+                _usage("click: missing arguments (need session, tab, target)")
+            real = fl.get("--real", False) or None  # absent = shell decides
+            print(json.dumps(a.click(session, int(pos[1]), pos[2], real_click=real)))
         elif verb == "navigate":
             print(json.dumps(a.navigate(session, int(args[1]), args[2])))
         elif verb == "press_key":

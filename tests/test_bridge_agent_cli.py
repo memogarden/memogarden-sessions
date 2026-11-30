@@ -124,3 +124,20 @@ def test_screenshot_nonnumeric_clip_is_usage_not_a_traceback():
     assert r.returncode == 1
     assert "bad --clip" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+# ---- click --real (issue #28): flag parsing is daemon-free too — the
+# parse errors below exit before any socket connect
+
+def test_click_unknown_flag_is_usage_not_a_traceback():
+    r = run_cli("click", "default", "1", "#sel", "--bogus")
+    assert r.returncode == 1
+    assert "unknown flag: --bogus" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_click_real_without_target_is_usage_not_a_traceback():
+    r = run_cli("click", "default", "1", "--real")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "Traceback" not in r.stderr

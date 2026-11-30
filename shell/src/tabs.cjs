@@ -342,10 +342,111 @@ class Tabs {
     };
   })`;
 
+  static isRef(target) {
+    return /^e\d+$/.test(String(target || ''));
+  }
+
   resolveRef(target) {
     const s = String(target || '');
-    if (/^e\d+$/.test(s)) return '[data-mg-ref="' + s + '"]';
+    if (Tabs.isRef(s)) return '[data-mg-ref="' + s + '"]';
     return s; // raw CSS selector
+  }
+
+  /** Issue #28: does this click ride the real-input path? An explicit
+   *  opts.real wins; otherwise refs (snapshot artifacts on interactive
+   *  elements) default real — WhatsApp-class rows need a trusted pointer
+   *  sequence — and raw CSS selectors stay synthetic el.click(). */
+  static wantsReal(target, opts = {}) {
+    if (opts.real !== undefined) return !!opts.real;
+    return Tabs.isRef(target);
+  }
+
+  /** The CDP Input.dispatchMouseEvent sequence for one click at (cx,cy).
+   *  `button:'left'` on pressed/released is load-bearing: it defaults to
+   *  'none', which generates pointer events but NO click (the classic
+   *  silent no-op). mouseMoved first so pointerover/enter hydrate before
+   *  the press. LIVE FINDING (2026-12-01, scratch-realclick): CDP input is
+   *  delivered on MAPPED windows and SILENTLY DROPPED on unmapped ones
+   *  (--mg-background boots, issue #27 v3) — the commands resolve but no
+   *  event reaches the page. It stays as the mapped fallback leg; the
+   *  primary leg is SEND_STEPS below. */
+  static CLICK_STEPS(cx, cy) {
+    return [
+      { type: 'mouseMoved', x: cx, y: cy },
+      { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1, buttons: 1 },
+      { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1, buttons: 0 },
+    ];
+  }
+
+  /** The webContents.sendInputEvent sequence for one click at (cx,cy) —
+   *  the SAME pipeline press_key's real keystrokes ride, which is proven
+   *  to deliver on unmapped windows (the #28 Enter probe arrived as a
+   *  real keydown on the parked background WhatsApp session). No
+   *  debugger attach, so no DevTools contention either. Coordinates are
+   *  viewport CSS pixels, same space as getBoundingClientRect. */
+  static SEND_STEPS(cx, cy) {
+    return [
+      { type: 'mouseMove', x: cx, y: cy },
+      { type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 },
+      { type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 },
+    ];
+  }
+
+  /** Sentinel for real-dispatch delivery: records the next TRUSTED
+   *  pointerdown (capture phase, once) with its client coordinates.
+   *  Installed before dispatch, polled after — synthetic clicks have
+   *  isTrusted=false and never light it, so "delivered" is measured, not
+   *  assumed (the bare {ok:true} that lied is what this issue is about). */
+  static buildInputProbeJs() {
+    return `(() => {
+      window.__mgInputProbe = null;
+      document.addEventListener('pointerdown', (e) => {
+        if (!e.isTrusted) return;
+        window.__mgInputProbe = { x: e.clientX, y: e.clientY, t: Date.now() };
+      }, { capture: true, once: true });
+      return { ok: true };
+    })()`;
+  }
+
+  /** Poll the sentinel for up to 500ms (input events are renderer-loop
+   *  tasks, not ordered against the next executeJavaScript) and grade
+   *  delivery: a probe at the dispatched coordinates (±2px tolerance for
+   *  rounding) = the pointer truly landed on our aim. */
+  static buildProbeWaitJs(cx, cy) {
+    return `(() => new Promise((resolve) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const probe = window.__mgInputProbe;
+        if (probe || Date.now() - t0 > 500) {
+          clearInterval(iv);
+          if (!probe) return resolve({ delivered: false });
+          resolve({ delivered: true, x: probe.x, y: probe.y,
+            onTarget: Math.abs(probe.x - ${cx}) <= 2
+                   && Math.abs(probe.y - ${cy}) <= 2 });
+        }
+      }, 40);
+    }))()`;
+  }
+
+  /** Issue #28: in-page probe that resolves the click target BEFORE any
+   *  input is dispatched — scroll into view, then the bounding-box rect
+   *  the shell converts to CDP coordinates. Static so plain-node tests
+   *  can pin the contract (escaping, miss payload, zero-size guard)
+   *  without a DOM, same style as buildQueryJs/buildWaitJs. */
+  static buildClickProbeJs(sel) {
+    return `(() => {
+      const el = document.querySelector(${JSON.stringify(String(sel))});
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(String(sel))});
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) {
+        return { ok: false, zeroSize: true,
+          error: 'element has a zero-size rect (display:none or not laid out)',
+          title: document.title, url: location.href };
+      }
+      return { ok: true, tag: el.tagName.toLowerCase(),
+        x: r.x, y: r.y, width: r.width, height: r.height };
+    })()`;
   }
 
   async snapshot(tab) {
@@ -553,10 +654,31 @@ class Tabs {
     return t.view.webContents.executeJavaScript(js);
   }
 
-  async click(tab, target) {
+  /** Issue #28: click with two dispatch paths. Synthetic el.click() (the
+   *  old behavior — only a DOM click event, silently ignored by apps that
+   *  activate on pointer events, WhatsApp Web rows being the victim) and
+   *  REAL input: CDP Input.dispatchMouseEvent at the element's center,
+   *  which Chromium delivers through the same trusted pipeline as a
+   *  physical mouse (isTrusted pointerdown/mousedown/pointerup/mouseup/
+   *  click). Refs default real, selectors synthetic; opts.real overrides
+   *  (see wantsReal). The synthetic click stays as fallback when the real
+   *  path cannot dispatch (debugger held by DevTools, zero-size rect) —
+   *  reported as mode 'synthetic-fallback' so the agent knows which world
+   *  it is in. The result's `mode` + hit-check exist because the old
+   *  {ok:true} lied: five probe ticks reported ok on clicks that never
+   *  switched the pane. */
+  async click(tab, target, opts = {}) {
     const t = this.views.get(tab);
     if (!t) throw new Error('no such tab ' + tab);
     const sel = this.resolveRef(target);
+    if (!Tabs.wantsReal(target, opts)) return this.syntheticClick(t, sel);
+    return this.realClick(t, sel);
+  }
+
+  /** The legacy path, kept verbatim for buttons that only listen for
+   *  `click` and as the fallback when real dispatch is unavailable.
+   *  fallbackReason non-null marks a real-path fallback. */
+  async syntheticClick(t, sel, fallbackReason = null) {
     const js = `(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
       if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(sel)});
@@ -564,7 +686,90 @@ class Tabs {
       el.click();
       return { ok: true };
     })()`;
-    return t.view.webContents.executeJavaScript(js);
+    const res = await t.view.webContents.executeJavaScript(js);
+    if (res && res.ok && fallbackReason) {
+      return { ...res, mode: 'synthetic-fallback', reason: fallbackReason };
+    }
+    if (res && res.ok) return { ...res, mode: 'synthetic' };
+    return res;
+  }
+
+  /** Real-input click (issue #28). Sequence: in-page probe (resolve,
+   *  scroll, rect) → trusted pointer delivery through a two-leg cascade
+   *  (sendInputEvent → CDP Input.dispatchMouseEvent), each leg GRADED by
+   *  the trusted-pointerdown sentinel → synthetic el.click() only if
+   *  neither leg delivered. NOTHING dispatches until the probe has the
+   *  rect, so every fallback here is safe (no partial input); a CDP
+   *  sequence that errors mid-flight is reported, never re-fired
+   *  synthetically (a synthetic re-fire could double-activate). */
+  async realClick(t, sel) {
+    const wc = t.view.webContents;
+    const probe = await wc.executeJavaScript(Tabs.buildClickProbeJs(sel));
+    if (!probe || probe.ok === false) {
+      if (probe && probe.zeroSize) {
+        return this.syntheticClick(t, sel, 'real dispatch unavailable: ' + probe.error);
+      }
+      return probe; // miss payload (stale ref / no match) — nothing to click
+    }
+    const cx = Math.round(probe.x + probe.width / 2);
+    const cy = Math.round(probe.y + probe.height / 2);
+    await wc.executeJavaScript(Tabs.buildInputProbeJs());
+    // Leg 1 — sendInputEvent (unmapped-safe; press_key's pipeline)
+    for (const step of Tabs.SEND_STEPS(cx, cy)) wc.sendInputEvent(step);
+    let graded = null;
+    try { graded = await wc.executeJavaScript(Tabs.buildProbeWaitJs(cx, cy)); } catch {}
+    let via = 'send-input';
+    // Leg 2 — CDP Input.dispatchMouseEvent (mapped fallback; live finding
+    // 2026-12-01: silently dropped on unmapped windows — commands resolve,
+    // nothing arrives)
+    if (!graded || !graded.delivered) {
+      let cdpDispatched = 0;
+      try {
+        if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+        for (const step of Tabs.CLICK_STEPS(cx, cy)) {
+          await wc.debugger.sendCommand('Input.dispatchMouseEvent', step);
+          cdpDispatched++;
+        }
+        graded = await wc.executeJavaScript(Tabs.buildProbeWaitJs(cx, cy));
+        via = 'cdp-input';
+      } catch (e) {
+        if (cdpDispatched >= 1) {
+          // partial CDP sequence — never re-fire synthetically on top of
+          // a possibly-landed press (double-activation)
+          return { ok: false, mode: 'real-partial', via, dispatched: cdpDispatched,
+            x: cx, y: cy, error: 'pointer sequence interrupted after '
+              + cdpDispatched + ' step(s): ' + String((e && e.message) || e).slice(0, 160) };
+        }
+        return this.syntheticClick(t, sel, 'real dispatch unavailable: '
+          + String((e && e.message) || e).slice(0, 160));
+      }
+      if (!graded || !graded.delivered) {
+        return this.syntheticClick(t, sel,
+          'real dispatch not deliverable (no trusted pointerdown arrived at '
+          + cx + ',' + cy + ' via send-input or CDP input)');
+      }
+    }
+    // Hit-check (best effort, never degrades ok): did the pointer land
+    // where we aimed? elementFromPoint is the same hit-test the browser
+    // used for the dispatched events. hitTarget compares against the
+    // target — undefined when the click re-rendered it away (pane swaps
+    // kill the row; that is SUCCESS, not a miss).
+    let verify = null;
+    try {
+      verify = await wc.executeJavaScript(`(() => {
+        const p = ${JSON.stringify({ cx, cy, sel })};
+        const hit = document.elementFromPoint(p.cx, p.cy);
+        if (!hit) return { hit: false };
+        const out = { hit: true, hitTag: hit.tagName.toLowerCase() };
+        const el = document.querySelector(p.sel);
+        if (el) out.hitTarget = hit === el || el.contains(hit);
+        return out;
+      })()`);
+    } catch {}
+    return { ok: true, mode: 'real', via,
+      delivered: !!(graded && graded.onTarget),
+      x: cx, y: cy, tag: probe.tag,
+      ...(verify || {}), url: (() => { try { return wc.getURL() || null; } catch { return null; } })() };
   }
 
   /** In-place navigation of ONE tab (ISSUES.md #2.1, F1): the held tab's
