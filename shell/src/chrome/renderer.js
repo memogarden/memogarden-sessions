@@ -1,8 +1,11 @@
 'use strict';
 // Chrome-UI renderer: draws tab strip + omnibox from pushed state, invokes
-// main-process actions. Signaling is deliberately absent — slice 1 has no
-// agent, every tab is operator-held, and operator tabs stay pristine
-// (RFC-013 §12.2).
+// main-process actions. Control model (2026-11-30 two-verb redesign):
+//   open tab        → [📌 use] holds it for you (agents queue instead of taking)
+//   agent-held tab  → [⬅ use] takes over IMMEDIATELY (fence lifts); an
+//                     optional note typed afterwards is sent to the agent
+//   your held tab   → [Release] (→ agent when one is waiting/was preempted)
+// A queued agent ask shows as an amber chip; your release hands over.
 
 const tabsEl = document.getElementById('tabs');
 const omni = document.getElementById('omni');
@@ -17,15 +20,18 @@ function render() {
     const el = document.createElement('div');
     el.className = 'tab' + (t.active ? ' active' : '')
       + (t.control === 'agent' ? ' agent-held' : '')
-      + (t.control === 'pending' ? ' pending-request' : '')
-      + (t.control === 'claimed' ? ' claimed' : '');
-    // mouseover context (native tooltip): control state + the agent's reason
+      + (t.useQueued ? ' queued-ask' : '')
+      + (t.control === 'operator' ? ' op-held' : '');
+    // mouseover context (native tooltip): control state + the ask/note reason
     el.title = t.control === 'agent'
-      ? 'Held by agent' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (⬅ takes it back, reason required)'
-      : t.control === 'pending'
-        ? 'Agent requests control' + (t.controlReason ? ' — ' + t.controlReason : '') + ' (✓ grants, from your side)'
-        : t.control === 'claimed'
-          ? 'Claimed by you — agents cannot request or claim it (📌 releases the claim)'
+      ? 'Agent is using this tab' + (t.controlReason ? ' — ' + t.controlReason : '')
+        + ' (⬅ use it yourself; it returns to the agent when you release)'
+      : t.useQueued
+        ? 'Agent wants this tab' + (t.controlReason ? ' — ' + t.controlReason : '')
+          + ' (your release hands it over)'
+        : t.control === 'operator'
+          ? 'In use by you — agent input is refused'
+            + (t.handback ? ' (release returns it to the agent)' : '')
           : '';
     el.onclick = () => window.terrarium.invoke('activate', { id: t.id });
 
@@ -36,51 +42,51 @@ function render() {
     }
     const label = document.createElement('span');
     const tag = t.control === 'agent' ? '🤖 '
-      : t.control === 'pending' ? '🤖? '
-      : t.control === 'claimed' ? '📌 ' : '';
+      : t.useQueued ? '🤖? '
+      : t.control === 'operator' ? '📌 ' : '';
     label.textContent = (t.loading ? '⏳ ' : '') + tag + (t.title || 'New tab');
     el.appendChild(label);
 
-    // pending: ✓ grant button — one click hands the tab to the agent
-    if (t.control === 'pending') {
-      const g = document.createElement('button');
-      g.className = 'ctl grant';
-      g.textContent = '✓';
-      g.title = 'Grant control to the agent';
-      g.onclick = (e) => {
+    // open: 📌 use — hold the tab for exclusive use (agents queue)
+    if (t.control === 'open') {
+      const p = document.createElement('button');
+      p.className = 'ctl use';
+      p.textContent = '📌';
+      p.title = 'Use this tab exclusively — agent input is refused until you release';
+      p.onclick = (e) => {
         e.stopPropagation();
-        window.terrarium.invoke('grant_tab', { id: t.id });
+        window.terrarium.invoke('use_tab', { id: t.id });
       };
-      el.appendChild(g);
+      el.appendChild(p);
     }
 
-    // agent-held: ⬅ commandeer button — opens the inline reason input
+    // agent-held: ⬅ use — take over IMMEDIATELY (note typed afterwards)
     if (t.control === 'agent') {
       const c = document.createElement('button');
-      c.className = 'ctl commandeer';
+      c.className = 'ctl grab';
       c.textContent = '⬅';
-      c.title = 'Commandeer (take back — reason required)';
+      c.title = 'Use it yourself (takes over now — you can add a note after; release returns it to the agent)';
       c.onclick = (e) => {
         e.stopPropagation();
-        openCommandeer(t.id);
+        window.terrarium.invoke('use_tab', { id: t.id });
+        openGrabNote(t.id);
       };
       el.appendChild(c);
     }
 
-    // unclaimed: 📌 claim — pin the tab against agent request/claim
-    // (grab-proof). claimed: the same slot toggles to release the claim.
-    if (t.control === 'operator' || t.control === 'claimed') {
-      const p = document.createElement('button');
-      p.className = 'ctl ' + (t.control === 'claimed' ? 'unclaim' : 'claim');
-      p.textContent = '📌';
-      p.title = t.control === 'claimed'
-        ? 'Release the claim — agents may request/claim this tab again'
-        : 'Claim this tab — agents can no longer request or claim it';
-      p.onclick = (e) => {
+    // operator-held: Release — to the queued/preempted agent, or to open
+    if (t.control === 'operator') {
+      const r = document.createElement('button');
+      r.className = 'ctl release';
+      r.textContent = '⮕';
+      r.title = (t.useQueued || t.handback)
+        ? 'Release — hands the tab to the agent'
+        : 'Release — agents may use the tab again';
+      r.onclick = (e) => {
         e.stopPropagation();
-        window.terrarium.invoke(t.control === 'claimed' ? 'unclaim_tab' : 'claim_tab', { id: t.id });
+        window.terrarium.invoke('release_tab', { id: t.id });
       };
-      el.appendChild(p);
+      el.appendChild(r);
     }
 
     const x = document.createElement('button');
@@ -94,44 +100,48 @@ function render() {
   }
 
   const active = state.tabs.find((t) => t.active);
-  if (commandeerTarget == null && document.activeElement !== omni && active) omni.value = active.url || '';
+  if (grabNoteTarget == null && document.activeElement !== omni && active) omni.value = active.url || '';
 }
 
-// ---- commandeer reason input: swaps INTO the omnibox slot ----
+// ---- grab-note input: swaps INTO the omnibox slot ----
 // (the chrome UI only owns the top 76px — anything below is covered by the
 // page's WebContentsView overlay, so a second row would be invisible.
 // Sandboxed renderers have no prompt().)
-const reasonInput = document.createElement('input');
-reasonInput.id = 'reason-input';
-reasonInput.placeholder = 'Reason for commandeering (Enter = take back, Esc = cancel)';
-reasonInput.style.display = 'none';
-document.getElementById('toolbar').insertBefore(reasonInput, omni);
-let commandeerTarget = null;
+// The take-over ALREADY happened when this opens (operator ruling: the use
+// command effects immediately; the note is typed afterwards). Enter sends
+// the note; Esc or clicking elsewhere skips it — the hold is not affected.
+const noteInput = document.createElement('input');
+noteInput.id = 'reason-input';
+noteInput.placeholder = 'Note for the agent (optional — why you took over; Enter sends, Esc skips)';
+noteInput.style.display = 'none';
+document.getElementById('toolbar').insertBefore(noteInput, omni);
+let grabNoteTarget = null;
 
-function openCommandeer(tabId) {
-  commandeerTarget = tabId;
+function openGrabNote(tabId) {
+  grabNoteTarget = tabId;
   omni.style.display = 'none';
-  reasonInput.style.display = '';
-  reasonInput.value = '';
-  reasonInput.focus();
+  noteInput.style.display = '';
+  noteInput.value = '';
+  noteInput.focus();
 }
 
-function closeReason() {
-  commandeerTarget = null;
-  reasonInput.style.display = 'none';
+function closeNote() {
+  grabNoteTarget = null;
+  noteInput.style.display = 'none';
   omni.style.display = '';
-  reasonInput.value = '';
+  noteInput.value = '';
 }
 
-reasonInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && commandeerTarget != null) {
-    const reason = reasonInput.value.trim() || 'operator took back';
-    window.terrarium.invoke('commandeer_tab', { id: commandeerTarget, reason });
-    closeReason();
+noteInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && grabNoteTarget != null) {
+    const reason = noteInput.value.trim();
+    if (reason) window.terrarium.invoke('use_note', { id: grabNoteTarget, reason });
+    closeNote();
   } else if (e.key === 'Escape') {
-    closeReason();
+    closeNote();
   }
 });
+noteInput.addEventListener('blur', () => { if (grabNoteTarget != null) closeNote(); });
 
 document.getElementById('newtab').onclick = () => window.terrarium.invoke('new_tab', {});
 document.getElementById('back').onclick = () => window.terrarium.invoke('back', {});

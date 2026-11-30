@@ -50,28 +50,29 @@ function usage() {
   Control plane (requires the bridge daemon running:
   python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
 
+  Control plane (requires the bridge daemon running:
+  python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
+
+  Two verbs, one hierarchy (2026-11-30 redesign — you above agents):
+
   tabs <name>                        list tabs + control state
-  request <name> <tab>               agent requests control (non-blocking;
-                                     operator side: use grant)
-  grant <name> <tab>                 grant a pending agent request
-  commandeer <name> <tab> [reason]   take a tab back (operator override)
-  release <name> <tab>               agent yields control
-  claim <name> <tab>                 CLAIM the tab (operator pin — agents
-                                     can neither request nor claim it;
-                                     release it with unclaim)
-  unclaim <name> <tab>               release the operator claim
+  use <name> <tab> [reason]          USE the tab exclusively. Open → yours;
+                                     agent-held → takes over NOW (returns
+                                     to the agent when you release);
+                                     agent input is refused while you hold
+  release <name> <tab>               let go — hands to a waiting agent,
+                                     back to a preempted one, or opens
   snapshot <name> <tab>              a11y-ish element list (refs usable as targets)
   content <name> <tab>               page text
-  fill <name> <tab> <ref|sel> <val>  gated dispatch (agent-held tabs only)
-  click <name> <tab> <ref|sel>       gated dispatch (agent-held tabs only)
-  navigate <name> <tab> <url>        gated in-place navigation
-  press_key <name> <tab> <key>       gated real keystroke (Enter, a, …)
-  set_files <name> <tab> <paths>     gated file-input set (comma-separated)
+  fill <name> <tab> <ref|sel> <val>  agent dispatch (refused on YOUR held tabs)
+  click <name> <tab> <ref|sel>       agent dispatch
+  navigate <name> <tab> <url>        agent dispatch (in-place navigation)
+  press_key <name> <tab> <key>       agent dispatch (real keystroke)
+  set_files <name> <tab> <paths>     agent dispatch (file-input set)
 
-  Agent claim path: the python bridge client's claim verb takes an
-  UNCLAIMED tab immediately (no grant round-trip — the operator gets a
-  desktop notification instead). Operator-claimed tabs refuse both claim
-  and request.
+  The agent's side is the python bridge client: use (open tabs = take
+  immediately with a desktop ping to you; your tabs = queues for
+  auto-handover on your release), release (or withdraw its queued ask).
 `);
 }
 
@@ -521,15 +522,17 @@ const cmds = {
   },
 
   tabs(name) { return daemonVerb('tabs', { session: name }, (r) => JSON.stringify(r, null, 2)); },
-  // request/release are AGENT moves (the daemon's mover check enforces
-  // actor) — they were dead verbs before 2026-11-30: the actor field was
-  // missing and defaulted to 'operator', so every call was refused.
-  request(name, rest) { return daemonVerb('request_tab', { session: name, tab: Number(rest[0]), wait: 0, actor: 'agent' }); },
-  grant(name, rest) { return daemonVerb('grant', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'granted: tab ' + r.tab + ' now ' + r.state); },
-  commandeer(name, rest) { return daemonVerb('commandeer', { session: name, tab: Number(rest[0]), reason: rest[1] || undefined, actor: 'operator' }, (r) => 'commandeered: tab ' + r.tab + ' now ' + r.state); },
-  release(name, rest) { return daemonVerb('release', { session: name, tab: Number(rest[0]), actor: 'agent' }, (r) => 'released: tab ' + r.tab + ' now ' + r.state); },
-  claim(name, rest) { return daemonVerb('operator_claim', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'claimed: tab ' + r.tab + ' now ' + r.state + ' (agents cannot request or claim it)'); },
-  unclaim(name, rest) { return daemonVerb('operator_unclaim', { session: name, tab: Number(rest[0]), actor: 'operator' }, (r) => 'unclaimed: tab ' + r.tab + ' now ' + r.state); },
+  // use/release — the two control verbs (2026-11-30 redesign). use takes
+  // effect immediately; an open tab becomes yours (agent input refused),
+  // an agent-held tab is preempted and returns to the agent on release.
+  use(name, rest) {
+    return daemonVerb('use', { session: name, tab: Number(rest[0]), actor: 'operator', reason: rest[1] },
+      (r) => 'in use by you: tab ' + r.tab + (r.outcome === 'preempt' ? ' (taken over — it returns to the agent when you release)' : ''));
+  },
+  release(name, rest) {
+    return daemonVerb('release', { session: name, tab: Number(rest[0]), actor: 'operator' },
+      (r) => 'released: tab ' + r.tab + (r.to === 'agent' ? ' → agent' : ' → open'));
+  },
   snapshot(name, rest) { return daemonVerb('snapshot', { session: name, tab: Number(rest[0]) }, (r) => JSON.stringify(r, null, 2)); },
   content(name, rest) { return daemonVerb('content', { session: name, tab: Number(rest[0]) }, (r) => r.text); },
   fill(name, rest) { return daemonVerb('fill', { session: name, tab: Number(rest[0]), target: rest[1], value: rest.slice(2).join(' ') }, (r) => JSON.stringify(r)); },

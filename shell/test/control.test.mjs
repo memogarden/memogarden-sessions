@@ -6,38 +6,96 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { transition, canDispatch, TRANSITIONS } = require('../src/control.cjs');
+const { applyVerb, canDispatch, holderName, initialMeta, USE_TABLE, RELEASE_TABLE, OPEN, OPERATOR, AGENT } = require('../src/control.cjs');
 const { Bridge, encodeFrame, createFrameSplitter, FACT_WHITELIST } = require('../src/bridge.cjs');
 const { EventLog } = require('../src/events.cjs');
 
-// ---- control-state machine ----
+// ---- the two-verb machine (use/release, operator-over-agent) ----
 
-test('request: operator → pending (agent move)', () => {
-  const t = transition('operator', 'request', 'agent');
-  assert.equal(t.ok, true);
-  assert.equal(t.state, 'pending');
-  assert.equal(t.event, 'agent_request');
+test('use: open → held by either actor; reasons ride agent acquires', () => {
+  const a = applyVerb(initialMeta(), 'use', 'agent', 'fill the form');
+  assert.equal(a.ok, true);
+  assert.equal(a.outcome, 'acquire');
+  assert.equal(a.meta.control, AGENT);
+  assert.equal(a.meta.reason, 'fill the form');
+  assert.equal(a.event, 'tab_used');
+  assert.equal(a.fields.outcome, 'acquired');
+  const b = applyVerb(initialMeta(), 'use', 'operator', 'holding for the phone call');
+  assert.equal(b.ok, true);
+  assert.equal(b.meta.control, OPERATOR);
+  assert.equal(b.meta.reason, 'holding for the phone call'); // pin notes ride the meta too
+  const b2 = applyVerb(initialMeta(), 'use', 'operator');
+  assert.equal(b2.meta.reason, null); // bare pin carries no reason
 });
 
-test('grant requires pending; commandeer works from pending+agent; release from agent', () => {
-  assert.equal(transition('operator', 'grant', 'operator').ok, false);
-  assert.equal(transition('pending', 'grant', 'operator').state, 'agent');
-  assert.equal(transition('agent', 'commandeer', 'operator').state, 'operator');
-  assert.equal(transition('pending', 'commandeer', 'operator').state, 'operator');
-  assert.equal(transition('agent', 'release', 'agent').state, 'operator');
+test('use: noop on own tab (no event); agent queue on operator-held; operator preempt', () => {
+  // noop
+  const mine = { control: AGENT, useQueued: false, handback: false, reason: null };
+  const n = applyVerb(mine, 'use', 'agent');
+  assert.equal(n.ok, true);
+  assert.equal(n.outcome, 'noop');
+  assert.equal(n.event, undefined);
+  // queue: nothing taken, ask recorded
+  const held = { control: OPERATOR, useQueued: false, handback: false, reason: null };
+  const q = applyVerb(held, 'use', 'agent', 'need it after you');
+  assert.equal(q.ok, true);
+  assert.equal(q.outcome, 'queue');
+  assert.equal(q.meta.control, OPERATOR);
+  assert.equal(q.meta.useQueued, true);
+  assert.equal(q.meta.reason, 'need it after you');
+  // preempt: operator takes over instantly, agent remembered for hand-back
+  const p = applyVerb({ control: AGENT, useQueued: false, handback: false, reason: 'their ask' }, 'use', 'operator');
+  assert.equal(p.ok, true);
+  assert.equal(p.outcome, 'preempt');
+  assert.equal(p.meta.control, OPERATOR);
+  assert.equal(p.meta.handback, true);
+  assert.equal(p.meta.useQueued, false);
+  assert.equal(p.meta.reason, null);
 });
 
-test('actor rules: agent cannot grant/commandeer; operator cannot request/release', () => {
-  assert.equal(transition('operator', 'request', 'operator').ok, false);
-  assert.equal(transition('pending', 'grant', 'agent').ok, false);
-  assert.equal(transition('agent', 'commandeer', 'agent').ok, false);
-  assert.equal(transition('agent', 'release', 'operator').ok, false);
+test('release: letgo opens; hands to queued agent (reason kept); hands back preempted agent', () => {
+  // plain release → open
+  const r1 = applyVerb({ control: OPERATOR, useQueued: false, handback: false, reason: null }, 'release', 'operator');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.meta.control, OPEN);
+  assert.equal(r1.fields.to, OPEN);
+  // queued ask → handover, ask reason rides onto the held banner
+  const r2 = applyVerb({ control: OPERATOR, useQueued: true, handback: false, reason: 'need it after you' }, 'release', 'operator');
+  assert.equal(r2.meta.control, AGENT);
+  assert.equal(r2.meta.reason, 'need it after you');
+  assert.equal(r2.fields.to, AGENT);
+  // preempted agent (no queue) → hand-back, no stale reason
+  const r3 = applyVerb({ control: OPERATOR, useQueued: false, handback: true, reason: null }, 'release', 'operator');
+  assert.equal(r3.meta.control, AGENT);
+  assert.equal(r3.meta.reason, null);
+  assert.equal(r3.fields.to, AGENT);
+  // agent releases own tab → open
+  const r4 = applyVerb({ control: AGENT, useQueued: false, handback: false, reason: null }, 'release', 'agent');
+  assert.equal(r4.meta.control, OPEN);
+  assert.equal(r4.fields.to, OPEN);
 });
 
-test('canDispatch only when agent-held', () => {
-  assert.equal(canDispatch('agent'), true);
-  assert.equal(canDispatch('operator'), false);
-  assert.equal(canDispatch('pending'), false);
+test('release: withdraw cancels a queued ask; refusals elsewhere', () => {
+  const w = applyVerb({ control: OPERATOR, useQueued: true, handback: false, reason: 'x' }, 'release', 'agent');
+  assert.equal(w.ok, true);
+  assert.equal(w.outcome, 'withdraw');
+  assert.equal(w.meta.control, OPERATOR);
+  assert.equal(w.meta.useQueued, false);
+  assert.equal(w.fields.to, 'withdrawn');
+  // operator-held, nothing queued → agent release refuses
+  assert.equal(applyVerb({ control: OPERATOR, useQueued: false, handback: false, reason: null }, 'release', 'agent').ok, false);
+  // operator releasing an agent-held tab refuses (use is the grab)
+  assert.equal(applyVerb({ control: AGENT, useQueued: false, handback: false, reason: null }, 'release', 'operator').ok, false);
+  // releasing an open tab refuses
+  assert.equal(applyVerb(initialMeta(), 'release', 'operator').ok, false);
+});
+
+test('dispatch gate: refused ONLY on operator-held', () => {
+  assert.equal(canDispatch(OPEN), true);
+  assert.equal(canDispatch(AGENT), true);
+  assert.equal(canDispatch(OPERATOR), false);
+  assert.match(holderName({ control: OPERATOR, useQueued: true }), /queued/);
+  assert.equal(holderName({ control: OPEN }), 'open');
 });
 
 // ---- bridge over a real unix socket ----
@@ -46,11 +104,12 @@ function fakeTabs(controls) {
   const calls = [];
   return {
     calls,
-    controlOf: (id) => controls.get(id) || 'operator',
-    setControl: (id, st) => controls.set(id, st),
-    gate: () => {},
+    controlOf: (id) => (controls.get(id) || {}).control || 'open',
+    controlMeta: (id) => controls.get(id) || null,
+    setControl: (id, meta) => controls.set(id, { ...meta }),
+    setNote: (id, reason) => { const m = controls.get(id); if (m) m.reason = reason; },
     create: (url) => { calls.push(['create', url]); return 9; },
-    list: () => ({ tabs: [{ id: 1, title: 'T', control: controls.get(1) || 'operator' }], activeId: 1, session: 's' }),
+    list: () => ({ tabs: [{ id: 1, title: 'T', control: (controls.get(1) || {}).control || 'open', useQueued: !!(controls.get(1) || {}).useQueued, handback: !!(controls.get(1) || {}).handback }], activeId: 1, session: 's' }),
     resetControls: () => controls.clear(),
     snapshot: async (tab) => ({ title: 'T', entries: [{ ref: 'e1', tag: 'a', name: 'link' }] }),
     content: async () => 'hello',
@@ -89,9 +148,9 @@ function client(sock) {
 }
 const req = (sock, verb, params) => client(sock).req(verb, params);
 
-test('bridge: tabs/snapshot/content/fill gating + emit-fact whitelist, over the socket', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-bridge-'));
-  const controls = new Map([[1, 'operator']]);
+test('bridge over the socket: agent dispatch on OPEN tabs, operator hold refuses, queue → handover', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-use-'));
+  const controls = new Map();
   const log = new EventLog(tmp, 0, 's', 'm');
   const b = startBridge(tmp, controls, log);
   await new Promise((r) => setTimeout(r, 120));
@@ -99,44 +158,43 @@ test('bridge: tabs/snapshot/content/fill gating + emit-fact whitelist, over the 
   const sock = net.connect(path.join(tmp, 'shell.sock'));
   await new Promise((r) => setTimeout(r, 120));
 
-  // tabs
-  const t1 = await req(sock, 'tabs');
-  assert.equal(t1.ok, true);
-  assert.equal(t1.result.tabs[0].control, 'operator');
-
-  // snapshot: UNGATED (introspection, §12.4)
-  const snap = await req(sock, 'snapshot', { tab: 1 });
-  assert.equal(snap.ok, true);
-  assert.equal(snap.result.entries[0].ref, 'e1');
-
-  // fill while operator-held: REFUSED + dispatch_refused fact
+  // agent dispatch on an OPEN tab is allowed (light, non-exclusive input)
   const f1 = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
-  assert.equal(f1.ok, false);
-  assert.match(f1.error, /dispatch_refused/);
-  let lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.equal(lines.filter((r) => r.event === 'dispatch_refused').length, 1);
+  assert.equal(f1.ok, true);
 
-  // daemon transitions to agent-held → fill/click allowed
-  const c1 = await req(sock, 'control', { tab: 1, action: 'request', actor: 'agent' });
-  assert.equal(c1.ok, true);
-  const c2 = await req(sock, 'control', { tab: 1, action: 'grant', actor: 'operator' });
-  assert.equal(c2.ok, true);
+  // operator takes the tab: agent dispatch refuses (holder-shaped)
+  const u1 = await req(sock, 'control', { tab: 1, verb: 'use', actor: 'operator' });
+  assert.equal(u1.ok, true);
   const f2 = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
-  assert.equal(f2.ok, true);
-  assert.deepEqual(f2.result, { ok: true, len: 2 });
-  const ck = await req(sock, 'click', { tab: 1, target: 'e1', actor: 'agent' });
-  assert.equal(ck.ok, true);
+  assert.equal(f2.ok, false);
+  assert.match(f2.error, /held by the operator/);
+
+  // agent queues; operator release hands over (reason rides)
+  const u2 = await req(sock, 'control', { tab: 1, verb: 'use', actor: 'agent', reason: 'for the export' });
+  assert.equal(u2.ok, true);
+  const rel = await req(sock, 'control', { tab: 1, verb: 'release', actor: 'operator' });
+  assert.equal(rel.ok, true);
+  const f3 = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
+  assert.equal(f3.ok, true);
+
+  // grab-note route: only on operator-held tabs
+  const nt = await req(sock, 'note', { tab: 1, actor: 'operator', reason: 'checking your work' });
+  assert.equal(nt.ok, false); // agent-held now → refuse
 
   // §12.1 facts landed in the custody log (shell = single writer)
-  lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const names = lines.map((r) => r.event);
-  assert.ok(names.includes('agent_request'));
-  assert.ok(names.includes('operator_grant'));
-  assert.ok(names.includes('dispatch_refused'));
+  for (const ev of ['tab_used', 'tab_released', 'dispatch_refused']) {
+    assert.ok(names.includes(ev), ev + ' fact emitted');
+  }
+  const queued = lines.find((r) => r.event === 'tab_used' && r.outcome === 'queued');
+  assert.equal(queued.reason, 'for the export');
+  const hand = lines.find((r) => r.event === 'tab_released');
+  assert.equal(hand.to, 'agent');
   for (const r of lines) { assert.equal(r.session, 's'); assert.equal(r.machine, 'm'); }
 
-  // emit-fact whitelist: §12.1 ok, arbitrary rejected
-  const w1 = await req(sock, 'emit-fact', { event: 'agent_release', fields: { tab: 1, actor: 'agent' } });
+  // emit-fact whitelist: new vocabulary ok, arbitrary rejected
+  const w1 = await req(sock, 'emit-fact', { event: 'use_note', fields: { tab: 1, actor: 'operator', reason: 'x' } });
   assert.equal(w1.ok, true);
   const w2 = await req(sock, 'emit-fact', { event: 'arbitrary_fact', fields: {} });
   assert.equal(w2.ok, false);
@@ -146,9 +204,9 @@ test('bridge: tabs/snapshot/content/fill gating + emit-fact whitelist, over the 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('operatorControl: UI-initiated grant/commandeer — local transition, fact, control_changed broadcast', async () => {
+test('operatorControl: UI use takes over instantly; late note attaches; broadcast syncs daemon mirror', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-opctl-'));
-  const controls = new Map([[1, 'operator']]);
+  const controls = new Map();
   const log = new EventLog(tmp, 0, 's', 'm');
   const b = startBridge(tmp, controls, log);
   await new Promise((r) => setTimeout(r, 120));
@@ -157,29 +215,35 @@ test('operatorControl: UI-initiated grant/commandeer — local transition, fact,
   sock.on('data', createFrameSplitter((f) => frames.push(f)));
   await new Promise((r) => setTimeout(r, 120));
 
-  // operator grants from the tab UI while pending: ok, fact emitted, broadcast sent
-  await req(sock, 'control', { tab: 1, action: 'request', actor: 'agent', reason: 'fill the form' });
-  const g = b.operatorControl(1, 'grant');
-  assert.equal(g.state, 'agent');
-  await new Promise((r) => setTimeout(r, 150)); // broadcast lands async on the socket
-  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const grant = lines.find((r) => r.event === 'operator_grant');
-  assert.ok(grant, 'operator_grant fact emitted');
-  assert.equal(grant.actor, 'operator');
-  assert.ok(frames.some((f) => f.type === 'event' && f.event === 'control_changed' && f.state === 'agent'),
-    'control_changed broadcast for the daemon mirror sync');
-
-  // UI commandeer with reason: fact carries it, tab returns to operator
-  const c = b.operatorControl(1, 'commandeer', 'I need the tab');
-  assert.equal(c.state, 'operator');
+  // agent holds (via daemon path), operator clicks ⬅: instant take-over
+  await req(sock, 'control', { tab: 1, verb: 'use', actor: 'agent', reason: 'working here' });
+  const g = b.operatorControl(1, 'use');
+  assert.equal(g.control, 'operator');
+  assert.equal(controls.get(1).handback, true);
   await new Promise((r) => setTimeout(r, 150));
-  const lines2 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const cmd = lines2.find((r) => r.event === 'operator_commandeer');
-  assert.equal(cmd.reason, 'I need the tab');
+  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const used = lines.find((r) => r.event === 'tab_used' && r.outcome === 'preempted');
+  assert.ok(used, 'preempt fact emitted');
+  assert.equal(used.actor, 'operator');
+  assert.ok(frames.some((f) => f.type === 'event' && f.event === 'control_changed' && f.meta && f.meta.control === 'operator'),
+    'control_changed broadcast carries the meta for the daemon mirror');
 
-  // invalid UI action (grant while operator) refuses with a fact
-  try { b.operatorControl(1, 'grant'); throw new Error('should refuse'); }
-  catch (e) { assert.match(e.message, /requires pending/); }
+  // late note: fact + attached to the tab meta (agent reads it via tabs)
+  b.noteReason(1, 'checking your work');
+  await new Promise((r) => setTimeout(r, 120));
+  const lines2 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const note = lines2.find((r) => r.event === 'use_note');
+  assert.ok(note, 'use_note fact emitted');
+  assert.equal(note.reason, 'checking your work');
+  assert.equal(controls.get(1).reason, 'checking your work');
+
+  // release hands back to the remembered agent
+  const rel = b.operatorControl(1, 'release');
+  assert.equal(rel.control, 'agent');
+
+  // refusal: agent-held release by operator refuses with a fact
+  try { b.operatorControl(1, 'release'); throw new Error('should refuse'); }
+  catch (e) { assert.match(e.message, /nothing to release/); }
   const lines3 = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(lines3.some((r) => r.event === 'transition_refused'));
 
@@ -190,7 +254,7 @@ test('operatorControl: UI-initiated grant/commandeer — local transition, fact,
 
 test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails loudly', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-newtab-'));
-  const controls = new Map([[1, 'operator']]);
+  const controls = new Map();
   const log = new EventLog(tmp, 0, 's', 'm');
   const b = startBridge(tmp, controls, log);
   await new Promise((r) => setTimeout(r, 120));
@@ -203,7 +267,8 @@ test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails l
   assert.equal(r.ok, true);
   assert.deepEqual(r.result, { tab: 9, control: 'agent' });
   assert.deepEqual(b.tabs.calls.find((c) => c[0] === 'create'), ['create', 'https://example.com/pricing']);
-  assert.equal(controls.get(9), 'agent');
+  assert.equal(controls.get(9).control, 'agent');
+  assert.equal(controls.get(9).reason, 'compare plans');
   let lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const opened = lines.find((x) => x.event === 'tab_opened');
   assert.ok(opened, 'tab_opened fact emitted');
@@ -225,58 +290,14 @@ test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails l
   assert.equal(bare.ok, true);
   assert.deepEqual(bare.result, { tab: 9, control: 'agent' });
   assert.deepEqual(b.tabs.calls[1], ['create', null]);
-  assert.equal(controls.get(9), 'agent');
+  assert.equal(controls.get(9).control, 'agent');
 
   sock.destroy();
   b.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('FACT_WHITELIST is exactly the §12.1 set', () => {
-  assert.deepEqual([...FACT_WHITELIST].sort(), [
-    'agent_claim', 'agent_release', 'agent_request', 'dispatch_refused',
-    'operator_claim', 'operator_commandeer', 'operator_grant',
-    'operator_unclaim', 'transition_refused',
-  ]);
-});
-
-// ---- claims (2026-11-30 slice): direct agent claim + operator pin ----
-
-test('claim: direct agent acquisition, operator side only in operator state', () => {
-  const t = transition('operator', 'claim', 'agent');
-  assert.equal(t.ok, true);
-  assert.equal(t.state, 'agent');
-  assert.equal(t.event, 'agent_claim');
-  // no self-grant over a pending request — that decision is the operator's
-  assert.equal(transition('pending', 'claim', 'agent').ok, false);
-  // the operator pin holds
-  assert.equal(transition('claimed', 'claim', 'agent').ok, false);
-  assert.equal(transition('agent', 'claim', 'agent').ok, false);
-});
-
-test('operator_claim pins (from pending it denies the request); unclaim frees', () => {
-  const pin = transition('operator', 'operator_claim', 'operator');
-  assert.equal(pin.ok, true);
-  assert.equal(pin.state, 'claimed');
-  assert.equal(pin.event, 'operator_claim');
-  const deny = transition('pending', 'operator_claim', 'operator');
-  assert.equal(deny.ok, true);
-  assert.equal(deny.state, 'claimed');
-  const free = transition('claimed', 'operator_unclaim', 'operator');
-  assert.equal(free.ok, true);
-  assert.equal(free.state, 'operator');
-  assert.equal(free.event, 'operator_unclaim');
-});
-
-test('claim/pin actor rules; claimed is not dispatchable or grantable', () => {
-  assert.equal(transition('operator', 'claim', 'operator').ok, false);
-  assert.equal(transition('operator', 'operator_claim', 'agent').ok, false);
-  assert.equal(transition('claimed', 'operator_unclaim', 'agent').ok, false);
-  assert.equal(canDispatch('claimed'), false);
-  assert.equal(transition('claimed', 'grant', 'operator').ok, false);
-});
-
-test('agent-actor control moves fire the notify hook; operator moves do not', () => {
+test('agent-actor moves fire the notify hook; operator moves do not', () => {
   const controls = new Map();
   const notes = [];
   const b = new Bridge({
@@ -287,62 +308,34 @@ test('agent-actor control moves fire the notify hook; operator moves do not', ()
     machine: 'm',
     notify: (summary, body, opts) => notes.push({ summary, body, opts }),
   });
-  b.applyControl(1, 'request', 'agent', 'fill the form after your login', { broadcast: false });
-  b.applyControl(1, 'grant', 'operator', undefined, { broadcast: false });
+  b.applyControl(1, 'use', 'agent', 'fill the form after your login', { broadcast: false });
   b.applyControl(1, 'release', 'agent', undefined, { broadcast: false });
-  b.applyControl(1, 'operator_claim', 'operator', undefined, { broadcast: false });
-  b.applyControl(1, 'operator_unclaim', 'operator', undefined, { broadcast: false });
-  b.applyControl(1, 'claim', 'agent', 're-running the export', { broadcast: false });
+  b.applyControl(1, 'use', 'operator', undefined, { broadcast: false });       // pin — silent
+  b.applyControl(1, 'use', 'agent', 'need it after you', { broadcast: false }); // queued — critical
+  b.applyControl(1, 'release', 'operator', undefined, { broadcast: false });    // handover — silent
+  b.applyControl(1, 'use', 'operator', undefined, { broadcast: false });        // preempt — silent
   assert.deepEqual(notes.map((n) => n.summary), [
-    'Terrarium: agent requests a tab',
+    'Terrarium: agent took a tab',
     'Terrarium: agent released a tab',
-    'Terrarium: agent claimed a tab',
+    'Terrarium: agent wants a tab',
   ]);
   assert.match(notes[0].body, /fill the form after your login/);
-  assert.equal(notes[0].opts.urgency, 'critical'); // the agent is blocked on the grant
-  assert.equal(notes[2].opts.urgency, 'normal');
-  assert.match(notes[2].body, /re-running the export/);
+  assert.equal(notes[0].opts.urgency, 'normal');
+  assert.equal(notes[2].opts.urgency, 'critical'); // the agent is waiting on the release
+  assert.match(notes[2].body, /need it after you/);
 });
 
-test('bridge over the socket: claim → dispatch opens; operator_claim pins it shut; unclaim reopens', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-claim-'));
-  const controls = new Map([[1, 'operator']]);
-  const log = new EventLog(tmp, 0, 's', 'm');
-  const b = startBridge(tmp, controls, log);
-  await new Promise((r) => setTimeout(r, 120));
-  const sock = net.connect(path.join(tmp, 'shell.sock'));
-  await new Promise((r) => setTimeout(r, 120));
+test('FACT_WHITELIST is exactly the §12.1 set', () => {
+  assert.deepEqual([...FACT_WHITELIST].sort(), [
+    'dispatch_refused', 'tab_released', 'tab_used', 'transition_refused', 'use_note',
+  ]);
+});
 
-  // direct claim: no request step, dispatch gate opens
-  const c = await req(sock, 'control', { tab: 1, action: 'claim', actor: 'agent', reason: 'fill it now' });
-  assert.equal(c.ok, true);
-  const f = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
-  assert.equal(f.ok, true);
-
-  // release, operator pins: dispatch + any agent acquisition refuse
-  await req(sock, 'control', { tab: 1, action: 'release', actor: 'agent' });
-  const pin = await req(sock, 'control', { tab: 1, action: 'operator_claim', actor: 'operator' });
-  assert.equal(pin.ok, true);
-  const f2 = await req(sock, 'fill', { tab: 1, target: '#x', value: 'hi', actor: 'agent' });
-  assert.equal(f2.ok, false);
-  assert.match(f2.error, /claimed by the operator/);
-  const rq = await req(sock, 'control', { tab: 1, action: 'request', actor: 'agent' });
-  assert.equal(rq.ok, false);
-
-  // unclaim: the pin is gone, claim works again
-  const un = await req(sock, 'control', { tab: 1, action: 'operator_unclaim', actor: 'operator' });
-  assert.equal(un.ok, true);
-  const c2 = await req(sock, 'control', { tab: 1, action: 'claim', actor: 'agent' });
-  assert.equal(c2.ok, true);
-
-  // §12.1 facts landed (shell = single writer)
-  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const names = lines.map((r) => r.event);
-  for (const ev of ['agent_claim', 'agent_release', 'operator_claim', 'operator_unclaim']) {
-    assert.ok(names.includes(ev), ev + ' fact emitted');
+test('USE_TABLE/RELEASE_TABLE cover every state×actor cell', () => {
+  for (const st of [OPEN, OPERATOR, AGENT]) {
+    for (const actor of [OPEN && 'agent', 'operator']) {
+      assert.ok(USE_TABLE[st][actor], 'use ' + st + '/' + actor);
+      assert.ok(RELEASE_TABLE[st][actor], 'release ' + st + '/' + actor);
+    }
   }
-
-  sock.destroy();
-  b.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
 });

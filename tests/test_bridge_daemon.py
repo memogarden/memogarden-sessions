@@ -1,6 +1,7 @@
-"""Bridge daemon (slice 3a) tests: arbiter transitions, dispatch refusal,
-fact routing through a fake shell bridge, and cross-language state-machine
-parity with shell/src/control.cjs.
+"""Bridge daemon (slice 3a) tests: the two-verb use/release machine
+(2026-11-30 operator redesign), dispatch gating, fact routing through a
+fake shell bridge, and cross-language parity with shell/src/control.cjs
+(USE_TABLE/RELEASE_TABLE comparison).
 
 Repo convention: no pytest-asyncio — async scenarios run via asyncio.run()
 inside sync tests (test_visit_capture.py pattern).
@@ -13,15 +14,17 @@ import subprocess
 
 from memogarden_sessions.bridge_daemon import (
     AGENT,
-    CLAIMED,
+    OPEN,
     OPERATOR,
-    PENDING,
-    TRANSITIONS,
+    RELEASE_TABLE,
+    USE_TABLE,
     Arbiter,
     BridgeConnection,
     BridgeDaemon,
     FrameStream,
     encode_frame,
+    holder_name,
+    initial_meta,
 )
 
 
@@ -35,96 +38,158 @@ async def _arbiter_with(facts: list):
     return a
 
 
-# ---------------------------------------------------------------- arbiter
+# ------------------------------------------------- use/release machine
 
 
-def test_request_grant_release_happy_path():
+def test_use_acquires_open_tabs_both_actors():
     facts: list[tuple[str, str, dict]] = []
 
     async def main():
         a = await _arbiter_with(facts)
-        r1 = await a.transition("finance", 1, "request", "agent")
-        r2 = await a.transition("finance", 1, "grant", "operator")
-        r3 = await a.transition("finance", 1, "release", "agent")
-        return r1, r2, r3
+        ok, outcome, _ = await a.apply_use("s", 1, AGENT, "fill the form")
+        assert ok and outcome == "acquire"
+        assert a.meta("s", 1) == {"control": AGENT, "useQueued": False,
+                                  "handback": False, "reason": "fill the form"}
+        ok, outcome, to, _ = await a.apply_release("s", 1, AGENT)
+        assert ok and outcome == "letgo" and to == OPEN
+        assert a.meta("s", 1)["control"] == OPEN
+        ok, outcome, _ = await a.apply_use("s", 1, OPERATOR)
+        assert ok and outcome == "acquire"
+        assert a.meta("s", 1)["control"] == OPERATOR
+        assert a.meta("s", 1)["reason"] is None  # operator holds carry no ask
 
-    out = asyncio.run(main())
-    assert [r[1] for r in out] == [PENDING, "agent", OPERATOR]
-    # success facts are emitted by the SHELL via the 'control' verb (single
-    # writer) — the arbiter emits only refusals; no daemon-side copies
+    asyncio.run(main())
+    # successes emit via the shell 'control' verb only — no daemon-side copies
     assert facts == []
 
 
-def test_commandeer_from_agent_and_pending():
-    events: list[str] = []
-
-    async def main():
-        a = await _arbiter_with(events)
-        await a.transition("s", 2, "request", "agent")
-        ok, state, _ = await a.transition("s", 2, "commandeer", "operator")
-        assert ok and state == OPERATOR
-        await a.transition("s", 2, "request", "agent")
-        await a.transition("s", 2, "grant", "operator")
-        ok, state, _ = await a.transition("s", 2, "commandeer", "operator")
-        assert ok and state == OPERATOR
-
-    asyncio.run(main())
-    assert events == []  # successes ride the shell 'control' verb; refusals only here
-
-
-def test_actor_rules_and_refusal_facts():
+def test_use_on_operator_held_queues_release_hands_over():
     facts: list[tuple[str, str, dict]] = []
 
     async def main():
         a = await _arbiter_with(facts)
-        ok, _s, reason = await a.transition("s", 1, "request", "operator")
-        assert not ok and "agent move" in reason
-        # grant's actor rule needs a pending state first: request (agent) ok,
-        # then an agent attempting grant trips the actor rule
-        ok, _s, _ = await a.transition("s", 1, "request", "agent")
-        assert ok
-        ok, _s, reason = await a.transition("s", 1, "grant", "agent")
-        assert not ok and "operator move" in reason
+        await a.apply_use("s", 1, OPERATOR)  # operator holds the tab
+        # agent use takes NOTHING — it queues
+        ok, outcome, _ = await a.apply_use("s", 1, AGENT, "need it after you")
+        assert ok and outcome == "queue"
+        m = a.meta("s", 1)
+        assert m["control"] == OPERATOR and m["useQueued"]
+        assert m["reason"] == "need it after you"
+        # the operator's release hands over automatically, ask reason rides
+        ok, outcome, to, _ = await a.apply_release("s", 1, OPERATOR)
+        assert ok and outcome == "letgo" and to == AGENT
+        m = a.meta("s", 1)
+        assert m["control"] == AGENT and not m["useQueued"]
+        assert m["reason"] == "need it after you"
+        # agent re-use on its own tab: noop, no state change
+        ok, outcome, _ = await a.apply_use("s", 1, AGENT)
+        assert ok and outcome == "noop"
+        assert a.meta("s", 1)["control"] == AGENT
 
     asyncio.run(main())
-    assert facts[-1][1] == "transition_refused"
+    assert facts == []
 
 
-def test_dispatch_gate_and_drop():
+def test_withdraw_queued_ask():
+    facts: list[tuple[str, str, dict]] = []
+
     async def main():
-        a = Arbiter()
-        await a.transition("s", 1, "request", "agent")
-        assert a.check("s", 1) == PENDING
-        await a.transition("s", 1, "grant", "operator")
-        assert a.check("s", 1) == AGENT
-        a.drop_tab("s", 1)
-        assert a.check("s", 1) == OPERATOR
-        a.drop_session("s")
-        assert a.check("s", 2) == OPERATOR
+        a = await _arbiter_with(facts)
+        await a.apply_use("s", 1, OPERATOR)
+        await a.apply_use("s", 1, AGENT, "maybe later")
+        ok, outcome, to, _ = await a.apply_release("s", 1, AGENT)
+        assert ok and outcome == "withdraw" and to == "withdrawn"
+        m = a.meta("s", 1)
+        assert m["control"] == OPERATOR and not m["useQueued"]
+        assert m["reason"] is None
 
     asyncio.run(main())
+    assert facts == []
+
+
+def test_use_preempt_and_handback():
+    facts: list[tuple[str, str, dict]] = []
+
+    async def main():
+        a = await _arbiter_with(facts)
+        await a.apply_use("s", 1, AGENT, "working here")
+        # operator use PREEMPTS instantly; the agent is remembered
+        ok, outcome, _ = await a.apply_use("s", 1, OPERATOR)
+        assert ok and outcome == "preempt"
+        m = a.meta("s", 1)
+        assert m["control"] == OPERATOR and m["handback"] and not m["useQueued"]
+        # agent queues WHILE the operator holds the preempted tab:
+        # the waiter outranks the hand-back (same destination today)
+        await a.apply_use("s", 1, AGENT, "still need it")
+        ok, outcome, to, _ = await a.apply_release("s", 1, OPERATOR)
+        assert ok and outcome == "letgo" and to == AGENT
+        # hand-back without a queue: preempt then release straight back
+        await a.apply_use("s", 1, OPERATOR)
+        ok, outcome, to, _ = await a.apply_release("s", 1, OPERATOR)
+        assert ok and to == AGENT
+        assert a.meta("s", 1)["control"] == AGENT
+
+    asyncio.run(main())
+    assert facts == []
+
+
+def test_release_refusals():
+    facts: list[tuple[str, str, dict]] = []
+
+    async def main():
+        a = await _arbiter_with(facts)
+        ok, *_ = await a.apply_release("s", 1, OPERATOR)  # open tab
+        assert not ok
+        await a.apply_use("s", 1, AGENT)
+        # operator releases an agent-held tab → refuse (use IS the grab)
+        ok, *_ = await a.apply_release("s", 1, OPERATOR)
+        assert not ok
+        await a.apply_use("s", 1, OPERATOR)  # preempt → operator holds
+        # agent releases an operator-held tab with nothing queued → refuse
+        ok, *_ = await a.apply_release("s", 1, AGENT)
+        assert not ok
+
+    asyncio.run(main())
+    assert [f[1] for f in facts] == ["transition_refused"] * 3
+
+
+def test_note_needs_operator_hold():
+    facts: list[tuple[str, str, dict]] = []
+
+    async def main():
+        a = await _arbiter_with(facts)
+        assert not await a.set_note("s", 1, "because")  # open
+        await a.apply_use("s", 1, AGENT)
+        assert not await a.set_note("s", 1, "because")  # agent-held
+        await a.apply_use("s", 1, OPERATOR)
+        assert await a.set_note("s", 1, "because")  # operator-held: ok
+        assert a.meta("s", 1)["reason"] == "because"
+
+    asyncio.run(main())
+
+
+def test_holder_name_shapes():
+    assert holder_name(initial_meta()) == "open"
+    assert holder_name({"control": AGENT, "useQueued": False}) == "held by the agent"
+    assert holder_name({"control": OPERATOR, "useQueued": False}) == "held by the operator"
+    assert "queued" in holder_name({"control": OPERATOR, "useQueued": True})
 
 
 # ------------------------------------------------------ cross-language parity
 
 
-def test_state_machine_parity_with_shell_control_cjs():
-    """shell/src/control.cjs TRANSITIONS must agree exactly."""
+def test_use_release_tables_parity_with_shell_control_cjs():
+    """shell/src/control.cjs USE_TABLE/RELEASE_TABLE must agree exactly."""
     out = subprocess.run(
         ["node", "-e",
-         "const {TRANSITIONS} = require('./shell/src/control.cjs');"
-         "console.log(JSON.stringify(TRANSITIONS))"],
+         "const {USE_TABLE, RELEASE_TABLE} = require('./shell/src/control.cjs');"
+         "console.log(JSON.stringify({use: USE_TABLE, release: RELEASE_TABLE}))"],
         capture_output=True, text=True, timeout=15,
     )
     assert out.returncode == 0, out.stderr
     shell = json.loads(out.stdout)
-    assert set(shell) == set(TRANSITIONS)
-    for action, spec in TRANSITIONS.items():
-        s = shell[action]
-        assert s["from"] == spec["from"], action
-        assert s["to"] == spec["to"], action
-        assert s["event"] == spec["event"], action
-        assert s["mover"] == spec["mover"], action
+    assert shell["use"] == USE_TABLE
+    assert shell["release"] == RELEASE_TABLE
 
 
 # ------------------------------------------------------- wire-level routing
@@ -156,7 +221,7 @@ class FakeShell:
                     self.requests.append(frame)
                     res = {"type": "res", "id": frame["id"], "ok": True, "result": {}}
                     if frame["verb"] == "tabs":
-                        res["result"] = {"tabs": [{"id": 1, "control": "operator"}],
+                        res["result"] = {"tabs": [{"id": 1, "control": "open"}],
                                          "activeId": 1, "session": "x"}
                     elif frame["verb"] == "fill":
                         res["result"] = {"ok": True, "len": 1}
@@ -176,9 +241,17 @@ class FakeShell:
             await self._server.wait_closed()
 
 
-def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
+def _daemon_with_fake_shell(tmp_path, name="x"):
     fake = FakeShell(tmp_path / "shell.sock")
     d = BridgeDaemon()
+    conn = BridgeConnection(name, d.arbiter, daemon=d)
+    conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
+    d.bridges[name] = conn  # pin: handle() must use THIS connection
+    return fake, d, conn
+
+
+def test_daemon_routes_and_refuses(tmp_path):
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
     facts: list[tuple[str, str, dict]] = []
 
     async def emit(session, event, fields):
@@ -186,51 +259,58 @@ def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
 
     async def main():
         d.arbiter.bind(emit)
-        conn = BridgeConnection("x", d.arbiter)
-        conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
-        d.bridges["x"] = conn  # pin: handle() must use THIS connection
         await fake.start()
         try:
-            # tabs proxy → fake shell
-            res = await d.handle({"verb": "tabs", "params": {"session": "x"}})
-            assert res["tabs"][0]["id"] == 1
+            # dispatch on an OPEN tab is ALLOWED (light, non-exclusive input)
+            res = await d.handle({"verb": "fill", "params": {
+                "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
+            assert res == {"ok": True, "len": 1}
 
-            # dispatch refused while operator-held (+ refusal fact via shell)
+            # operator pins the tab → agent dispatch refuses (holder-shaped)
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
             try:
                 await d.handle({"verb": "fill", "params": {
                     "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
                 raise AssertionError("fill should have been refused")
             except RuntimeError as e:
                 assert "dispatch_refused" in str(e)
-            assert [r for r in fake.requests if r["verb"] == "fill"] == []
+                assert "held by the operator" in str(e)
 
-            # grant flow: agent requests, operator grants → dispatch proxies
-            res = await d.handle({"verb": "request_tab",
-                                  "params": {"session": "x", "tab": 1, "actor": "agent"}})
-            assert res["state"] == PENDING
-            res = await d.handle({"verb": "grant",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == AGENT
+            # agent use on the operator-held tab (non-blocking) → queued
+            res = await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent",
+                "reason": "for the export", "wait": 0}})
+            assert res["queued"] is True
+
+            # the operator's release hands the tab over
+            res = await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            assert res == {"ok": True, "tab": 1, "to": AGENT}
+
+            # dispatch works again (the agent holds it now)
             res = await d.handle({"verb": "fill", "params": {
                 "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
             assert res == {"ok": True, "len": 1}
-            assert any(r["verb"] == "fill" for r in fake.requests)
 
-            # §12.1 facts reach the shell as `control` requests (the shell
-            # is the single custody writer and emits them); the daemon's
+            # §12.1 verbs reached the shell as control requests (the shell
+            # is the single custody writer and emits the facts); the daemon's
             # own dispatch_refused rides emit-fact
             controls = [r["params"] for r in fake.requests if r["verb"] == "control"]
-            assert [c["action"] for c in controls] == ["request", "grant"]
-            emitted = [r["params"] for r in fake.requests if r["verb"] == "emit-fact"]
-            assert [e["event"] for e in emitted] == ["dispatch_refused"]
+            assert [(c["verb"], c["actor"]) for c in controls] == [
+                ("use", "operator"), ("use", "agent"), ("release", "operator")]
+            emitted = [r["params"]["event"] for r in fake.requests if r["verb"] == "emit-fact"]
+            assert emitted == ["dispatch_refused"]
 
-            # operator-only verb refused for an agent actor
-            try:
-                await d.handle({"verb": "commandeer",
-                                "params": {"session": "x", "tab": 1, "actor": "agent"}})
-                raise AssertionError("agent commandeer should have been refused")
-            except RuntimeError:
-                pass
+            # retired verbs are gone
+            for old in ("request_tab", "grant", "commandeer", "claim",
+                        "operator_claim", "operator_unclaim"):
+                try:
+                    await d.handle({"verb": old, "params": {
+                        "session": "x", "tab": 1, "actor": "agent"}})
+                    raise AssertionError(old + " should be gone")
+                except RuntimeError as e:
+                    assert "unknown verb" in str(e)
         finally:
             await conn.close()  # first: fake.stop() waits for connections to drain
             await fake.stop()
@@ -240,8 +320,8 @@ def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
 
 def test_new_tab_born_agent_held(tmp_path):
     """new_tab: proxied to the shell; the arbiter mirrors the returned id
-    as agent-held — agent-created tabs are born agent-held (the
-    composition-era design rule), no grant round-trip."""
+    as agent-held with the reason (a `use` at birth — no ask for a tab the
+    agent creates)."""
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
 
     async def main():
@@ -251,9 +331,10 @@ def test_new_tab_born_agent_held(tmp_path):
                 "session": "x", "url": "http://example.com/", "actor": "agent",
                 "reason": "open the pricing page"}})
             assert res == {"tab": 7, "control": "agent"}
-            assert d.arbiter.check("x", 7) == AGENT
-            # dispatch gate opens immediately on the new id (no grant step)
-            assert d.arbiter.check("x", 1) == OPERATOR  # pre-existing tabs untouched
+            m = d.arbiter.meta("x", 7)
+            assert m["control"] == AGENT and m["reason"] == "open the pricing page"
+            # dispatch gate opens immediately on the new id (no ask step)
+            assert d.arbiter.check("x", 1) == OPEN  # pre-existing tabs untouched
             sent = [r for r in fake.requests if r["verb"] == "new_tab"]
             assert len(sent) == 1
             assert sent[0]["params"]["url"] == "http://example.com/"
@@ -266,7 +347,41 @@ def test_new_tab_born_agent_held(tmp_path):
     asyncio.run(main())
 
 
-def test_late_reply_does_not_kill_bridge(tmp_path, monkeypatch):
+def test_note_routes_to_shell(tmp_path):
+    """The operator's late grab note: daemon validates the hold, proxies to
+    the shell (use_note fact + meta reason)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "note", "params": {
+                "session": "x", "tab": 1, "actor": "operator",
+                "reason": "checking your work"}})
+            assert res == {"ok": True, "tab": 1}
+            assert d.arbiter.meta("x", 1)["reason"] == "checking your work"
+            sent = [r for r in fake.requests if r["verb"] == "note"]
+            assert sent[0]["params"]["reason"] == "checking your work"
+
+            # on an agent-held tab the note refuses
+            await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})  # → agent
+            try:
+                await d.handle({"verb": "note", "params": {
+                    "session": "x", "tab": 1, "actor": "operator", "reason": "x"}})
+                raise AssertionError("note should refuse on agent-held tabs")
+            except RuntimeError as e:
+                assert "operator-held" in str(e)
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_late_reply_does_not_kill_bridge(tmp_path):
     """A reply arriving after its request timed out must NOT kill the
     session bridge connection (operator question, 2026-11-28)."""
     fake = FakeShell(tmp_path / "shell.sock")
@@ -302,7 +417,7 @@ def test_late_reply_does_not_kill_bridge(tmp_path, monkeypatch):
             await fake._server.wait_closed()
             fake._server = await asyncio.start_unix_server(slow_client, str(fake.path))
 
-            # request times out at the daemon (5s < 600ms? no — use 0.2s budget)
+            # request times out at the daemon (use a 0.2s budget)
             try:
                 await conn.request("tabs", {}, timeout=0.2)
                 raise AssertionError("should have timed out")
@@ -321,23 +436,33 @@ def test_late_reply_does_not_kill_bridge(tmp_path, monkeypatch):
 
 
 def test_control_changed_event_syncs_arbiter(tmp_path):
-    """Shell broadcast (operator-UI control) syncs the daemon mirror."""
+    """Shell broadcast (operator-UI verbs) syncs the daemon mirror — full
+    meta, not just a state string."""
     d = BridgeDaemon()
     conn = BridgeConnection("x", d.arbiter)
 
-    # operator granted from the tab UI: shell broadcasts the new state
+    # operator pins from the tab UI: broadcast carries the meta
     conn._handle_event({"type": "event", "event": "control_changed",
-                        "tab": 1, "state": AGENT, "action": "grant"})
+                        "tab": 1, "verb": "use", "actor": "operator",
+                        "meta": {"control": OPERATOR, "useQueued": False,
+                                 "handback": False, "reason": None}})
+    assert d.arbiter.check("x", 1) == OPERATOR
+
+    # release-to-agent (UI path) — handover meta
+    conn._handle_event({"type": "event", "event": "control_changed",
+                        "tab": 1, "verb": "release", "actor": "operator",
+                        "meta": {"control": AGENT, "useQueued": False,
+                                 "handback": False, "reason": None}})
     assert d.arbiter.check("x", 1) == AGENT
 
-    # unknown states are ignored (mirror never poisoned)
+    # an empty meta falls back to open (mirror never poisoned)
     conn._handle_event({"type": "event", "event": "control_changed",
-                        "tab": 2, "state": "weird"})
-    assert d.arbiter.check("x", 2) == OPERATOR
+                        "tab": 2, "verb": "use", "actor": "operator", "meta": {}})
+    assert d.arbiter.check("x", 2) == OPEN
 
     # tab closed drops the mirror entry
     conn._handle_event({"type": "event", "event": "tab_closed", "tab": 1})
-    assert d.arbiter.check("x", 1) == OPERATOR
+    assert d.arbiter.check("x", 1) == OPEN
 
 
 def test_frame_stream_roundtrip():
@@ -348,36 +473,30 @@ def test_frame_stream_roundtrip():
     assert frames == [{"a": 1}, {"b": "x" * 10}]
 
 
-# ------------------------------------------------- grant→agent notification
+# --------------------------------------------- blocking use → auto-handover
 
 
-def _daemon_with_fake_shell(tmp_path, name="x"):
-    fake = FakeShell(tmp_path / "shell.sock")
-    d = BridgeDaemon()
-    conn = BridgeConnection(name, d.arbiter, daemon=d)
-    conn.sock_path = lambda: tmp_path / "shell.sock"  # type: ignore[method-assign]
-    d.bridges[name] = conn  # pin: handle() must use THIS connection
-    return fake, d, conn
-
-
-def test_request_tab_wait_resolves_on_daemon_grant(tmp_path):
-    """Blocking request_tab resolves when the operator grants via the CLI
-    path (daemon-side transition)."""
+def test_blocking_use_resolves_on_operator_release(tmp_path):
+    """A queued use BLOCKS until the operator's release hands the tab over
+    (daemon-verb release path)."""
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
 
     async def main():
         await fake.start()
         try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
-            await asyncio.sleep(0.05)  # let the request land (pending)
-            res = await d.handle({"verb": "grant",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == AGENT
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            task = asyncio.ensure_future(d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "reason": "after you",
+                "wait": None}}))
+            await asyncio.sleep(0.05)  # let the queue land
+            res = await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            assert res["to"] == AGENT
             out = await asyncio.wait_for(task, 2)
-            assert out["state"] == AGENT
-            assert out["granted_by"] == "operator"
-            assert out["waited"] < 30
+            assert out["control"] == AGENT
+            assert out["handed_by"] == "operator"
+            assert out["waited"] < 2
         finally:
             await conn.close()
             await fake.stop()
@@ -385,22 +504,25 @@ def test_request_tab_wait_resolves_on_daemon_grant(tmp_path):
     asyncio.run(main())
 
 
-def test_request_tab_wait_resolves_on_tab_ui_grant(tmp_path):
-    """Blocking request_tab also resolves via the shell broadcast path
-    (operator grants from the tab UI — no daemon-side transition)."""
+def test_blocking_use_resolves_on_tab_ui_release(tmp_path):
+    """The handover also resolves via the shell broadcast path (operator
+    releases from the tab UI — no daemon-side verb)."""
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
 
     async def main():
         await fake.start()
         try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            task = asyncio.ensure_future(d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": None}}))
             await asyncio.sleep(0.05)
             conn._handle_event({"type": "event", "event": "control_changed",
-                                "tab": 1, "state": AGENT, "action": "grant",
-                                "actor": "operator"})
+                                "tab": 1, "verb": "release", "actor": "operator",
+                                "meta": {"control": AGENT, "useQueued": False,
+                                         "handback": False, "reason": None}})
             out = await asyncio.wait_for(task, 2)
-            assert out["state"] == AGENT and out["granted_by"] == "operator"
+            assert out["control"] == AGENT and out["handed_by"] == "operator"
         finally:
             await conn.close()
             await fake.stop()
@@ -408,23 +530,27 @@ def test_request_tab_wait_resolves_on_tab_ui_grant(tmp_path):
     asyncio.run(main())
 
 
-def test_request_tab_wait_rejects_on_commandeer(tmp_path):
-    """Commandeer from PENDING overtakes a waiting request → error."""
+def test_blocking_use_timeout_withdraws(tmp_path):
+    """A wait budget expiring withdraws the queued ask (operator ruling:
+    the timeout is the ask's end — no stale amber chips)."""
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
 
     async def main():
         await fake.start()
         try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
-            await asyncio.sleep(0.05)
-            await d.handle({"verb": "commandeer",
-                            "params": {"session": "x", "tab": 1, "actor": "operator"}})
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
             try:
-                await asyncio.wait_for(task, 2)
-                raise AssertionError("overtaken request should raise")
+                await d.handle({"verb": "use", "params": {
+                    "session": "x", "tab": 1, "actor": "agent", "wait": 0.1}})
+                raise AssertionError("should have timed out")
             except RuntimeError as e:
-                assert "overtaken" in str(e)
+                assert "withdrawn" in str(e)
+            # the queue entry is gone
+            assert d.arbiter.meta("x", 1)["useQueued"] is False
+            # and the withdrawal reached the shell as a release (agent actor)
+            sent = [r["params"] for r in fake.requests if r["verb"] == "control"]
+            assert sent[-1]["verb"] == "release" and sent[-1]["actor"] == AGENT
         finally:
             await conn.close()
             await fake.stop()
@@ -432,227 +558,36 @@ def test_request_tab_wait_rejects_on_commandeer(tmp_path):
     asyncio.run(main())
 
 
-def test_request_tab_wait_rejects_on_tab_close_and_bridge_loss(tmp_path):
+def test_blocking_use_fails_on_tab_close_and_bridge_loss(tmp_path):
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
 
     async def main():
         await fake.start()
         try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            task = asyncio.ensure_future(d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": None}}))
             await asyncio.sleep(0.05)
             conn._handle_event({"type": "event", "event": "tab_closed", "tab": 1})
             try:
                 await asyncio.wait_for(task, 2)
-                raise AssertionError("closed-tab request should raise")
+                raise AssertionError("closed-tab use should raise")
             except RuntimeError as e:
                 assert "closed" in str(e)
 
             # bridge loss fails any remaining waiters for the session
-            task2 = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 2, "actor": "agent", "wait": 30}}))
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 2, "actor": "operator"}})
+            task2 = asyncio.ensure_future(d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 2, "actor": "agent", "wait": None}}))
             await asyncio.sleep(0.05)
             d._fail_session_waiters("x", "bridge connection lost")
             try:
                 await asyncio.wait_for(task2, 2)
-                raise AssertionError("bridge-loss request should raise")
+                raise AssertionError("bridge-loss use should raise")
             except RuntimeError as e:
                 assert "bridge connection lost" in str(e)
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_request_tab_wait_timeout_leaves_request_pending(tmp_path):
-    """A wait timeout does NOT withdraw the request — the grant may still
-    arrive (the agent surfaces the timeout, the operator can still grant)."""
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            try:
-                await d.handle({"verb": "request_tab", "params": {
-                    "session": "x", "tab": 1, "actor": "agent", "wait": 0.1}})
-                raise AssertionError("should have timed out")
-            except RuntimeError as e:
-                assert "timed out" in str(e)
-            assert d.arbiter.check("x", 1) == PENDING
-            # the late grant still works (waiter is gone; state flips)
-            res = await d.handle({"verb": "grant",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == AGENT
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_request_tab_without_wait_stays_nonblocking(tmp_path):
-    """Legacy contract: no wait param → immediate pending reply (the
-    operator CLI path depends on this)."""
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            res = await d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent"}})
-            assert res == {"ok": True, "state": PENDING, "tab": 1}
-            assert d._waiters == {}
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-# ------------------------------------------------- claims (2026-11-30 slice)
-
-
-def test_claim_direct_and_pin_refusals(tmp_path):
-    """claim: the agent takes an UNCLAIMED tab immediately (no grant
-    round-trip). Refused from claimed (the operator pin holds) and from
-    pending (a self-grant would bypass the operator's decision)."""
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            res = await d.handle({"verb": "claim", "params": {
-                "session": "x", "tab": 1, "actor": "agent",
-                "reason": "fill the form now"}})
-            assert res == {"ok": True, "state": AGENT, "tab": 1}
-            assert d.arbiter.check("x", 1) == AGENT
-            sent = [r["params"] for r in fake.requests if r["verb"] == "control"]
-            assert [c["action"] for c in sent] == ["claim"]
-
-            # release, operator pins: both agent acquisition verbs refuse
-            await d.handle({"verb": "release",
-                            "params": {"session": "x", "tab": 1, "actor": "agent"}})
-            res = await d.handle({"verb": "operator_claim",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == CLAIMED
-            for verb in ("claim", "request_tab"):
-                try:
-                    await d.handle({"verb": verb, "params": {
-                        "session": "x", "tab": 1, "actor": "agent"}})
-                    raise AssertionError(f"{verb} on an operator-claimed tab should refuse")
-                except RuntimeError as e:
-                    assert "claimed" in str(e)
-
-            # unclaim frees the tab; claim works again
-            res = await d.handle({"verb": "operator_unclaim",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == OPERATOR
-            res = await d.handle({"verb": "claim", "params": {
-                "session": "x", "tab": 1, "actor": "agent"}})
-            assert res["state"] == AGENT
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_claim_refused_while_request_pending(tmp_path):
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            await d.handle({"verb": "request_tab",
-                            "params": {"session": "x", "tab": 1, "actor": "agent"}})
-            try:
-                await d.handle({"verb": "claim",
-                                "params": {"session": "x", "tab": 1, "actor": "agent"}})
-                raise AssertionError("claim from pending should refuse (no self-grant)")
-            except RuntimeError as e:
-                assert "requires operator" in str(e)
-            assert d.arbiter.check("x", 1) == PENDING
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_operator_claim_denies_pending_request(tmp_path):
-    """Pinning from PENDING is the request DENIAL: the blocked agent's
-    waiter resolves with an error instead of hanging until timeout."""
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
-            await asyncio.sleep(0.05)
-            res = await d.handle({"verb": "operator_claim",
-                                  "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            assert res["state"] == CLAIMED
-            try:
-                await asyncio.wait_for(task, 2)
-                raise AssertionError("denied request should raise")
-            except RuntimeError as e:
-                assert "denied" in str(e)
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_operator_claim_denies_via_tab_ui_broadcast(tmp_path):
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            task = asyncio.ensure_future(d.handle({"verb": "request_tab", "params": {
-                "session": "x", "tab": 1, "actor": "agent", "wait": 30}}))
-            await asyncio.sleep(0.05)
-            conn._handle_event({"type": "event", "event": "control_changed",
-                                "tab": 1, "state": CLAIMED, "action": "operator_claim",
-                                "actor": "operator"})
-            try:
-                await asyncio.wait_for(task, 2)
-                raise AssertionError("denied request should raise")
-            except RuntimeError as e:
-                assert "denied" in str(e)
-            assert d.arbiter.check("x", 1) == CLAIMED
-        finally:
-            await conn.close()
-            await fake.stop()
-
-    asyncio.run(main())
-
-
-def test_claim_actor_rules_and_holder_refusal_message(tmp_path):
-    """Agent attempting the operator pin refuses (mover rule); dispatch
-    into a claimed tab carries the holder-shaped reason."""
-    fake, d, conn = _daemon_with_fake_shell(tmp_path)
-
-    async def main():
-        await fake.start()
-        try:
-            await d.handle({"verb": "operator_claim",
-                            "params": {"session": "x", "tab": 1, "actor": "operator"}})
-            try:
-                await d.handle({"verb": "fill", "params": {
-                    "session": "x", "tab": 1, "target": "#x", "value": "v", "actor": "agent"}})
-                raise AssertionError("fill should have been refused")
-            except RuntimeError as e:
-                assert "claimed by the operator" in str(e)
-            try:
-                await d.handle({"verb": "operator_claim",
-                                "params": {"session": "x", "tab": 2, "actor": "agent"}})
-                raise AssertionError("agent operator_claim should refuse")
-            except RuntimeError as e:
-                assert "operator move" in str(e)
         finally:
             await conn.close()
             await fake.stop()

@@ -37,11 +37,11 @@
   .tab.active { background: #fff; box-shadow: 0 -1px 0 var(--line) inset; }
   .tab.agent-held span { color: #1f6b3a; font-weight: 600; }
   .tab.agent-held { background: #e9f4ea; box-shadow: 0 -1px 0 #7fae82 inset; }
-  .tab.pending-request span { color: #9a6b16; font-weight: 600; }
-  .tab.pending-request { background: #fdf3e0; animation: mg-blink 550ms step-end infinite alternate; }
+  .tab.queued-ask span { color: #9a6b16; font-weight: 600; }
+  .tab.queued-ask { background: #fdf3e0; animation: mg-blink 550ms step-end infinite alternate; }
   @keyframes mg-blink { from { background: #fdf3e0; } to { background: #fbeccb; } }
-  .tab.claimed span { color: #3a4d8f; font-weight: 600; }
-  .tab.claimed { background: #eaeefb; box-shadow: 0 -1px 0 #8a9fd6 inset; }
+  .tab.op-held span { color: #3a4d8f; font-weight: 600; }
+  .tab.op-held { background: #eaeefb; box-shadow: 0 -1px 0 #8a9fd6 inset; }
   .tab img { width: 16px; height: 16px; flex: none; }
   .tab span { overflow: hidden; text-overflow: ellipsis; flex: 1; }
   .tab .x {
@@ -85,12 +85,12 @@
     flex: none; border: 0; background: #fff; cursor: pointer;
     font-size: 12px; padding: 1px 5px; border-radius: 5px; line-height: 1.2;
   }
-  .tab.pending-request .ctl.grant { color: #1f6b3a; border: 1px solid #7fae82; font-weight: 700; }
-  .tab.pending-request .ctl.grant:hover { background: #e9f4ea; }
-  .tab.agent-held .ctl.commandeer { color: #9a6b16; border: 1px solid #d9b26a; font-weight: 700; }
-  .tab.agent-held .ctl.commandeer:hover { background: #fdf3e0; }
-  .tab .ctl.claim, .tab .ctl.unclaim { color: #3a4d8f; border: 1px solid #8a9fd6; }
-  .tab .ctl.claim:hover, .tab .ctl.unclaim:hover { background: #eaeefb; }
+  .tab.agent-held .ctl.grab { color: #9a6b16; border: 1px solid #d9b26a; font-weight: 700; }
+  .tab.agent-held .ctl.grab:hover { background: #fdf3e0; }
+  .tab .ctl.use, .tab .ctl.release { color: #3a4d8f; border: 1px solid #8a9fd6; }
+  .tab .ctl.use:hover, .tab .ctl.release:hover { background: #eaeefb; }
+  .tab.queued-ask .ctl.release { color: #1f6b3a; border-color: #7fae82; font-weight: 700; }
+  .tab.queued-ask .ctl.release:hover { background: #e9f4ea; }
   #reason-input {
     flex: 1; height: 28px; padding: 0 12px;
     border: 1px solid #d9b26a; border-radius: 14px;

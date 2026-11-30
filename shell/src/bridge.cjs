@@ -14,7 +14,7 @@
 // log (the shell is the single writer; emit-fact is whitelist-restricted).
 const fs = require('fs');
 const net = require('net');
-const { transition, canDispatch } = require('./control.cjs');
+const { applyVerb, canDispatch, holderName, initialMeta } = require('./control.cjs');
 const { toURL } = require('./urlnorm.cjs');
 
 // Timeouts are per-verb and page-bound verbs race the clock (a hung
@@ -34,8 +34,7 @@ function withTimeout(p, ms, label) {
 }
 
 const FACT_WHITELIST = new Set([
-  'agent_request', 'operator_grant', 'operator_commandeer', 'agent_release',
-  'agent_claim', 'operator_claim', 'operator_unclaim',
+  'tab_used', 'tab_released', 'use_note',
   'dispatch_refused', 'transition_refused',
 ]);
 
@@ -132,7 +131,7 @@ class Bridge {
           throw new Error('cannot parse URL: ' + String(params.url).slice(0, 120));
         }
         const id = this.tabs.create(url);
-        this.tabs.setControl(id, 'agent', params.reason);
+        this.tabs.setControl(id, { control: 'agent', useQueued: false, handback: false, reason: params.reason || null });
         this.log.emit('tab_opened', {
           tab: id, actor: 'agent', born: 'agent',
           url: url || undefined, reason: params.reason || undefined,
@@ -163,9 +162,25 @@ class Bridge {
         return withTimeout(this.tabs.setFiles(params.tab, params.target, params.paths, params.index), VERB_TIMEOUT_MS.set_files, 'set_files');
       }
       case 'control': {
-        // The daemon arbiter's decision: mirror state + emit the §12.1 fact
-        const { tab, action, actor, reason } = params;
-        return this.applyControl(tab, action, actor, reason, { broadcast: false });
+        // The daemon arbiter's decision: mirror the verb + emit the §12.1
+        // fact (single custody writer)
+        const { tab, verb: cv, actor, reason } = params;
+        return this.applyControl(tab, cv, actor, reason, { broadcast: false });
+      }
+      case 'note': {
+        // The operator's late grab note (typed AFTER a one-click take-over):
+        // attach to the operator-held tab + emit the use_note fact
+        const { tab, actor, reason } = params;
+        const meta = this.tabs.controlMeta(tab) || initialMeta();
+        if (meta.control !== 'operator') {
+          throw new Error('note needs an operator-held tab');
+        }
+        this.tabs.setNote(tab, reason);
+        this.log.emit('use_note', {
+          tab, actor, reason,
+          session: this.sessionName, machine: this.machine,
+        });
+        return { ok: true };
       }
       case 'emit-fact': {
         const { event, fields = {} } = params;
@@ -178,68 +193,69 @@ class Bridge {
   }
 
   /**
-   * Apply a §12.1 transition shell-side. Daemon-initiated control requests
-   * come through route('control') with broadcast:false (the daemon already
-   * mirrored its own arbiter). OPERATOR-INITIATED control (tab UI buttons)
-   * calls operatorControl(): the shell is the state authority + single
-   * custody writer, and the daemon's arbiter mirror syncs from the
-   * control_changed broadcast.
+   * Apply a §12.1 verb shell-side (use/release). Daemon-initiated control
+   * requests come through route('control') with broadcast:false (the
+   * daemon already mirrored its own arbiter). OPERATOR-INITIATED verbs
+   * (tab UI buttons) call operatorControl(): the shell is the state
+   * authority + single custody writer, and the daemon's arbiter mirror
+   * syncs from the control_changed broadcast.
    */
-  applyControl(tab, action, actor, reason, { broadcast }) {
-    const cur = this.tabs.controlOf(tab);
-    const t = transition(cur, action, actor);
-    this.log.emit(t.event, {
-      tab, actor,
-      reason: reason || (t.ok ? undefined : t.reason),
-      from: t.ok ? cur : undefined,
-      to: t.ok ? t.state : undefined,
+  applyControl(tab, verb, actor, reason, { broadcast }) {
+    const cur = this.tabs.controlMeta(tab) || initialMeta();
+    const r = applyVerb(cur, verb, actor, reason);
+    if (!r.ok) {
+      this.log.emit('transition_refused', {
+        tab, actor, verb, reason: r.reason,
+        session: this.sessionName, machine: this.machine,
+      });
+      const e = new Error(r.reason); e.refused = true; throw e;
+    }
+    this.log.emit(r.event, {
+      tab, ...r.fields,
       session: this.sessionName, machine: this.machine,
     });
-    if (t.ok) {
-      this.tabs.setControl(tab, t.state, action === 'request' ? reason : undefined);
-      if (broadcast) {
-        this.broadcast({ type: 'event', event: 'control_changed', tab, state: t.state, action, actor });
-      }
-      if (actor === 'agent' && this.notify) this.notifyAgentMove(tab, t.event, reason);
+    this.tabs.setControl(tab, r.meta);
+    if (broadcast) {
+      this.broadcast({ type: 'event', event: 'control_changed', tab, verb, actor, meta: r.meta });
     }
-    if (!t.ok) { const e = new Error(t.reason); e.refused = true; throw e; }
-    return { state: t.state, event: t.event };
+    if (actor === 'agent' && this.notify) this.notifyAgentMove(tab, r.event, r.fields || {});
+    return { control: r.meta.control, outcome: r.outcome };
   }
 
-  /** Agent-actor control moves ping the operator's desktop (request is
-   *  critical: the agent is BLOCKED until the grant lands). Operator-actor
+  /** Agent-actor control moves ping the operator's desktop (a queued ask
+   *  is critical: the agent is waiting on their release). Operator-actor
    *  moves never notify — the operator just did them. */
-  notifyAgentMove(tab, event, reason) {
-    const summary = {
-      agent_request: 'Terrarium: agent requests a tab',
-      agent_claim: 'Terrarium: agent claimed a tab',
-      agent_release: 'Terrarium: agent released a tab',
-    }[event];
+  notifyAgentMove(tab, event, fields) {
+    const summary =
+      event === 'tab_used' && fields.outcome === 'queued' ? 'Terrarium: agent wants a tab'
+        : event === 'tab_used' ? 'Terrarium: agent took a tab'
+        : event === 'tab_released' && fields.to === 'withdrawn' ? 'Terrarium: agent withdrew its ask'
+        : event === 'tab_released' ? 'Terrarium: agent released a tab'
+        : null;
     if (!summary) return;
     let title = null;
     try { title = (this.tabs.list().tabs.find((t) => t.id === tab) || {}).title || null; } catch {}
     const what = this.sessionName + ' · tab ' + tab + (title ? ' — ' + title : '');
-    const body = event === 'agent_request'
-      ? what + '\n' + (reason || '(no reason given)')
-      : what + (reason ? '\n' + reason : '');
-    try { this.notify(summary, body, { urgency: event === 'agent_request' ? 'critical' : 'normal' }); } catch {}
+    const body = fields.reason ? what + '\n' + fields.reason : what;
+    const urgency = fields.outcome === 'queued' ? 'critical' : 'normal';
+    try { this.notify(summary, body, { urgency }); } catch {}
   }
 
-  operatorControl(tab, action, reason) {
-    return this.applyControl(tab, action, 'operator', reason, { broadcast: true });
+  operatorControl(tab, verb, reason) {
+    return this.applyControl(tab, verb, 'operator', reason, { broadcast: true });
   }
 
-  /** Shell-side gating (defense in depth — the arbiter already decided). */
+  /** The UI's late grab note (reason typed after a one-click take-over). */
+  noteReason(tab, reason) {
+    return this.route('note', { tab, actor: 'operator', reason });
+  }
+
+  /** Shell-side gating (defense in depth — the arbiter already decided).
+   *  Agent input is refused ONLY on operator-held tabs. */
   gate(tab) {
-    const state = this.tabs.controlOf(tab);
-    if (!canDispatch(state)) {
-      const holder = {
-        operator: 'operator-held',
-        pending: 'pending (agent request awaiting grant)',
-        agent: 'agent-held',
-        claimed: 'claimed by the operator',
-      }[state] || state + '-held';
-      const e = new Error('tab ' + tab + ' is ' + holder);
+    const meta = this.tabs.controlMeta(tab) || initialMeta();
+    if (!canDispatch(meta.control)) {
+      const e = new Error('tab ' + tab + ' is ' + holderName(meta));
       e.refused = true;
       throw e;
     }

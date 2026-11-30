@@ -1,9 +1,10 @@
 """memogarden-sessions bridge daemon (slice 3a) — the control plane.
 
 Owns daemon.sock (one-JSON-request-per-connection, fs-perms auth — RFC-013
-§4 spirit: no TCP ports, ever) and the ARBITER: per-tab control states with
-the §12.1 transition vocabulary (agent_request / operator_grant /
-operator_commandeer / agent_release; refusals are facts too).
+§4 spirit: no TCP ports, ever) and the ARBITER: per-tab control meta with
+the two-verb §12.1 vocabulary (tab_used / tab_released / use_note;
+refusals are facts too). 2026-11-30 operator redesign: use/release with an
+operator-over-agent hierarchy — see USE_TABLE/RELEASE_TABLE below.
 
 Dispatch commands proxy to the per-session shell bridge
 (``<session>/shell.sock``, 0600 — the shell listens, the daemon is the sole
@@ -15,12 +16,11 @@ Restart-cheap: this daemon owns no browser handles — a daemon restart costs
 nothing (unlike the composition-stage CDP daemon, which forced a browser
 restart and bank-auth loss on every restart).
 
-Actor honesty: ``actor`` is client-asserted (the agent client omits
-operator verbs BY CONSTRUCTION; fs perms on daemon.sock are the real
-access control). RFC-010 entity mapping deferred (known limitation).
+Actor honesty: ``actor`` is client-asserted (fs perms on daemon.sock are
+the real access control). RFC-010 entity mapping deferred (known limitation).
 
-State machine parity with shell/src/control.cjs is asserted by
-tests/test_bridge_daemon.py (cross-language matrix comparison).
+Machine parity with shell/src/control.cjs is asserted by
+tests/test_bridge_daemon.py (cross-language table comparison).
 """
 from __future__ import annotations
 
@@ -38,72 +38,131 @@ ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
 DAEMON_SOCK = ROOT / "daemon.pid" and ROOT / "daemon.sock"
 PID_FILE = ROOT / "daemon.pid"
 
-OPERATOR, PENDING, AGENT, CLAIMED = "operator", "pending", "agent", "claimed"
+OPEN, OPERATOR, AGENT = "open", "operator", "agent"
 
-# State machine — PARITY with shell/src/control.cjs TRANSITIONS.
-TRANSITIONS: dict[str, dict] = {
-    "request": {"from": [OPERATOR], "to": PENDING, "event": "agent_request", "mover": "agent"},
-    "grant": {"from": [PENDING], "to": AGENT, "event": "operator_grant", "mover": "operator"},
-    "commandeer": {"from": [PENDING, AGENT], "to": OPERATOR, "event": "operator_commandeer", "mover": "operator"},
-    "release": {"from": [AGENT], "to": OPERATOR, "event": "agent_release", "mover": "agent"},
-    # Direct agent acquisition (2026-11-30 operator request): takes an
-    # UNCLAIMED tab immediately — no grant round-trip; the shell notifies
-    # the operator instead. Refused from claimed (the pin holds) and from
-    # pending (a pending request awaits the operator's decision, not a
-    # self-grant).
-    "claim": {"from": [OPERATOR], "to": AGENT, "event": "agent_claim", "mover": "agent"},
-    # Operator pin (operator_unclaim releases it back). From pending it
-    # doubles as the request DENIAL: the pending request dies as the tab
-    # pins (the blocked agent's waiter resolves with an error).
-    "operator_claim": {"from": [OPERATOR, PENDING], "to": CLAIMED, "event": "operator_claim", "mover": "operator"},
-    "operator_unclaim": {"from": [CLAIMED], "to": OPERATOR, "event": "operator_unclaim", "mover": "operator"},
+# Two-verb control model (2026-11-30 operator redesign — use/release with
+# an operator-over-agent hierarchy; the request→grant protocol, the claimed
+# pin and commandeer were verb bloat). PARITY with shell/src/control.cjs
+# USE_TABLE/RELEASE_TABLE — asserted by tests/test_bridge_daemon.py.
+#
+# Tab meta: {control: OPEN|OPERATOR|AGENT, useQueued, handback, reason}
+#   useQueued: an agent use is queued against an operator-held tab (the
+#     operator's release hands the tab over automatically)
+#   handback: the operator holds a PREEMPTED tab (release returns it)
+#   reason: the queued agent's ask reason / the operator's grab note
+
+USE_TABLE: dict[str, dict[str, str]] = {
+    "open":     {"agent": "acquire", "operator": "acquire"},
+    "operator": {"agent": "queue",   "operator": "noop"},
+    "agent":    {"agent": "noop",    "operator": "preempt"},
 }
+
+RELEASE_TABLE: dict[str, dict[str, str]] = {
+    "open":     {"agent": "refuse", "operator": "refuse"},
+    "operator": {"agent": "withdraw_or_refuse", "operator": "letgo"},
+    "agent":    {"agent": "letgo", "operator": "refuse"},
+}
+
+
+def initial_meta() -> dict:
+    return {"control": OPEN, "useQueued": False, "handback": False, "reason": None}
+
+
+def holder_name(meta: dict) -> str:
+    """Human-shaped holder for refusal messages."""
+    control = (meta or {}).get("control", OPEN)
+    queued = (meta or {}).get("useQueued", False)
+    if control == OPERATOR:
+        return ("held by the operator (your use is queued — they release it to you)"
+                if queued else "held by the operator")
+    if control == AGENT:
+        return "held by the agent"
+    return "open"
+
 
 DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files"}
 
 
-def holder_name(state: str) -> str:
-    """Human-shaped holder for refusal messages ('claimed-held' reads badly)."""
-    return {
-        OPERATOR: "operator-held",
-        PENDING: "pending (agent request awaiting grant)",
-        AGENT: "agent-held",
-        CLAIMED: "claimed by the operator",
-    }.get(state, state + "-held")
-
-
 class Arbiter:
-    """Per-tab control states (keyed (session, tab_id)) + §12.1 facts."""
+    """Per-tab control meta (keyed (session, tab_id)) + §12.1 facts.
+    The pure use/release machine lives in USE_TABLE/RELEASE_TABLE above,
+    mirrored from shell/src/control.cjs (parity-tested)."""
 
     def __init__(self) -> None:
-        self.tabs: dict[tuple[str, int], str] = {}
+        self.tabs: dict[tuple[str, int], dict] = {}
         self._emit = None  # async (session, event, fields) -> None, set by daemon
 
     def bind(self, emit) -> None:
         self._emit = emit
 
-    async def transition(self, session: str, tab: int, action: str, actor: str):
+    def meta(self, session: str, tab: int) -> dict:
+        return self.tabs.get((session, tab)) or initial_meta()
+
+    async def apply_use(self, session: str, tab: int, actor: str, reason=None):
+        """Returns (ok, outcome, reason?). On ok the caller sends the
+        'control' verb to the shell, which mirrors applyVerb and emits the
+        §12.1 fact (single custody writer — NO fact emission here; found
+        live 2026-11-28: duplicate facts when both sides emitted)."""
         key = (session, tab)
-        cur = self.tabs.get(key, OPERATOR)
-        t = TRANSITIONS.get(action)
-        if t is None:
-            await self._emit(session, "transition_refused",
-                             {"tab": tab, "actor": actor, "reason": f"unknown action {action}"})
-            return False, cur, f"unknown action {action}"
-        if cur not in t["from"]:
-            reason = f"{action} requires {'|'.join(t['from'])} (state={cur})"
-            await self._refuse(session, tab, actor, reason)
-            return False, cur, reason
-        if actor != t["mover"]:
-            reason = f"{action} is a {t['mover']} move (actor={actor})"
-            await self._refuse(session, tab, actor, reason)
-            return False, cur, reason
-        self.tabs[key] = t["to"]
-        # NO success-fact emission here: the 'control' verb the caller sends
-        # to the shell makes the shell emit the §12.1 fact (single custody
-        # writer, one copy). Emission on this side would duplicate it
-        # (found live 2026-11-28: grant/release landed twice).
-        return True, t["to"], None
+        m = self.meta(session, tab)
+        outcome = USE_TABLE.get(m["control"], USE_TABLE[OPEN]).get(actor)
+        if outcome in (None, "refuse"):
+            r = f"unknown actor {actor}"
+            await self._refuse(session, tab, actor, r)
+            return False, m["control"], r
+        if outcome == "noop":
+            return True, outcome, None
+        if outcome == "acquire":
+            self.tabs[key] = {"control": actor, "useQueued": False, "handback": False,
+                              "reason": reason or None}
+        elif outcome == "queue":
+            self.tabs[key] = {"control": OPERATOR, "useQueued": True,
+                              "handback": m["handback"], "reason": reason or m["reason"]}
+        elif outcome == "preempt":
+            self.tabs[key] = {"control": OPERATOR, "useQueued": False,
+                              "handback": True, "reason": reason or None}
+        return True, outcome, None
+
+    async def apply_release(self, session: str, tab: int, actor: str):
+        """Returns (ok, outcome, to, reason?) — to ∈ agent|open|withdrawn."""
+        key = (session, tab)
+        m = self.meta(session, tab)
+        outcome = RELEASE_TABLE.get(m["control"], RELEASE_TABLE[OPEN]).get(actor)
+        if outcome == "refuse" or (outcome == "withdraw_or_refuse" and not m["useQueued"]):
+            r = f"nothing to release (tab {m['control']}, actor {actor})"
+            await self._refuse(session, tab, actor, r)
+            return False, None, None, r
+        if outcome == "withdraw_or_refuse":
+            self.tabs[key] = {"control": OPERATOR, "useQueued": False,
+                              "handback": m["handback"], "reason": None}
+            return True, "withdraw", "withdrawn", None
+        to_agent = bool(m["useQueued"] or m["handback"])
+        if to_agent:
+            self.tabs[key] = {"control": AGENT, "useQueued": False, "handback": False,
+                              "reason": m["reason"] if m["useQueued"] else None}
+        else:
+            self.tabs[key] = initial_meta()
+        return True, "letgo", (AGENT if to_agent else OPEN), None
+
+    async def set_note(self, session: str, tab: int, reason: str) -> bool:
+        """The operator's late grab note — attaches to an operator-held tab."""
+        m = self.meta(session, tab)
+        if m["control"] != OPERATOR:
+            await self._refuse(session, tab, "operator", "note needs an operator-held tab")
+            return False
+        m["reason"] = reason
+        return True
+
+    def set_meta(self, session: str, tab: int, meta: dict) -> None:
+        """Mirror sync from a shell broadcast (operator UI moves)."""
+        if tab is None:
+            return
+        self.tabs[(session, tab)] = {
+            "control": meta.get("control", OPEN),
+            "useQueued": bool(meta.get("useQueued")),
+            "handback": bool(meta.get("handback")),
+            "reason": meta.get("reason"),
+        }
 
     async def _refuse(self, session: str, tab: int, actor: str, reason: str) -> None:
         await self._emit_maybe(session, "transition_refused",
@@ -114,7 +173,7 @@ class Arbiter:
             await self._emit(session, event, fields)
 
     def check(self, session: str, tab: int) -> str:
-        return self.tabs.get((session, tab), OPERATOR)
+        return self.meta(session, tab)["control"]
 
     def drop_session(self, session: str) -> None:
         for key in [k for k in self.tabs if k[0] == session]:
@@ -221,7 +280,7 @@ class BridgeConnection:
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0,
         "new_tab": 10.0,
-        "tabs": 5.0, "control": 5.0, "emit-fact": 5.0,
+        "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
     }
 
     def _handle_event(self, frame: dict) -> None:
@@ -232,30 +291,24 @@ class BridgeConnection:
             if self.daemon is not None:
                 self.daemon._resolve_waiter(
                     self.session, frame.get("tab"), granted=False,
-                    why="request overtaken: tab closed before grant")
+                    why="tab closed before the handover")
         elif ev == "control_changed":
-            # operator-initiated transitions happen shell-side (tab UI
-            # buttons) and broadcast here — the arbiter mirror syncs so
-            # agent gating stays correct
+            # operator-initiated verbs happen shell-side (tab UI buttons)
+            # and broadcast here with the full meta — the arbiter mirror
+            # syncs so agent gating stays correct
             t = frame.get("tab")
-            st = frame.get("state")
-            if t is not None and st in (OPERATOR, PENDING, AGENT, CLAIMED):
-                self.arbiter.tabs[(self.session, t)] = st
+            if t is not None:
+                self.arbiter.set_meta(self.session, t, frame.get("meta") or {})
                 if self.daemon is not None:
-                    if st == AGENT:
+                    if (frame.get("meta") or {}).get("control") == AGENT:
+                        # release-to-agent (UI path) resolves a queued use
                         self.daemon._resolve_waiter(
                             self.session, t, granted=True,
                             actor=frame.get("actor") or "operator")
-                    elif st == OPERATOR and frame.get("action") == "commandeer":
+                    elif frame.get("verb") == "withdraw":
                         self.daemon._resolve_waiter(
                             self.session, t, granted=False,
-                            why="request overtaken: operator commandeered the tab")
-                    elif st == CLAIMED and frame.get("action") == "operator_claim":
-                        # the UI pin path (denying a pending request): unblock
-                        # the agent's waiter the same as the daemon-verb path
-                        self.daemon._resolve_waiter(
-                            self.session, t, granted=False,
-                            why="request denied: operator claimed the tab")
+                            why="use withdrawn")
 
     async def request(self, verb: str, params: dict, timeout: float | None = None) -> dict:
         timeout = timeout or self.VERB_TIMEOUTS.get(verb, 10.0)
@@ -320,42 +373,73 @@ class BridgeDaemon:
             res = await self.bridge_for(session).request("new_tab", params)
             tab_id = res.get("tab")
             if isinstance(tab_id, int):
-                self.arbiter.tabs[(session, tab_id)] = AGENT
+                self.arbiter.tabs[(session, tab_id)] = {
+                    "control": AGENT, "useQueued": False, "handback": False,
+                    "reason": params.get("reason") or None,
+                }
             return res
-        if verb in ("request_tab", "claim", "grant", "commandeer", "release",
-                    "operator_claim", "operator_unclaim"):
-            action = {"request_tab": "request"}.get(verb, verb)
-            ok, state, reason = await self.arbiter.transition(session, tab, action, actor)
+        if verb == "note":
+            # the operator's late grab note (UI: reason typed AFTER the
+            # one-click take-over landed) — attaches to the operator-held
+            # tab and emits the use_note fact via the shell
+            if not isinstance(tab, int) or not (params.get("reason") or "").strip():
+                raise RuntimeError("note needs a tab and a reason")
+            ok = await self.arbiter.set_note(session, tab, params["reason"].strip())
+            if not ok:
+                raise RuntimeError("note needs an operator-held tab")
+            await self.bridge_for(session).request("note", {
+                "tab": tab, "actor": actor, "reason": params["reason"].strip(),
+            })
+            return {"ok": True, "tab": tab}
+        if verb in ("use", "release", "withdraw_use"):
+            if verb == "withdraw_use":
+                # internal: a blocking use timed out — withdraw the queued
+                # ask (same shell path as an explicit agent release)
+                ok, outcome, to, _ = await self.arbiter.apply_release(session, tab, AGENT)
+                if not ok or outcome != "withdraw":
+                    raise RuntimeError("no queued use to withdraw")
+                await self.bridge_for(session).request("control", {
+                    "tab": tab, "verb": "release", "actor": AGENT,
+                })
+                return {"ok": True, "tab": tab, "to": "withdrawn"}
+            if verb == "use":
+                ok, outcome, reason = await self.arbiter.apply_use(session, tab, actor, params.get("reason"))
+                if not ok:
+                    raise RuntimeError(reason)
+                if outcome == "noop":
+                    return {"ok": True, "tab": tab, "control": self.arbiter.check(session, tab)}
+                await self.bridge_for(session).request("control", {
+                    "tab": tab, "verb": "use", "actor": actor,
+                    "reason": params.get("reason"),
+                })
+                if outcome == "queue" and actor == AGENT:
+                    wait = params.get("wait")
+                    if wait == 0:
+                        return {"ok": True, "tab": tab, "control": OPERATOR,
+                                "queued": True}
+                    # block until the operator releases (default: no
+                    # timeout — the operator ruling), or until the ask is
+                    # withdrawn (a wait budget expiring withdraws it)
+                    return await self._await_handover(session, tab, wait, actor)
+                return {"ok": True, "tab": tab,
+                        "control": self.arbiter.check(session, tab),
+                        "outcome": outcome}
+            # release
+            ok, outcome, to, reason = await self.arbiter.apply_release(session, tab, actor)
             if not ok:
                 raise RuntimeError(reason)
             await self.bridge_for(session).request("control", {
-                "tab": tab, "action": action, "actor": actor,
+                "tab": tab, "verb": "release", "actor": actor,
                 "reason": params.get("reason"),
             })
-            if verb == "request_tab":
-                # F4/O2: block until the grant lands (either grant path —
-                # daemon CLI or tab-UI control_changed) instead of making
-                # the agent poll. wait<=0 keeps the legacy non-blocking
-                # reply (operator-side CLI passes wait=0).
-                wait = float(params.get("wait") or 0)
-                if wait > 0:
-                    return await self._await_grant(session, tab, wait, actor)
-                return {"ok": True, "state": state, "tab": tab}
-            if verb == "grant":
+            if to == AGENT:
                 self._resolve_waiter(session, tab, granted=True, actor=actor)
-            elif verb == "commandeer":
-                # commandeer from PENDING overtakes a waiting request
-                self._resolve_waiter(session, tab, granted=False,
-                                     why="request overtaken: operator commandeered the tab")
-            elif verb == "operator_claim":
-                # pinning from PENDING is the request DENIAL — a blocked
-                # agent's waiter must not hang until timeout
-                self._resolve_waiter(session, tab, granted=False,
-                                     why="request denied: operator claimed the tab")
-            return {"ok": True, "state": state, "tab": tab}
+            elif to == "withdrawn":
+                self._resolve_waiter(session, tab, granted=False, why="use withdrawn")
+            return {"ok": True, "tab": tab, "to": to}
         if verb in DISPATCH_VERBS:
-            if self.arbiter.check(session, tab) != AGENT:
-                reason = f"tab {tab} is {holder_name(self.arbiter.check(session, tab))}"
+            if self.arbiter.check(session, tab) == OPERATOR:
+                reason = f"tab {tab} is {holder_name(self.arbiter.meta(session, tab))}"
                 await self._emit_fact(session, "dispatch_refused",
                                       {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
                 raise RuntimeError("dispatch_refused: " + reason)
@@ -364,25 +448,38 @@ class BridgeDaemon:
             return await self.bridge_for(session).request(verb, params)
         raise RuntimeError(f"unknown verb {verb}")
 
-    # ---- grant→agent notification (ISSUES.md #1.4) ----
+    # ---- queued use → agent notification (the blocking `use`) ----
 
-    async def _await_grant(self, session: str, tab: int, wait: float, actor: str) -> dict:
-        """Block until the operator grants, the request is overtaken
-        (commandeer / tab close / bridge loss), or the wait budget expires.
-        A timeout leaves the request PENDING — the grant may still arrive."""
+    async def _await_handover(self, session: str, tab: int,
+                              wait: float | None, actor: str) -> dict:
+        """Block until the operator's release hands the tab over, the ask
+        is withdrawn (timeout — the queue entry is withdrawn too, per the
+        operator ruling), the tab closes, or the bridge is lost. `wait`
+        None = no timeout (the ruling: unspecified timeout = block until
+        released); N = withdraw after N seconds."""
         key = (session, tab)
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self._waiters[key] = fut
         started = time.monotonic()
         try:
-            await asyncio.wait_for(fut, timeout=min(wait, 3600.0))
-            return {"ok": True, "state": AGENT, "tab": tab,
+            if wait is None:
+                granted_by = await fut
+            else:
+                granted_by = await asyncio.wait_for(fut, timeout=float(wait))
+            return {"ok": True, "tab": tab, "control": AGENT,
                     "waited": round(time.monotonic() - started, 3),
-                    "granted_by": fut.result()}
+                    "handed_by": granted_by}
         except asyncio.TimeoutError:
+            # the ask expires WITH its queue entry — the operator is never
+            # left with a stale amber chip; re-use re-queues cheaply
+            try:
+                await self.handle({"verb": "withdraw_use",
+                                   "params": {"session": session, "tab": tab}})
+            except Exception:
+                pass
             raise RuntimeError(
-                f"grant wait timed out after {wait:g}s "
-                "(request still pending — operator has not granted)")
+                f"use timed out after {wait:g}s — ask withdrawn "
+                "(use again to re-queue)")
         finally:
             if self._waiters.get(key) is fut:
                 del self._waiters[key]

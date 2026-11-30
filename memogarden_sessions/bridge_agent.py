@@ -1,8 +1,10 @@
 """Thin agent client for the memogarden-sessions bridge daemon (slice 3a).
 
-mg_client pattern one layer up: agents REQUEST and YIELD — operator verbs
-(grant/commandeer) are ABSENT by construction, so an agent cannot seize
-control even by misusing this client (RFC-013 §7: operator sovereignty).
+mg_client pattern one layer up: agents USE and RELEASE. The operator sits
+above in the hierarchy (2026-11-30 two-verb redesign): your use of THEIR
+tab queues for auto-handover on their release, and never takes it away;
+their use of YOUR tab takes it immediately. Both sides share the same two
+verbs — the asymmetry is the hierarchy, not the verb set.
 
 Blocking stdlib client — one connection per call, one JSON request, one
 reply. Actors are client-asserted ('agent'); fs perms on daemon.sock are
@@ -65,48 +67,47 @@ class BridgeAgent:
     def content(self, session: str, tab: int) -> dict:
         return self._call("content", session=session, tab=tab)
 
-    # ---- control: request, direct-claim, and yield ----
+    # ---- control: use and release (the two verbs) ----
 
-    def request_tab(self, session: str, tab: int, reason: str | None = None,
-                    wait: float = 300.0) -> dict:
-        """Request control of a tab. `reason` surfaces to the operator in
-        the tab UI (hover + grant flow) — always say why you want it.
+    def use(self, session: str, tab: int, reason: str | None = None,
+            wait: float | None = None) -> dict:
+        """USE a tab (2026-11-30 two-verb model — the operator sits above
+        you; `reason` reaches them via the desktop notification, the amber
+        chip, and the custody fact — always say why).
 
-        BLOCKS until the grant lands (either grant path: tab-UI ✓ or
-        `terrarium grant`) — no polling needed. Also returns on overtake
-        (commandeer / tab closed → BridgeError) or after `wait` seconds
-        (the request stays pending; the grant may still arrive later).
-        wait=0 restores the legacy immediate `state='pending'` reply."""
+        open tab      → yours immediately (non-exclusive dispatch is also
+                        allowed on open tabs; `use` is for EXCLUSIVE use)
+        your own tab  → no-op success
+        operator-held → your ask QUEUES (nothing taken): with the default
+                        `wait=None` this call BLOCKS until their release
+                        hands the tab over (the operator ruling: no
+                        timeout unless you give one); `wait=N` withdraws
+                        the ask after N seconds; `wait=0` queues without
+                        blocking (returns {'queued': true}). Their release
+                        resolves you; their take-over does NOT — you just
+                        lose the tab (next dispatch refuses; re-use to
+                        re-queue).
+        Returns {'control': 'agent'|'operator', ...}; run `tabs` after —
+        ids renumber and the operator may have taken it meanwhile."""
         params: dict = {"session": session, "tab": tab, "wait": wait}
         if reason:
             params["reason"] = reason
-        return self._call("request_tab", _timeout=wait + 30.0, **params)
+        timeout = (wait + 30.0) if wait else None  # None = block indefinitely
+        return self._call("use", _timeout=timeout, **params)
 
     def release(self, session: str, tab: int) -> dict:
+        """Let go of a tab you hold → open. While only QUEUED on an
+        operator-held tab, this withdraws your ask. Returns {'to':
+        'open'|'agent'|'withdrawn'}."""
         return self._call("release", session=session, tab=tab)
-
-    def claim(self, session: str, tab: int, reason: str | None = None) -> dict:
-        """Take control of an UNCLAIMED tab immediately — no grant
-        round-trip (2026-11-30 operator request). The shell pings the
-        operator's desktop instead of blocking you, so `reason` still
-        matters: it lands in the notification AND the custody fact.
-
-        Refused (BridgeError) when the tab is operator-CLAIMED (the pin
-        holds — read the refusal, don't retry) or PENDING (your earlier
-        request awaits the operator's decision — wait for the grant or
-        let it time out) or already agent-held."""
-        params: dict = {"session": session, "tab": tab}
-        if reason:
-            params["reason"] = reason
-        return self._call("claim", **params)
 
     # ---- tab creation (born agent-held) ----
 
     def new_tab(self, session: str, url: str | None = None,
                 reason: str | None = None) -> dict:
         """Open a NEW tab in an existing session. Agent-created tabs are
-        born agent-held — the one exception to request-and-yield (the
-        composition-era design rule): no grant round-trip. Pass `reason`:
+        born agent-held — the composition-era design rule (a `use` at
+        birth: no ask needed for a tab you create). Pass `reason`:
         it shows on the operator's held banner. Returns {'tab': <id>,
         'control': 'agent'}; ids renumber across session restarts — run
         `tabs` after."""
@@ -117,7 +118,8 @@ class BridgeAgent:
             params["reason"] = reason
         return self._call("new_tab", session=session, **params)
 
-    # ---- gated dispatch (refused unless the tab is agent-held) ----
+    # ---- dispatch (refused ONLY on operator-held tabs — open tabs accept
+    # light, non-exclusive input; `use` is for exclusive use) ----
 
     def fill(self, session: str, tab: int, target: str, value: str) -> dict:
         return self._call("fill", session=session, tab=tab, target=target, value=value)
@@ -165,17 +167,14 @@ if __name__ == "__main__":
     session = args[0] if args else "default"
     if verb == "tabs":
         print(json.dumps(a.tabs(session), indent=2))
-    elif verb == "request_tab":
-        # CLI form stays NON-blocking (wait=0): agents that want the
-        # grant-notification wait should import BridgeAgent.request_tab
-        print(json.dumps(a.request_tab(session, int(args[1]),
-                                       args[2] if len(args) > 2 else None, wait=0)))
+    elif verb == "use":
+        # use <session> <tab> [reason] — CLI form queues WITHOUT blocking
+        # (wait=0): the import surface is the complete one (default there
+        # blocks until the operator's release).
+        print(json.dumps(a.use(session, int(args[1]),
+                               args[2] if len(args) > 2 else None, wait=0)))
     elif verb == "release":
         print(json.dumps(a.release(session, int(args[1]))))
-    elif verb == "claim":
-        # claim <session> <tab> [reason] — immediate (no grant wait)
-        print(json.dumps(a.claim(session, int(args[1]),
-                                 args[2] if len(args) > 2 else None)))
     elif verb == "new_tab":
         # new_tab [session] [url] [reason]
         print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
@@ -209,7 +208,7 @@ if __name__ == "__main__":
         paths = args[3].split(",")
         print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
     else:
-        print("verbs: tabs|new_tab|request_tab|claim|release|snapshot|content|fill|"
+        print("verbs: tabs|new_tab|use|release|snapshot|content|fill|"
               "click|navigate|press_key|set_files [session] [tab] ...",
               file=sys.stderr)
         sys.exit(1)

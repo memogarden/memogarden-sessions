@@ -7,7 +7,75 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
-## Tab claims slice (2026-11-30, feat/tab-claims)
+## Two-verb control redesign (2026-11-30, feat/tab-claims — SUPERSEDES the tab-claims slice below)
+
+The operator reviewed the claims design and ruled it **verb bloat**:
+"There are really only two verbs here: use and release, with an implicit
+control mechanism that we confused for additional verbs." The
+request→grant protocol, the claimed pin, and commandeer all collapsed
+into the hierarchy. Same branch, honest iteration history.
+
+- **Model**: two states (`open` / `held` with holder operator|agent) +
+  two verbs (`use`, `release`) + operator-over-agent. Machine =
+  `USE_TABLE`/`RELEASE_TABLE` (parity-tested cross-language; the old
+  TRANSITIONS mover checks are gone — BOTH actors call both verbs, the
+  asymmetry is what `use` DOES).
+  - agent `use` on open → held(agent) + desktop notification.
+  - agent `use` on an operator-held tab → **queues** (amber chip + CRITICAL
+    notification, nothing taken); the operator's release hands over
+    AUTOMATICALLY (waiter resolves; UI-broadcast path too).
+  - agent `release` while queued → withdraws the ask.
+  - operator `use` on open → held(operator) (the pin, subsumed).
+  - operator `use` on an agent-held tab → **preempts instantly** (fence
+    lifts; agent remembered — `handback`), release returns it to the agent.
+  - release target precedence: queued waiter > preempted agent > open.
+- **Blocking semantics (operator ruling)**: queued `use` blocks until the
+  operator's release — default `wait=None` = NO timeout ("unspecified
+  timeout = block until released"); `wait=N` **withdraws** the queue entry
+  on expiry (no stale ambers — daemon `withdraw_use` → shell release
+  path); `wait=0` queues without blocking. Tab close + bridge loss still
+  fail the waiter.
+- **Dispatch gate INVERTED (operator ruling)**: agent input is allowed on
+  OPEN tabs (light, untracked, non-exclusive — §12.2 spirit) and refused
+  ONLY where the operator holds. `canDispatch(control) = control !==
+  'operator'`. Refusal messages are holder-shaped
+  (`holder_name(meta)` — "held by the operator (your use is queued…)").
+- **Late grab note (operator ruling)**: the UI ⬅ take-over effects
+  IMMEDIATELY; the reason input opens after and is OPTIONAL — Enter emits
+  a `use_note` fact + attaches to the tab meta (`controlReason`, the
+  agent reads it via `tabs`); Esc/click-away skips. CLI grabs pass reason
+  inline (no prompt). Arbiter `set_note` validates operator-held only.
+- **Events collapse 7 → 3**: `tab_used` {actor, outcome:
+  acquired|queued|preempted, reason?}, `tab_released` {actor, to:
+  agent|open|withdrawn}, `use_note` {actor, reason}; refusals unchanged.
+  Human-form outcome fields on the wire (OUTCOME_FIELD map — internal
+  codes acquire/queue/preempt vs fact values acquired/queued/preempted).
+- **Notifications** (notify.cjs survives): agent moves only — queued =
+  critical ("agent wants a tab"), acquired/released/withdrawn = normal;
+  operator moves silent.
+- **UI**: per-state contextual buttons — open [📌 use], agent-held [⬅ use]
+  (instant + note prompt), operator-held [⮕ Release] ("→ agent" styled
+  when handing over); amber chip = queued ask; blue tint = operator-held;
+  banner copy updated (returns-to-agent explained). `grab_note` input
+  replaces the commandeer reason input (blur cancels silently).
+- **CLIs**: `terrarium use|release <name> <tab> [reason]` (JS CLI);
+  `BridgeAgent.use(session, tab, reason, wait=None)` + CLI `use` (queues
+  non-blocking, wait=0); `request_tab`/`claim` DELETED from the client,
+  `request/grant/commandeer/claim/unclaim` DELETED from the JS CLI.
+- **Meta shape**: per-tab `{control, useQueued, handback, reason}`
+  everywhere (daemon arbiter, shell mirror, tabs() wire, chrome push);
+  `control` ∈ open|operator|agent. Daemon restart reset → all OPEN.
+- Tests: 41 py / 11 js control tests rewritten; parity = table comparison
+  (USE_TABLE/RELEASE_TABLE). Found + fixed live: withdraw_use applied the
+  release twice (second application refused → the shell never heard about
+  the withdrawal).
+- Deploy: same as before (pkgrel bump + makepkg + pacman -U + daemon
+  restart + open-session restarts). NOTE for the drain: control-event
+  names changed — old agent_request/operator_grant/... lines already in
+  drained history stay as-is (append-only ledger); new lines use the new
+  names; nothing downstream keys on control-event names.
+
+## Tab claims slice (2026-11-30, feat/tab-claims — SUPERSEDED by the redesign above)
 
 Operator ask (4 bullets): differentiate unclaimed vs operator-claimed
 tabs with a claim surface ("guaranteed against grabbing"), a release

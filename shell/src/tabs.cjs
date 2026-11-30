@@ -202,25 +202,34 @@ class Tabs {
 
   controlOf(id) {
     const c = this.controls.get(id);
-    return (typeof c === 'string') ? c : (c ? c.state : 'operator');
+    return (c && c.control) || 'open';
   }
 
   controlMeta(id) {
     const c = this.controls.get(id);
-    if (!c || typeof c === 'string') return { state: c || 'operator', reason: null };
-    return { state: c.state, reason: c.reason || null };
+    if (!c) return null;
+    return { control: c.control, useQueued: !!c.useQueued, handback: !!c.handback, reason: c.reason || null };
   }
 
-  setControl(id, state, reason) {
+  /** meta = full {control, useQueued, handback, reason} from applyVerb. */
+  setControl(id, meta) {
     if (!this.views.has(id)) return;
-    const prev = this.controls.get(id);
-    const prevReason = prev && typeof prev === 'object' ? prev.reason : undefined;
-    // reason survives grant (the held banner shows the agent's why);
-    // commandeer/release back to operator clears it
-    const keep = (state === 'pending' || state === 'agent') ? (reason ?? prevReason) : undefined;
-    this.controls.set(id, { state, reason: keep });
+    this.controls.set(id, {
+      control: meta.control || 'open',
+      useQueued: !!meta.useQueued,
+      handback: !!meta.handback,
+      reason: meta.reason || null,
+    });
     this.push();
     this.syncShield();
+  }
+
+  /** The operator's late grab note (typed after the take-over landed). */
+  setNote(id, reason) {
+    const c = this.controls.get(id);
+    if (!c) return;
+    c.reason = reason || null;
+    this.push();
   }
 
   /** A newly connected daemon owns arbitration — a fresh arbiter knows
@@ -273,15 +282,17 @@ class Tabs {
     for (const t of this.views.values()) {
       let url = null;
       try { url = t.view.webContents.getURL() || null; } catch {}
-      const meta = this.controlMeta(t.id);
+      const meta = this.controlMeta(t.id) || { control: 'open', useQueued: false, handback: false, reason: null };
       tabs.push({
         id: t.id,
         title: t.title || url || 'New tab',
         url,
         loading: t.loading,
         active: t.id === this.activeId,
-        control: meta.state,
+        control: meta.control,
         controlReason: meta.reason,
+        useQueued: meta.useQueued,
+        handback: meta.handback,
       });
     }
     return { tabs, activeId: this.activeId, session: this.sessionName };
@@ -630,6 +641,7 @@ class Tabs {
     const chromeTabs = state.tabs.map((t) => ({
       id: t.id, title: t.title, url: t.url, loading: t.loading,
       active: t.active, control: t.control, controlReason: t.controlReason,
+      useQueued: t.useQueued, handback: t.handback,
       favicon: (byId.get(t.id) ? this.views.get(t.id).favicon : null),
     }));
     this.chromeSend({ tabs: chromeTabs, activeId: this.activeId, session: this.sessionName });

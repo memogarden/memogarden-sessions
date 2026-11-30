@@ -208,21 +208,19 @@ async function main() {
   // (send-before-subscribe race) — re-push once the chrome UI is live.
   win.webContents.on('did-finish-load', () => tabs.push());
   surface.ipc.handle('chrome:invoke', (_e, action, args) => {
-    // Operator control verbs from the tab UI (grant ✓ / commandeer /
-    // claim 📌 / unclaim): the shell applies them locally (state authority
-    // + single writer) and broadcasts control_changed so the daemon's
-    // arbiter mirror syncs.
-    if (action === 'grant_tab') {
-      return bridge.operatorControl(args.id, 'grant', args.reason);
+    // Operator control verbs from the tab UI (use 📌/⬅ · release): the
+    // shell applies them locally (state authority + single writer) and
+    // broadcasts control_changed so the daemon's arbiter mirror syncs.
+    // use_tab takes effect IMMEDIATELY; the grab note is typed afterwards
+    // (use_note) and lands in the custody log + the agent's tabs view.
+    if (action === 'use_tab') {
+      return bridge.operatorControl(args.id, 'use', undefined);
     }
-    if (action === 'commandeer_tab') {
-      return bridge.operatorControl(args.id, 'commandeer', args.reason || 'operator took back');
+    if (action === 'release_tab') {
+      return bridge.operatorControl(args.id, 'release', undefined);
     }
-    if (action === 'claim_tab') {
-      return bridge.operatorControl(args.id, 'operator_claim', args.reason);
-    }
-    if (action === 'unclaim_tab') {
-      return bridge.operatorControl(args.id, 'operator_unclaim', args.reason);
+    if (action === 'use_note') {
+      return bridge.noteReason(args.id, String(args.reason || '').trim());
     }
     return tabs.handle(action, args || {});
   });
