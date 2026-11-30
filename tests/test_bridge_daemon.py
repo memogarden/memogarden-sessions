@@ -159,6 +159,8 @@ class FakeShell:
                                          "activeId": 1, "session": "x"}
                     elif frame["verb"] == "fill":
                         res["result"] = {"ok": True, "len": 1}
+                    elif frame["verb"] == "new_tab":
+                        res["result"] = {"tab": 7, "control": "agent"}
                     writer.write(encode_frame(res))
                     await writer.drain()
             writer.close()
@@ -230,6 +232,34 @@ def test_daemon_routes_and_refuses(tmp_path, monkeypatch):
                 pass
         finally:
             await conn.close()  # first: fake.stop() waits for connections to drain
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_new_tab_born_agent_held(tmp_path):
+    """new_tab: proxied to the shell; the arbiter mirrors the returned id
+    as agent-held — agent-created tabs are born agent-held (the
+    composition-era design rule), no grant round-trip."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            res = await d.handle({"verb": "new_tab", "params": {
+                "session": "x", "url": "http://example.com/", "actor": "agent",
+                "reason": "open the pricing page"}})
+            assert res == {"tab": 7, "control": "agent"}
+            assert d.arbiter.check("x", 7) == AGENT
+            # dispatch gate opens immediately on the new id (no grant step)
+            assert d.arbiter.check("x", 1) == OPERATOR  # pre-existing tabs untouched
+            sent = [r for r in fake.requests if r["verb"] == "new_tab"]
+            assert len(sent) == 1
+            assert sent[0]["params"]["url"] == "http://example.com/"
+            assert sent[0]["params"]["actor"] == "agent"
+            assert sent[0]["params"]["reason"] == "open the pricing page"
+        finally:
+            await conn.close()
             await fake.stop()
 
     asyncio.run(main())

@@ -199,6 +199,7 @@ class BridgeConnection:
         "snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0,
+        "new_tab": 10.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0,
     }
 
@@ -283,6 +284,17 @@ class BridgeDaemon:
             return {"ok": True, "sessions": sorted(self.bridges)}
         if verb == "tabs":
             return await self.bridge_for(session).request("tabs", {})
+        if verb == "new_tab":
+            # Agent-created tabs are BORN AGENT-HELD (composition-era
+            # design rule — no grant round-trip): the shell creates the
+            # tab, sets its control state, and stamps the custody fact;
+            # we mirror the arbiter from the returned id so the dispatch
+            # gates open immediately.
+            res = await self.bridge_for(session).request("new_tab", params)
+            tab_id = res.get("tab")
+            if isinstance(tab_id, int):
+                self.arbiter.tabs[(session, tab_id)] = AGENT
+            return res
         if verb in ("request_tab", "grant", "commandeer", "release"):
             action = {"request_tab": "request"}.get(verb, verb)
             ok, state, reason = await self.arbiter.transition(session, tab, action, actor)
