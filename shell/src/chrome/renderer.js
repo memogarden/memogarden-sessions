@@ -115,23 +115,37 @@ function render() {
 // The take-over ALREADY happened when this opens (operator ruling: the use
 // command effects immediately; the note is typed afterwards). Enter sends
 // the note; Esc or clicking elsewhere skips it — the hold is not affected.
+// Labelled ("reason → agent:") so the field identifies itself even
+// mid-typing — the placeholder alone confused at least one operator
+// (2026-11-30).
+const noteLabel = document.createElement('span');
+noteLabel.id = 'reason-label';
+noteLabel.textContent = 'reason → agent:';
+noteLabel.style.display = 'none';
 const noteInput = document.createElement('input');
 noteInput.id = 'reason-input';
-noteInput.placeholder = 'Note for the agent (optional — why you took over; Enter sends, Esc skips)';
+noteInput.placeholder = 'why you took over (optional — Enter sends, Esc skips)';
 noteInput.style.display = 'none';
-document.getElementById('toolbar').insertBefore(noteInput, omni);
+const toolbarEl = document.getElementById('toolbar');
+toolbarEl.insertBefore(noteLabel, omni);
+toolbarEl.insertBefore(noteInput, omni);
 let grabNoteTarget = null;
 
 function openGrabNote(tabId) {
   grabNoteTarget = tabId;
   omni.style.display = 'none';
+  noteLabel.style.display = '';
   noteInput.style.display = '';
   noteInput.value = '';
   noteInput.focus();
+  // re-assert shortly after: any pending focus handoff (window raise, view
+  // swap) must not out-win the prompt — the operator should type immediately
+  setTimeout(() => { if (grabNoteTarget === tabId) noteInput.focus(); }, 50);
 }
 
 function closeNote() {
   grabNoteTarget = null;
+  noteLabel.style.display = 'none';
   noteInput.style.display = 'none';
   omni.style.display = '';
   noteInput.value = '';
