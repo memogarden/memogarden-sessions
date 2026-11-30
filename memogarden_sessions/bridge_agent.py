@@ -39,7 +39,12 @@ class BridgeAgent:
 
     def _call(self, verb: str, _timeout: float | None = None, **params) -> dict:
         s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        s.settimeout(_timeout or self.timeout)
+        # `_timeout=None` means NO timeout (blocking `use` waits for the
+        # operator's release) — `or` here used to swallow the explicit None
+        # and fall back to the 10s default, killing the call mid-queue
+        # (found live 2026-11-30: the demo `use` died at 10s while the
+        # daemon kept the queued ask).
+        s.settimeout(self.timeout if _timeout is None else _timeout)
         try:
             s.connect(str(self.sock_path))
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())
@@ -92,7 +97,10 @@ class BridgeAgent:
         params: dict = {"session": session, "tab": tab, "wait": wait}
         if reason:
             params["reason"] = reason
-        timeout = (wait + 30.0) if wait else None  # None = block indefinitely
+        # wait=None → no client timeout at all (block until their release);
+        # wait=0/N → the daemon replies after queueing (or on withdraw),
+        # so a small pad over the wait budget suffices
+        timeout = None if wait is None else max(wait, 0) + 30.0
         return self._call("use", _timeout=timeout, **params)
 
     def release(self, session: str, tab: int) -> dict:
