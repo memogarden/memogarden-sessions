@@ -169,7 +169,11 @@ async function main() {
     },
   });
 
-  const tabs = new Tabs({ win, surface, log, sessionName, machine: os.hostname(), downloadsDir: path.join(sessionDir, 'downloads') });
+  const tabs = new Tabs({
+    win, surface, log, sessionName, machine: os.hostname(),
+    downloadsDir: path.join(sessionDir, 'downloads'),
+    screenshotsDir: path.join(sessionDir, 'screenshots'), // screenshot verb (#18) default target
+  });
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
   globalThis.__terrariumWin = win;   // second-instance focus target
 

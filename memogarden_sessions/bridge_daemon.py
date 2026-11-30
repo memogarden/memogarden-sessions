@@ -279,7 +279,7 @@ class BridgeConnection:
         "snapshot": 10.0, "content": 10.0, "query": 10.0,
         "fill": 10.0, "click": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
-        "press_key": 5.0, "set_files": 20.0,
+        "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
         "new_tab": 10.0, "close_tab": 5.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
         # wait_for: budget = the caller's --timeout (≤60s, enforced at the
@@ -460,9 +460,10 @@ class BridgeDaemon:
                                       {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
                 raise RuntimeError("dispatch_refused: " + reason)
             return await self.bridge_for(session).request(verb, params)
-        if verb in ("snapshot", "content", "query"):
+        if verb in ("snapshot", "content", "query", "screenshot"):
             # Introspection (RFC-013 §12.4): always allowed — a selector
-            # read sees what `content` sees, structured (issue #2).
+            # read sees what `content` sees, structured (#2); pixels are a
+            # LOOK too (#18, lands in the screenshots/ custody stream).
             return await self.bridge_for(session).request(verb, params)
         if verb == "wait_for":
             # Introspection too (issue #4): it only reads, never inputs —

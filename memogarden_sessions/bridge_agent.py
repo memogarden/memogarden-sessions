@@ -112,6 +112,21 @@ class BridgeAgent:
                           session=session, tab=tab, kind=kind, value=value,
                           timeout=timeout)
 
+    def screenshot(self, session: str, tab: int, out: str | None = None,
+                   clip: list[float] | None = None) -> dict:
+        """Capture the tab as PNG (issue #18) — the login-flow QR show-me,
+        visual verification generally. Default landing zone is the
+        session's screenshots/ dir (a custody stream — it drains as
+        Attachment facts like downloads); `out` is an absolute override
+        path, `clip` is viewport-relative [x, y, w, h]. Returns {'path',
+        'bytes'} — multimodal agents can Read the file directly."""
+        params: dict = {"session": session, "tab": tab}
+        if out:
+            params["out"] = str(out)
+        if clip:
+            params["clip"] = [float(n) for n in clip]
+        return self._call("screenshot", _timeout=30.0, **params)
+
     # ---- control: use and release (the two verbs) ----
 
     def use(self, session: str, tab: int, reason: str | None = None,
@@ -251,6 +266,8 @@ def _usage(err: str | None = None) -> None:
         "  query <session> <tab> <selector>        raw-DOM matches + attrs [--limit N] [--attrs a,b] [--html]\n"
         "  wait_for <session> <tab> (--text S | --text-gone S | --selector CSS | --quiet SEC)\n"
         "                                   [--timeout N] — settle before snapshot\n"
+        "  screenshot <session> <tab> [--out F]    tab -> PNG (default: the session's\n"
+        "                                   screenshots/ custody stream); --clip x,y,w,h\n"
         "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
         "  click <session> <tab> <ref|sel>\n"
         "  navigate <session> <tab> <url>\n"
@@ -346,6 +363,20 @@ if __name__ == "__main__":
                   "--selector": "selector", "--quiet": "quiet"}
             res = a.wait_for(pos[0], int(pos[1]), timeout=timeout,
                              **{kw[conds[0]]: fl[conds[0]]})
+            print(json.dumps(res, indent=2))
+        elif verb == "screenshot":
+            pos, fl = _scan_flags(args, ("--clip",))
+            if len(pos) < 2:
+                _usage("screenshot: missing arguments (need session, tab)")
+            clip = None
+            if "--clip" in fl:
+                try:
+                    clip = [float(x) for x in fl["--clip"].split(",")]
+                except ValueError as exc:
+                    _usage(f"screenshot: bad --clip ({exc})")
+                if len(clip) != 4:
+                    _usage("screenshot: --clip needs x,y,w,h")
+            res = a.screenshot(pos[0], int(pos[1]), out=out_file, clip=clip)
             print(json.dumps(res, indent=2))
         elif verb == "fill":
             print(json.dumps(a.fill(session, int(args[1]), args[2], args[3])))

@@ -96,6 +96,7 @@ surface is the complete one).
 | `navigate` | session tab url | dispatch | in-place navigation — control persists. Refs die; re-snapshot after |
 | `press_key` | session tab key [modifiers] [target] | dispatch | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
 | `set_files` | session tab paths [target] [index] | dispatch | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
+| `screenshot` | session tab [--out F] [--clip x,y,w,h] | no | tab → PNG file. Default lands in the session's `screenshots/` dir — **a custody stream**: it drains as Attachment facts like downloads, so a login-QR capture becomes trajectory. `--out` = absolute override; `--clip` = viewport-relative CSS pixels. Multimodal agents can Read the returned `path` directly. Fails honestly if DevTools is open on the tab (debugger conflict — same as `set_files`) |
 
 - Refusals (`dispatch_refused`, `transition_refused`) are facts with
   reasons — read them; don't blind-retry.

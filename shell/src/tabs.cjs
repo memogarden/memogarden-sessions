@@ -27,13 +27,14 @@ function missError(miss) {
 }
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, machine, downloadsDir }) {
+  constructor({ win, surface, log, sessionName, machine, downloadsDir, screenshotsDir }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
     this.sessionName = sessionName;
     this.machine = machine;
     this.downloadsDir = downloadsDir;
+    this.screenshotsDir = screenshotsDir || path.join(path.dirname(downloadsDir || ''), 'screenshots');
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
     this.shield = null; // fencing shield view over the ACTIVE agent-held tab (syncShield)
@@ -695,6 +696,54 @@ class Tabs {
       return { count: (el.files || []).length, names: [...(el.files || [])].map((f) => f.name) };
     })()`);
     return { ok: true, files: abs, set: after.count, names: after.names };
+  }
+
+  // ---- screenshot (issue #18): tab pixels to a PNG file via CDP
+  // Page.captureScreenshot — same debugger the set_files path uses (fails
+  // honestly if DevTools holds it). Landing zone is the session's
+  // screenshots/ dir — ALREADY a custody stream (items.cjs STREAM_DIRS +
+  // trigger staged_captures): screenshots drain as Attachment facts like
+  // downloads, so a login-flow QR capture becomes part of the trajectory
+  // for free. Introspection-class (a LOOK — pixels, not input). Clip is
+  // viewport-relative CSS pixels.
+  static SHOT_STAMP() {
+    return new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+  }
+
+  async screenshot(tab, out, clip) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    let cdpClip = null;
+    if (Array.isArray(clip)) {
+      if (clip.length !== 4 || clip.some((n) => !Number.isFinite(n))) {
+        throw new Error('clip needs x,y,width,height (numbers)');
+      }
+      if (clip[2] <= 0 || clip[3] <= 0) throw new Error('clip width/height must be > 0');
+      cdpClip = { x: clip[0], y: clip[1], width: clip[2], height: clip[3], scale: 1 };
+    }
+    let target = out ? String(out) : null;
+    if (target) target = path.resolve(target);
+    else {
+      const dir = this.screenshotsDir || this.downloadsDir;
+      fs.mkdirSync(dir, { recursive: true });
+      target = path.join(dir, 'shot-' + Tabs.SHOT_STAMP() + '.png');
+    }
+    const wc = t.view.webContents;
+    try {
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    } catch (e) {
+      throw new Error('debugger attach failed (DevTools open on this tab? only one client allowed): '
+        + String((e && e.message) || e).slice(0, 120));
+    }
+    await wc.debugger.sendCommand('Page.enable');
+    const params = { format: 'png' };
+    if (cdpClip) params.clip = cdpClip;
+    const res = await wc.debugger.sendCommand('Page.captureScreenshot', params);
+    if (!res || !res.data) throw new Error('capture returned no image data');
+    const buf = Buffer.from(res.data, 'base64');
+    fs.writeFileSync(target, buf);
+    return { ok: true, path: target, bytes: buf.length,
+      url: (() => { try { return wc.getURL() || null; } catch { return null; } })() };
   }
 
   // ---- Chromium-parity page verbs (zoom/print/save/inspect) ----
