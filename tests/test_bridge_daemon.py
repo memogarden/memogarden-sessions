@@ -225,6 +225,8 @@ class FakeShell:
                                          "activeId": 1, "session": "x"}
                     elif frame["verb"] == "fill":
                         res["result"] = {"ok": True, "len": 1}
+                    elif frame["verb"] == "wait_for":
+                        res["result"] = {"ok": True, "waitedMs": 10}
                     elif frame["verb"] == "query":
                         res["result"] = {"title": "t", "url": "https://x/",
                                          "count": 1, "returned": 1, "truncated": False,
@@ -685,6 +687,30 @@ def test_query_is_introspection_routes_on_operator_held(tmp_path):
             assert len(qs) == 1
             assert qs[0]["params"]["selector"] == "[data-id]"
             assert qs[0]["params"]["limit"] == 10
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_wait_for_is_introspection_routes_on_operator_held(tmp_path):
+    """wait_for (issue #4) only READS — ungated like query/content; the
+    bridge budget follows the caller's --timeout (+5s pad)."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "wait_for", "params": {
+                "session": "x", "tab": 1, "kind": "selector",
+                "value": "#late", "timeout": 7, "actor": "agent"}})
+            assert res.get("ok") is True and res.get("waitedMs") == 10
+            ws = [r for r in fake.requests if r["verb"] == "wait_for"]
+            assert len(ws) == 1
+            assert ws[0]["params"]["kind"] == "selector"
         finally:
             await conn.close()
             await fake.stop()
