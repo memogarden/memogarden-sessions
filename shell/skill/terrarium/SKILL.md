@@ -15,13 +15,17 @@ verb set.
 
 ## Prerequisites
 
-- **Bridge daemon running** (repo checkout):
-  `python3 -m memogarden_sessions.bridge_daemon` — listens on
+- **Bridge daemon running** — listens on
   `~/.local/share/memogarden/sessions/daemon.sock`; log at
-  `~/.local/state/terrarium/bridge-daemon.log`. Restart-cheap: it owns no
-  browser handles, so restarting it never disturbs open sessions. NOTE: it
-  must be restarted after any daemon-side code change (a stale daemon
-  split-brains control state).
+  `~/.local/state/terrarium/bridge-daemon.log`. **The repo has no `.venv`**:
+  the daemon runs on the memogarden-api venv's interpreter with this
+  checkout importable —
+  `~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_daemon`.
+  The agent surface needs the same pairing:
+  `PYTHONPATH=<this-checkout> ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_agent <verb> …`.
+  Restart-cheap: it owns no browser handles, so restarting it never
+  disturbs open sessions. NOTE: it must be restarted after any daemon-side
+  code change (a stale daemon split-brains control state).
 - **A session open**: `terrarium open <name>` (or the operator's live
   window). Each open session exposes `shell.sock` in its directory.
 - **Roots**: sessions live under `~/.local/share/memogarden/sessions/`
