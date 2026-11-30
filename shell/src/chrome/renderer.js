@@ -13,6 +13,10 @@ let state = { tabs: [], activeId: null, session: '' };
 
 window.terrarium.state((s) => { state = s; render(); });
 window.terrarium.focusOmni(() => omni.focus());
+// The take-over note prompt arrives FROM MAIN after the control flip
+// settles — opening it inline in the ⬅ click handler raced the fence's
+// page-focus restore and the field closed itself (2026-11-30).
+window.terrarium.grabNote((id) => openGrabNote(id));
 
 function render() {
   tabsEl.textContent = '';
@@ -60,7 +64,8 @@ function render() {
       el.appendChild(p);
     }
 
-    // agent-held: ⬅ use — take over IMMEDIATELY (note typed afterwards)
+    // agent-held: ⬅ use — take over IMMEDIATELY (note typed afterwards;
+    // the prompt itself comes from main via chrome:grab-note)
     if (t.control === 'agent') {
       const c = document.createElement('button');
       c.className = 'ctl grab';
@@ -69,7 +74,6 @@ function render() {
       c.onclick = (e) => {
         e.stopPropagation();
         window.terrarium.invoke('use_tab', { id: t.id });
-        openGrabNote(t.id);
       };
       el.appendChild(c);
     }
@@ -85,6 +89,7 @@ function render() {
       r.onclick = (e) => {
         e.stopPropagation();
         window.terrarium.invoke('release_tab', { id: t.id });
+        closeNote(); // a pending note target is stale after the handover
       };
       el.appendChild(r);
     }

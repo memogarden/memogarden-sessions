@@ -214,7 +214,16 @@ async function main() {
     // use_tab takes effect IMMEDIATELY; the grab note is typed afterwards
     // (use_note) and lands in the custody log + the agent's tabs view.
     if (action === 'use_tab') {
-      return bridge.operatorControl(args.id, 'use', undefined);
+      const res = bridge.operatorControl(args.id, 'use', undefined);
+      // The take-over settles FIRST (setControl → syncShield restores page
+      // focus when a fence lifts) — opening the note prompt from the
+      // renderer's click handler races that focus handoff and the field
+      // blurs itself closed in the same frame (found live 2026-11-30 via
+      // the operator's screencast: the prompt flashed and vanished). The
+      // main process opens it only after the flip, so nothing steals
+      // focus back from it.
+      try { win.webContents.send('chrome:grab-note', args.id); } catch {}
+      return res;
     }
     if (action === 'release_tab') {
       return bridge.operatorControl(args.id, 'release', undefined);

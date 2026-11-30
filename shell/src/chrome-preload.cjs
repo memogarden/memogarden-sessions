@@ -8,5 +8,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('terrarium', {
   state: (cb) => ipcRenderer.on('chrome:state', (_e, s) => cb(s)),
   focusOmni: (cb) => ipcRenderer.on('chrome:focus-omni', () => cb()),
+  grabNote: (cb) => ipcRenderer.on('chrome:grab-note', (_e, id) => cb(id)),
   invoke: (action, args) => ipcRenderer.invoke('chrome:invoke', action, args),
 });
