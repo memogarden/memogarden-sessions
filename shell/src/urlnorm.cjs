@@ -5,6 +5,12 @@
 // observations). chrome-extension:// added to the skip list — pages of
 // loaded extensions are shell infrastructure, not user trajectory.
 const SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+// Argv URL-shape test (issue #13): does a string LOOK like a URL at all —
+// scheme chars then ':' — regardless of scheme? Used by main.cjs to pick
+// URL candidates out of process argv (start URL + second-instance
+// forwards). Relaxed from `<scheme>://` so data:/mailto: pass, and from
+// ^https?:// so file:// forwards stop being silently dropped.
+const URL_SHAPE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const KNOWN_SCHEMES = new Set([
   'http', 'https', 'file', 'about', 'view-source', 'devtools',
   'chrome', 'chrome-extension', 'edge', 'data', 'mailto',
@@ -31,4 +37,4 @@ function toURL(input) {
   return 'https://' + s;
 }
 
-module.exports = { visitable, toURL, SEARCH };
+module.exports = { visitable, toURL, SEARCH, URL_SHAPE };

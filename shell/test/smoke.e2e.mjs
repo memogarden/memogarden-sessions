@@ -405,7 +405,40 @@ try {
   assert.match(reopened.url, /fixture\.html/, 'active tab URL restored');
   console.log('  reopen ok:', reopened.tabs, 'tabs,', reopened.url);
 
+  // -- second-instance forward (issue #13): spawning the same session again
+  // forwards its argv to the RUNNING instance — a data: URL (the old
+  // ^https?:// filter silently dropped it) must land as a new tab.
+  const dataUrl = 'data:text/html,<h1>data-forward-ok</h1>';
+  const electronBin = await app2.evaluate(() => process.execPath);
+  spawnSync(electronBin, [shellDir, '--mg-session', NAME, '--mg-root', root, '--mg-url', dataUrl], { stdio: 'ignore', timeout: 20000 });
+  let fwd = null;
+  for (let i = 0; i < 20; i++) {
+    await sleep(250);
+    fwd = await app2.evaluate(() => {
+      const tabs = globalThis.__terrariumTabs;
+      const found = [...tabs.views.values()].find((t) => t.view.webContents.getURL().startsWith('data:'));
+      return { n: tabs.views.size, url: found ? found.view.webContents.getURL() : null };
+    });
+    if (fwd.url) break;
+  }
+  assert.ok(fwd.url, 'data: forward opened a tab in the running instance');
+  console.log('  second-instance forward ok:', fwd.n, 'tabs,', fwd.url.slice(0, 40));
+
   await app2.close();
+
+  // -- cold-start data: URL (issue #13): the first-instance extractor is
+  // scheme-shape now; the incoming URL opens last → it is the active tab.
+  const app3 = await _electron.launch({
+    args: ['.', '--mg-session', NAME, '--mg-root', root, '--mg-url', dataUrl],
+    cwd: shellDir,
+  });
+  const win3 = await chromeWindow(app3);
+  await win3.waitForSelector('.tab.active', { timeout: 15000 });
+  await sleep(1000);
+  const cold = await app3.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getURL());
+  assert.match(cold, /^data:/, 'data: start URL opened on cold start');
+  console.log('  cold-start data: ok:', cold.slice(0, 40));
+  await app3.close();
   ok = true;
   console.log('SMOKE PASS');
 } finally {
@@ -413,6 +446,7 @@ try {
     console.log('SMOKE FAILED — session root kept at ' + root);
     try { if (typeof app !== 'undefined' && app) await app.close(); } catch {}
     try { if (typeof app2 !== 'undefined' && app2) await app2.close(); } catch {}
+    try { if (typeof app3 !== 'undefined' && app3) await app3.close(); } catch {}
   } else {
     try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
   }

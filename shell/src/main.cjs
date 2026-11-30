@@ -17,6 +17,7 @@ const { Tabs } = require('./tabs.cjs');
 const { Bridge } = require('./bridge.cjs');
 const { notify } = require('./notify.cjs');
 const keymap = require('./keymap.cjs');
+const { URL_SHAPE } = require('./urlnorm.cjs');
 
 function flag(name) {
   const i = process.argv.indexOf(name);
@@ -30,7 +31,11 @@ const root = flag('--mg-root');
 // live 2026-11-28 (a klauncher link-click landed "New tab" instead of the
 // URL). '--mg-url' adjacency is not trustworthy: extract by scheme shape.
 const startUrl = (() => {
-  const schemeArg = (a) => typeof a === 'string' && /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(a);
+  // the shape scan sees every argv element, including the --mg-session /
+  // --mg-root VALUES — never mistake those for the URL (a colon-bearing
+  // session name like "backup:2026-11-30" would)
+  const schemeArg = (a) => typeof a === 'string' && URL_SHAPE.test(a)
+    && a !== sessionName && a !== root;
   const v = flag('--mg-url');
   if (v && schemeArg(v)) return v;
   return process.argv.find(schemeArg) || null;
@@ -60,9 +65,12 @@ if (!gotLock) {
 // values moved to the tail) — '--mg-url' and its value are NOT guaranteed
 // adjacent in second-instance argv. Extract by URL shape, adjacency first.
 function extractForwardedUrl(argv) {
+  // scheme-shape test (issue #13): file:// and data: forwards were silently
+  // dropped by the old ^https?:// filter — the plumbing below (toURL /
+  // loadURL) already accepts them.
   const i = argv.indexOf('--mg-url');
-  if (i >= 0 && argv[i + 1] && /^https?:\/\//.test(argv[i + 1])) return argv[i + 1];
-  return argv.find((a) => /^https?:\/\//.test(a)) || null;
+  if (i >= 0 && argv[i + 1] && URL_SHAPE.test(argv[i + 1])) return argv[i + 1];
+  return argv.find((a) => typeof a === 'string' && URL_SHAPE.test(a) && a !== sessionName) || null;
 }
 function reveal(win) {
   // Browser best practice for link activation: always REQUEST focus.
