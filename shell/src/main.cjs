@@ -231,6 +231,15 @@ async function main() {
     if (action === 'use_note') {
       return bridge.noteReason(args.id, String(args.reason || '').trim());
     }
+    if (action === 'new_tab' && !(args && args.url)) {
+      // Operator-initiated BLANK new tab (+ button / ipc path): focus the
+      // omnibox with everything selected, Chromium-style — typing replaces
+      // the stale URL (URL-carrying opens and agent new_tab never steal
+      // focus; they don't ride this ipc action).
+      const r = tabs.handle(action, args || {});
+      try { win.webContents.send('chrome:focus-omni'); } catch {}
+      return r;
+    }
     return tabs.handle(action, args || {});
   });
 
@@ -245,7 +254,12 @@ async function main() {
     forward: () => tabs.forward(),
     reload: () => tabs.reload(),
     hard_reload: () => tabs.hardReload(),
-    new_tab: () => tabs.create(null),
+    new_tab: () => {
+      // Ctrl+T: blank tab + Chromium-style omnibox focus (see the ipc
+      // new_tab branch for the rationale)
+      tabs.create(null);
+      try { win.webContents.send('chrome:focus-omni'); } catch {}
+    },
     // Chrome's Ctrl+N = new window; session-per-task translates that to a
     // whole NEW SESSION. Spawns the CLI's begin (auto-name + manifest +
     // open) as a detached process — the same code path as the desktop

@@ -12,7 +12,9 @@ const omni = document.getElementById('omni');
 let state = { tabs: [], activeId: null, session: '' };
 
 window.terrarium.state((s) => { state = s; render(); });
-window.terrarium.focusOmni(() => omni.focus());
+// focusOmni = omnibox takeover (Ctrl+L, and now a fresh operator blank
+// tab): select everything so typing replaces the stale URL, Chromium-style
+window.terrarium.focusOmni(() => { omni.focus(); try { omni.select(); } catch {} });
 // The take-over note prompt arrives FROM MAIN after the control flip
 // settles — opening it inline in the ⬅ click handler raced the fence's
 // page-focus restore and the field closed itself (2026-11-30).

@@ -25,8 +25,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    flex: 0 1 auto;
     max-width: 220px;
-    min-width: 90px;
+    min-width: 40px; /* shrinks under strip pressure so the + stays reachable */
     height: 30px;
     padding: 0 8px;
     border-radius: 8px 8px 0 0;
@@ -107,7 +108,7 @@
 </head>
 <body>
   <div id="tabstrip">
-    <div id="tabs" style="display:flex; gap:2px; overflow:hidden; flex:1"></div>
+    <div id="tabs" style="display:flex; gap:2px; overflow:hidden; flex:0 1 auto; min-width:0"></div>
     <button id="newtab" title="New tab (Ctrl+T)">+</button>
   </div>
   <div id="toolbar">
