@@ -7,6 +7,45 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
+## Issue sweep, 2026-11-30 evening (7 PRs merged to main; NOTHING INSTALLED — 0.1.0-12 still live)
+
+The full open-issue board was drained + fixed in one pass (one squash PR
+per issue; ISSUES.md retired to a pointer, GitHub issues are the tracker):
+**#8 test env** (PR#15: cli-close skips without electron; smoke fence
+ported to use/release covering acquire/preempt/queue→handover/letgo) ·
+**#7 skill doc** (PR#16: daemon = api-venv interpreter + PYTHONPATH) ·
+**#13 URL-drop** (PR#17: scheme-shape extraction — file:// forwards and
+data: starts land; URL_SHAPE in urlnorm.cjs) · **#14 terrarium CLI**
+(PR#19: -h/--help/'help' everywhere; shared guard refuses leading-dash
+session names BEFORE any spawn — `open --help` can no longer mint a
+session) · **#6 bridge_agent** (PR#20: usage everywhere, arg errors
+instead of tracebacks; `--out` was already delivered by #11's slice) ·
+**#5 stale-ref errors** (PR#21: dead targets distinguish "stale ref —
+re-snapshot" from "selector matches nothing", with refsAlive/title/url
+orientation; thrown-path verbs bake it into the message) · **#1
+close_tab** (PR#22: agents close only tabs they HOLD; gate + refusal
+facts on both layers).
+
+**Latent bug fixed in #1's slice**: the daemon's `tab_closed` handler
+existed since slice 3a but the shell NEVER broadcast tab closures —
+arbiter entries for closed tabs went stale (queued uses hung until
+bridge loss). `tabs.onTabClosed` hook + main.cjs wiring; every close
+path (operator Ctrl+W included) now resolves waiters + drops the mirror
+entry.
+
+Noted, not changed: `tabs.close` activates the LAST-INSERTED remaining
+tab (pre-existing parity nit — an agent closing a background scratch tab
+can move the operator's active tab; the smoke re-activates around it).
+Close-activation policy = candidate for a future pass.
+
+**Deploy state**: all 7 PRs are main-only — the installed 0.1.0-12
+binary and the running daemon predate them. Shell fixes go live at the
+next makepkg build + install (FIDO tap) or sudo-cp + session restart;
+daemon/agent-client fixes go live at the next daemon restart (browser
+restart — batch with a natural boundary). Verification green at merge:
+npm test 73/73, python 48/48, SMOKE PASS per PR. Next-session verb
+queue: #2 query, #3 background open, #4 wait_for, #18 screenshot.
+
 ## Deploy-day findings, 0.1.0-9 → 0.1.0-11 (2026-11-30, all fixed + pushed; each caught live)
 
 Post-redesign deploy + operator co-testing shook out five defects. All in
