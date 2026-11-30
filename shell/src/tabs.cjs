@@ -15,6 +15,17 @@ const path = require('path');
 const HEADER_H = 76; // tabstrip (38) + toolbar (38) — keep in sync with chrome/index.html
 const TITLE_BUDGET_MS = 3000; // daemon parity: _emit_visit waited up to 3s for title
 
+// Dead-target Error for the thrown-path verbs (press_key/set_files): the
+// bridge transports errors as strings, so the MISS_JS orientation rides
+// in the message (issue #5). staleRef is preserved as a property for
+// in-process callers.
+function missError(miss) {
+  const orient = miss && miss.title != null ? ' [' + miss.title + ' · ' + miss.url + ']' : '';
+  const e = new Error(((miss && miss.error) || 'no such element') + orient);
+  if (miss && miss.staleRef) e.staleRef = true;
+  return e;
+}
+
 class Tabs {
   constructor({ win, surface, log, sessionName, machine, downloadsDir }) {
     this.win = win;
@@ -300,6 +311,31 @@ class Tabs {
 
   // ---- agent introspection (ungated — RFC-013 §12.4) ----
 
+  // Dead-target payload (issue #5): a dispatch miss must close the
+  // recovery loop itself. Refs (data-mg-ref attrs) die on re-render or
+  // re-snapshot — the agent's move is a fresh snapshot; a raw CSS
+  // selector matching nothing is a DIFFERENT failure (element genuinely
+  // gone / wrong selector). Returns the distinction + orientation
+  // (refs alive, title, url) so the agent can tell which world it is in.
+  // Returned as a {ok:false,...} object by fill/click; thrown-path verbs
+  // (press_key/set_files) surface error+orientation in the message.
+  static MISS_JS = `((sel) => {
+    const isRef = String(sel).indexOf('[data-mg-ref="') === 0;
+    const alive = document.querySelectorAll('[data-mg-ref]').length;
+    const refName = String(sel).replace('[data-mg-ref="', '').replace('"]', '');
+    const why = isRef
+      ? 'stale ref ' + refName + ' (' + alive + ' ref(s) alive now) — refs die on re-render or re-snapshot: run snapshot again'
+      : 'no element matches selector ' + sel;
+    return {
+      ok: false,
+      error: why,
+      staleRef: isRef || undefined,
+      refsAlive: alive,
+      title: document.title,
+      url: location.href,
+    };
+  })`;
+
   resolveRef(target) {
     const s = String(target || '');
     if (/^e\d+$/.test(s)) return '[data-mg-ref="' + s + '"]';
@@ -356,7 +392,7 @@ class Tabs {
     const sel = this.resolveRef(target);
     const js = `(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
-      if (!el) return { ok: false, error: 'no such element' };
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(sel)});
       el.focus();
       const value = ${JSON.stringify(String(value))};
       // NATIVE value setter (F5): a direct .value write is invisible to
@@ -383,7 +419,7 @@ class Tabs {
     const sel = this.resolveRef(target);
     const js = `(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
-      if (!el) return { ok: false, error: 'no such element' };
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(sel)});
       el.scrollIntoView({ block: 'center' });
       el.click();
       return { ok: true };
@@ -420,7 +456,7 @@ class Tabs {
     const sel = this.resolveRef(target);
     const js = `(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
-      if (!el) return { ok: false, error: 'no such element' };
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(sel)});
       el.scrollIntoView({ block: 'center' });
       el.focus();
       return { ok: true, tag: el.tagName.toLowerCase(), focused: document.activeElement === el };
@@ -457,7 +493,7 @@ class Tabs {
     let focusInfo = null;
     if (target) {
       focusInfo = await this.focusTarget(tab, target);
-      if (!focusInfo.ok) throw new Error(focusInfo.error);
+      if (!focusInfo.ok) throw missError(focusInfo);
     }
     const wc = t.view.webContents;
     if (raw.length === 1 && mods.length === 0) {
@@ -497,13 +533,13 @@ class Tabs {
     const check = await wc.executeJavaScript(`(() => {
       const els = document.querySelectorAll(${JSON.stringify(sel)});
       const el = els[${idx}];
-      if (!el) return { error: 'no such element (' + els.length + ' match(es))' };
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(sel)});
       if (el.tagName !== 'INPUT' || String(el.type || '').toLowerCase() !== 'file')
         return { error: 'not a file input: ' + el.tagName.toLowerCase() + '[' + String(el.type || '') + ']' };
       el.scrollIntoView({ block: 'center' });
       return { ok: true, multiple: !!el.multiple };
     })()`);
-    if (check && check.error) throw new Error(check.error);
+    if (check && check.error) throw missError(check);
     if (!check.multiple && abs.length > 1) abs.length = 1; // single-file input
     await wc.debugger.sendCommand('DOM.enable');
     await wc.debugger.sendCommand('DOM.getDocument', { depth: 0 }); // init the DOM agent's node map — requestNode fails without it
