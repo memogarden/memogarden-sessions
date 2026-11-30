@@ -46,12 +46,11 @@ function usage() {
   cull --expired <days> --yes   sweep dehydrated sessions idle >= N days
 
   --root <dir>             override the sessions root (or \$MEMOGARDEN_SESSIONS_ROOT)
+  -h, --help, help         this usage
 
-  Control plane (requires the bridge daemon running:
-  python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
-
-  Control plane (requires the bridge daemon running:
-  python3 -m memogarden_sessions.bridge_daemon from the sessions repo):
+  Control plane (requires the bridge daemon running — it has no .venv of
+  its own; it runs on the memogarden-api venv's interpreter with this repo
+  on PYTHONPATH, see shell/skill/terrarium/SKILL.md for the exact line):
 
   Two verbs, one hierarchy (2026-11-30 redesign — you above agents):
 
@@ -599,6 +598,33 @@ for (let i = 0; i < args.length; i++) {
   if (args[i] === '--root') ROOT = args[++i];
   else pos.push(args[i]);
 }
+// Help everywhere (issue #14): bare invocation, -h/--help, or `help` —
+// all print usage and exit 0, wherever they appear in the tail.
+if (!pos.length || pos[0] === '-h' || pos[0] === '--help' || pos[0] === 'help') {
+  usage();
+  process.exit(0);
+}
+if (pos[0].startsWith('-')) {
+  usage();
+  console.error('\nterrarium: unknown option: ' + pos[0]);
+  process.exit(1);
+}
 const cmd = cmds[pos[0]];
-if (!cmd) { usage(); process.exit(pos.length ? 1 : 0); }
+if (!cmd) { usage(); console.error('\nterrarium: unknown verb: ' + pos[0]); process.exit(1); }
+// Session-name guard (issue #14): a leading-dash arg in the name slot is
+// almost always a mistyped flag — `terrarium open --help` must not mint
+// and LAUNCH a session named "--help" (it did, live 2026-11-30). One
+// shared guard across the name-taking verbs; begin/cull parse their own
+// flags (--name N / --expired) and keep their own guards.
+const NAME_FIRST = new Set([
+  'create', 'open', 'close', 'dehydrate', 'rehydrate', 'scope', 'items',
+  'tabs', 'use', 'release', 'snapshot', 'content', 'fill', 'click',
+  'navigate', 'press_key', 'set_files',
+]);
+if (NAME_FIRST.has(pos[0]) && pos[1] && pos[1].startsWith('-')) {
+  usage();
+  console.error('\nterrarium: "' + pos[0] + '" takes a session name — "' + pos[1]
+    + '" looks like a flag (leading-dash session names are refused)');
+  process.exit(1);
+}
 cmd(pos[1], pos.slice(2));
