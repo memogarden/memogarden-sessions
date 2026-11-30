@@ -104,3 +104,23 @@ def test_wait_for_bad_timeout_is_usage_not_a_traceback():
     assert r.returncode == 1
     assert "bad argument" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def test_screenshot_missing_args_is_usage_not_a_traceback():
+    r = run_cli("screenshot", "default")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_screenshot_bad_clip_is_usage_not_a_traceback():
+    r = run_cli("screenshot", "default", "1", "--clip", "1,2,3")
+    assert r.returncode == 1
+    assert "--clip needs x,y,w,h" in r.stderr
+
+
+def test_screenshot_nonnumeric_clip_is_usage_not_a_traceback():
+    r = run_cli("screenshot", "default", "1", "--clip", "1,2,x,y")
+    assert r.returncode == 1
+    assert "bad --clip" in r.stderr
+    assert "Traceback" not in r.stderr

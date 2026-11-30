@@ -225,6 +225,8 @@ class FakeShell:
                                          "activeId": 1, "session": "x"}
                     elif frame["verb"] == "fill":
                         res["result"] = {"ok": True, "len": 1}
+                    elif frame["verb"] == "screenshot":
+                        res["result"] = {"ok": True, "path": "/tmp/x.png", "bytes": 42}
                     elif frame["verb"] == "wait_for":
                         res["result"] = {"ok": True, "waitedMs": 10}
                     elif frame["verb"] == "query":
@@ -711,6 +713,31 @@ def test_wait_for_is_introspection_routes_on_operator_held(tmp_path):
             ws = [r for r in fake.requests if r["verb"] == "wait_for"]
             assert len(ws) == 1
             assert ws[0]["params"]["kind"] == "selector"
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
+def test_screenshot_is_introspection_routes_on_operator_held(tmp_path):
+    """screenshot (issue #18) is a LOOK — pixels, not input — so it routes
+    even while the OPERATOR holds the tab; lands in the screenshots/
+    custody stream shell-side."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "screenshot", "params": {
+                "session": "x", "tab": 1, "clip": [0, 0, 100, 80],
+                "actor": "agent"}})
+            assert res == {"ok": True, "path": "/tmp/x.png", "bytes": 42}
+            ss = [r for r in fake.requests if r["verb"] == "screenshot"]
+            assert len(ss) == 1
+            assert ss[0]["params"]["clip"] == [0, 0, 100, 80]
         finally:
             await conn.close()
             await fake.stop()

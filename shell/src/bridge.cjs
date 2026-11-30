@@ -23,7 +23,7 @@ const { toURL } = require('./urlnorm.cjs');
 const VERB_TIMEOUT_MS = {
   snapshot: 10000, content: 10000, query: 10000, fill: 10000, click: 10000,
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
-  press_key: 5000, set_files: 20000, // CDP round-trips per file
+  press_key: 5000, set_files: 20000, screenshot: 20000, // CDP round-trips per file
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
 };
 // wait_for's budget IS the caller's --timeout (≤60s) — the bridge pads it
@@ -169,6 +169,12 @@ class Bridge {
         // (issue #4) — composes with snapshot: click → wait_for → snapshot.
         return withTimeout(this.tabs.waitFor(params.tab, params.kind,
           params.value, params.timeout), waitForBudgetMs(params.timeout), 'wait_for');
+      }
+      case 'screenshot': {
+        // Ungated (introspection): pixels are a LOOK (issue #18) — lands in
+        // the session's screenshots/ custody stream (drains like downloads).
+        return withTimeout(this.tabs.screenshot(params.tab, params.out, params.clip),
+          VERB_TIMEOUT_MS.screenshot, 'screenshot');
       }
       case 'fill': {
         this.gate(params.tab);
