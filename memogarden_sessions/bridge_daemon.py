@@ -279,7 +279,7 @@ class BridgeConnection:
         "snapshot": 10.0, "content": 10.0, "fill": 10.0, "click": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0,
-        "new_tab": 10.0,
+        "new_tab": 10.0, "close_tab": 5.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
     }
 
@@ -378,6 +378,18 @@ class BridgeDaemon:
                     "reason": params.get("reason") or None,
                 }
             return res
+        if verb == "close_tab":
+            # Agent close of its OWN held tab (issue #1 — the tidy-up half
+            # of new_tab). Open tabs are the operator's browsing; closing
+            # is not "light" input — agent-held only, mirrored by the
+            # shell-side gateClose (defense in depth). The shell's
+            # tab_closed event drops the arbiter entry + resolves waiters.
+            if self.arbiter.check(session, tab) != AGENT:
+                reason = f"tab {tab} is {holder_name(self.arbiter.meta(session, tab))}"
+                await self._emit_fact(session, "dispatch_refused",
+                                      {"tab": tab, "verb": verb, "actor": actor, "reason": reason})
+                raise RuntimeError("dispatch_refused: " + reason)
+            return await self.bridge_for(session).request("close_tab", params)
         if verb == "note":
             # the operator's late grab note (UI: reason typed AFTER the
             # one-click take-over landed) — attaches to the operator-held

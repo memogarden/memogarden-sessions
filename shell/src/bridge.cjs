@@ -139,6 +139,16 @@ class Bridge {
         });
         return { tab: id, control: 'agent' };
       }
+      case 'close_tab': {
+        // Agent close of its OWN held tab (issue #1 — the tidy-up half of
+        // new_tab). Refused on open AND operator-held tabs: closing is not
+        // "light" input, it destroys the tab — agent-held only. The daemon
+        // gates the same way (defense in depth); the shell's tab_closed
+        // event drops the daemon's arbiter entry + resolves waiters.
+        this.gateClose(params.tab);
+        this.tabs.close(params.tab);
+        return { ok: true };
+      }
       case 'snapshot': return withTimeout(this.tabs.snapshot(params.tab), VERB_TIMEOUT_MS.snapshot, 'snapshot');
       case 'content': return { text: await withTimeout(this.tabs.content(params.tab), VERB_TIMEOUT_MS.content, 'content') };
       case 'fill': {
@@ -256,6 +266,20 @@ class Bridge {
     const meta = this.tabs.controlMeta(tab) || initialMeta();
     if (!canDispatch(meta.control)) {
       const e = new Error('tab ' + tab + ' is ' + holderName(meta));
+      e.refused = true;
+      throw e;
+    }
+  }
+
+  /** close_tab gate (issue #1): agents may close only tabs they HOLD —
+   *  open tabs are the operator's browsing, closing is destructive, not
+   *  "light" input. Refusal is a fact (dispatch_refused) via the refused
+   *  path in handleReq. */
+  gateClose(tab) {
+    const meta = this.tabs.controlMeta(tab) || initialMeta();
+    if (meta.control !== 'agent') {
+      const e = new Error('tab ' + tab + ' is ' + holderName(meta)
+        + ' — agents close only agent-held tabs');
       e.refused = true;
       throw e;
     }

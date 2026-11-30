@@ -126,6 +126,12 @@ class BridgeAgent:
             params["reason"] = reason
         return self._call("new_tab", session=session, **params)
 
+    def close_tab(self, session: str, tab: int) -> dict:
+        """Close a tab YOU hold — the tidy-up half of new_tab. Refused on
+        open and operator-held tabs: the operator's browsing is theirs
+        (closing is destructive, not "light" input)."""
+        return self._call("close_tab", session=session, tab=tab)
+
     # ---- dispatch (refused ONLY on operator-held tabs — open tabs accept
     # light, non-exclusive input; `use` is for exclusive use) ----
 
@@ -173,6 +179,7 @@ def _usage(err: str | None = None) -> None:
         "  use <session> <tab> [reason]            exclusive use; CLI form queues without blocking\n"
         "  release <session> <tab>                 let go / withdraw a queued ask\n"
         "  new_tab [session] [url] [reason]        new tab, born agent-held\n"
+        "  close_tab <session> <tab>               close a tab YOU hold (new_tab's tidy-up half)\n"
         "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
         "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
         "  fill <session> <tab> <ref|sel> <value>  agent dispatch (refused on operator-held tabs)\n"
@@ -224,6 +231,8 @@ if __name__ == "__main__":
             # new_tab [session] [url] [reason]
             print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
                                        args[2] if len(args) > 2 else None)))
+        elif verb == "close_tab":
+            print(json.dumps(a.close_tab(session, int(args[1]))))
         elif verb == "snapshot":
             res = a.snapshot(session, int(args[1]))
             # FULL JSON — the old [:4000] slice cut mid-object and produced
