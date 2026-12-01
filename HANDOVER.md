@@ -747,11 +747,13 @@ Bitwarden 2026.11.0):**
   running worker showed the shim's 23-API namespace (windows WITH
   WINDOW_ID_NONE/-CURRENT, webNavigation, scripting, storage, tabs, …).
 - **1Password SW crash — RESOLVED generically in the shell (2026-12-01,
-  `fix/extension-browser-namespace`).** The earlier "module-SW preload gap"
-  diagnosis was wrong: Electron 45's SW preload *always* ran on 1Password's
-  MV3 module worker and populated all 23 namespaces on `globalThis.chrome`
-  (`chrome.windows.WINDOW_ID_NONE === -1`). The actual root cause was
-  Chromium 148+/Electron 42+'s native `globalThis.browser` namespace
+  `4aa6953`; full technical reference in
+  [`docs/extension-browser-namespace.md`](docs/extension-browser-namespace.md)).**
+  The earlier "module-SW preload gap" diagnosis was wrong: Electron 45's SW
+  preload *always* ran on 1Password's MV3 module worker and populated all 23
+  namespaces on `globalThis.chrome` (`chrome.windows.WINDOW_ID_NONE === -1`).
+  The actual root cause was Chromium 148+/Electron 42+'s native
+  `globalThis.browser` namespace
   (`NativeExtensionBindingsSystem::UpdateBindingsForContext`, graduated
   unconditionally in Chromium 152+/Electron 44–45), which is a separate
   object (`browser !== chrome`) carrying only Electron's 14 native APIs.

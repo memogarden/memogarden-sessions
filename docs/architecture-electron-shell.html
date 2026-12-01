@@ -497,15 +497,24 @@ stack — handled as an isolated subsystem with its own gates:</p>
   <strong><code>^4.10.0</code> (MIT)</strong> — versions ≤4.5.x are GPL-3-classified and must never
   resolve; a CI license-scan guards the small npm tree. Its hooks are documented Electron surface
   (<code>session.extensions</code>, <code>registerPreloadScript</code>, extension lifecycle events);
-  its weak point is engine behavior beneath it.</li>
+  its weak point is engine behavior beneath it. On Chromium 148+/Electron 42+, Chromium also creates
+  a native <code>globalThis.browser</code> object separate from <code>globalThis.chrome</code>, which
+  <code>electron-chrome-extensions@4.10.0</code> leaves unshimmed; Terrarium bridges it generically
+  inside the seam via <code>shell/src/adapter/extension-browser-ns.preload.cjs</code> (registered for
+  both <code>frame</code> and <code>service-worker</code> after the shim) and forwards tab lifecycle
+  into the extension store with re-entrancy guards — see
+  <a href="extension-browser-namespace.md"><code>docs/extension-browser-namespace.md</code></a> for
+  the full mechanism, trade-offs, and upstream retirement condition.</li>
   <li><strong>Polyfill matrix:</strong> action popups (own window), context menus (app UI), commands
   (accelerators), tabs (own management), even native messaging (app-side child_process) are
   polyfillable; <span class="chip high">not polyfillable</span> — webRequest delivery to MV3 service
   workers, declarativeNetRequest, chrome.identity, SW lifecycle itself.</li>
-  <li><strong>Credentials:</strong> Bitwarden-class (self-contained, fills via content scripts) is
-  viable with caveats; 1Password-desktop-class tethering remains impossible by construction — the
-  in-shell path stays the operator-gated credential bridge (HACM-backed <code>window.mg.credentials</code>,
-  §15 open design). Per §13.4, this is the primary gate experiment (M8).</li>
+  <li><strong>Credentials:</strong> self-contained browser extensions (Bitwarden, and standalone
+  1Password-in-the-browser once <code>globalThis.browser</code> is bridged — no per-extension harvest
+  patch required) run cleanly with caveats; 1Password-desktop-class tethering remains impossible by
+  construction (no Electron native messaging) — the agent lane stays the operator-gated credential
+  bridge (HACM-backed <code>window.mg.credentials</code>, §15 open design). Per §13.4, this is the
+  primary gate experiment (M8).</li>
 </ul>
 
 <h2 id="s12">12 · Upgrade discipline</h2>
@@ -537,11 +546,14 @@ fine.</strong> Gates ⑤–⑥ exist because that failure mode is silent, real, 
       extensions.cjs          # loadExtension loop + electron-chrome-extensions wiring
       adapter/
         surface.cjs           # THE SEAM — only module importing 'electron'
+        extension-browser-ns.preload.cjs  # aliases native globalThis.browser → patched chrome
         preload/mg.cjs        # contextBridge → window.mg.*
       persist.cjs             # navigationHistory save/restore, cache hygiene
-    test/                     # vitest unit + _electron behavioral harness + ext smoke
+    test/                     # node:test unit + _electron behavioral harness + ext smoke
     package.json              # electron pinned exact; ecc ^4.10.0
-  docs/architecture-electron-shell.html   # this document</code></pre>
+  docs/
+    architecture-electron-shell.html   # this document
+    extension-browser-namespace.md     # globalThis.browser vs chrome + tab-tracking design</code></pre>
 
 <p>Milestones map the feasibility investigation's experiment order — cheapest decisive first, each
 producing a go/no-go against the §13.4 gate list:</p>
