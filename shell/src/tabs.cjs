@@ -8,6 +8,9 @@
 const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso, nowEpoch } = require('./events.cjs');
 const { sha256File } = require('./custody.cjs');
+const {
+  formatWindowTitle, formatPillText, formatPillTooltip, scopeColor, normalizeLabel,
+} = require('./session-meta.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -29,11 +32,16 @@ function missError(miss) {
 }
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, machine, downloadsDir, screenshotsDir, ext }) {
+  constructor({ win, surface, log, sessionName, sessionMeta, machine, downloadsDir, screenshotsDir, ext }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
     this.sessionName = sessionName;
+    this.sessionMeta = {
+      label: normalizeLabel(sessionMeta && sessionMeta.label),
+      scope: (sessionMeta && sessionMeta.scope) || null,
+      keep: !!(sessionMeta && sessionMeta.keep),
+    };
     this.machine = machine;
     this.downloadsDir = downloadsDir;
     this.screenshotsDir = screenshotsDir || path.join(path.dirname(downloadsDir || ''), 'screenshots');
@@ -1184,6 +1192,16 @@ class Tabs {
     return tabs;
   }
 
+  setSessionMeta(meta) {
+    this.sessionMeta = {
+      label: normalizeLabel(meta && meta.label),
+      scope: (meta && meta.scope) || null,
+      keep: !!(meta && meta.keep),
+    };
+    this.syncTitle();
+    this.push();
+  }
+
   push() {
     const state = this.list();
     const byId = new Map(state.tabs.map((t) => [t.id, t]));
@@ -1193,13 +1211,28 @@ class Tabs {
       useQueued: t.useQueued, handback: t.handback,
       favicon: (byId.get(t.id) ? this.views.get(t.id).favicon : null),
     }));
-    this.chromeSend({ tabs: chromeTabs, activeId: this.activeId, session: this.sessionName });
+    const meta = { session: this.sessionName, ...this.sessionMeta };
+    this.chromeSend({
+      tabs: chromeTabs,
+      activeId: this.activeId,
+      session: this.sessionName,
+      label: this.sessionMeta.label,
+      scope: this.sessionMeta.scope,
+      keep: this.sessionMeta.keep,
+      pillText: formatPillText(meta),
+      pillTooltip: formatPillTooltip(meta),
+      scopeColor: scopeColor(this.sessionMeta.scope),
+    });
   }
 
   syncTitle() {
     const t = this.active();
-    const label = (t && (t.title || this.currentUrl(t))) || 'New tab';
-    this.win.setTitle(label.slice(0, 80) + ' — Terrarium (' + this.sessionName + ')');
+    const tabTitle = (t && (t.title || this.currentUrl(t))) || 'New tab';
+    this.win.setTitle(formatWindowTitle(tabTitle, {
+      session: this.sessionName,
+      label: this.sessionMeta.label,
+      scope: this.sessionMeta.scope,
+    }));
   }
 
   currentUrl(t) {

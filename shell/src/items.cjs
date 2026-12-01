@@ -191,6 +191,7 @@ function renderItems(sessionDir, sessionName, machine) {
   //    scope also feeds the drain's fact-scope stamping (manifest.scope —
   //    facts inherit it; the entity itself stays null-scoped: config,
   //    not content).
+  const displayLabel = manifest.label || sessionName;
   out.push({
     proposal: 'entity',
     op: 'upsert_entity',
@@ -200,8 +201,8 @@ function renderItems(sessionDir, sessionName, machine) {
       source: 'memogarden-sessions',
       session: sessionName,
       machine,
-      label: sessionName,
-      title: sessionName,
+      label: displayLabel,
+      title: displayLabel,
       created_at: manifest.created_at ?? null,
       state: manifest.state ?? null,
       last_opened_at: manifest.last_opened_at ?? null,

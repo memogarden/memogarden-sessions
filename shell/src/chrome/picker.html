@@ -27,6 +27,22 @@
   }
   header h1 { font-size: 15px; font-weight: 600; }
   header p { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  #labelrow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  #labelrow label { font-size: 12px; font-weight: 600; color: var(--ink); }
+  #labelrow .opt { font-weight: 400; color: var(--muted); }
+  #sessionlabel {
+    font: inherit;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ink);
+  }
+  #sessionlabel:focus { outline: none; border-color: var(--accent); }
   #cards {
     flex: 1;
     overflow-y: auto;
@@ -91,6 +107,10 @@
     <h1>Begin New Session</h1>
     <p>Everything browsed in this session is born into the scope you pick.</p>
   </header>
+  <div id="labelrow">
+    <label for="sessionlabel">Session label <span class="opt">(optional)</span></label>
+    <input id="sessionlabel" maxlength="120" placeholder="e.g. Monthly statements, Investments">
+  </div>
   <div id="cards"></div>
   <div id="custom">
     <input id="newscope" maxlength="200" placeholder="New scope label…">
@@ -109,6 +129,11 @@
       const r = new URLSearchParams(location.search).get('scopes');
       if (r) scopes = JSON.parse(r);
     } catch {}
+    const labelInput = document.getElementById('sessionlabel');
+    const pick = (scope) => {
+      const lbl = labelInput.value.trim() || null;
+      window.terrarium.choose(scope, lbl);
+    };
     // Render cards + wire the bridge (picker-preload.cjs).
     const cards = document.getElementById('cards');
     for (const s of scopes) {
@@ -119,7 +144,7 @@
       const name = document.createElement('span'); name.className = 'name';
       name.textContent = s;
       b.append(dot, name);
-      b.addEventListener('click', () => window.terrarium.choose(s));
+      b.addEventListener('click', () => pick(s));
       cards.appendChild(b);
     }
     {
@@ -132,7 +157,7 @@
       const hint = document.createElement('span'); hint.className = 'hint';
       hint.textContent = 'ordinary triage flow';
       b.append(dot, name, hint);
-      b.addEventListener('click', () => window.terrarium.choose(null));
+      b.addEventListener('click', () => pick(null));
       cards.appendChild(b);
     }
     const input = document.getElementById('newscope');
@@ -140,12 +165,20 @@
     input.addEventListener('input', () => { beginBtn.disabled = !input.value.trim(); });
     const submit = () => {
       const v = input.value.trim();
-      if (v) window.terrarium.choose(v);
+      if (v) pick(v);
     };
     beginBtn.addEventListener('click', submit);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    labelInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const firstCard = cards.querySelector('button.card');
+        if (firstCard) firstCard.focus();
+        else input.focus();
+      }
+    });
     addEventListener('keydown', (e) => { if (e.key === 'Escape') window.terrarium.cancel(); });
-    input.focus();
+    labelInput.focus();
   </script>
 </body>
 </html>

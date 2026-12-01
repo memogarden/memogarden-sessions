@@ -91,6 +91,16 @@ module.exports = {
   menu: {
     build(template) { return Menu.buildFromTemplate(template); },
     set(menu) { Menu.setApplicationMenu(menu); },
+    popup(menu, win, opts) {
+      const o = { window: win };
+      if (opts && Number.isFinite(opts.x)) o.x = Math.round(opts.x);
+      if (opts && Number.isFinite(opts.y)) o.y = Math.round(opts.y);
+      menu.popup(o);
+    },
+  },
+
+  clipboard: {
+    writeText(text) { electron.clipboard.writeText(String(text)); },
   },
 
   tray: {

@@ -9,16 +9,24 @@
 
 const tabsEl = document.getElementById('tabs');
 const omni = document.getElementById('omni');
-let state = { tabs: [], activeId: null, session: '' };
+const pillEl = document.getElementById('session-pill');
+const pillTextEl = pillEl.querySelector('.pill-text');
+let state = { tabs: [], activeId: null, session: '', label: null, scope: null, keep: false };
 
 window.terrarium.state((s) => { state = s; render(); });
 // focusOmni = omnibox takeover (Ctrl+L, and now a fresh operator blank
 // tab): select everything so typing replaces the stale URL, Chromium-style
-window.terrarium.focusOmni(() => { omni.focus(); try { omni.select(); } catch {} });
+window.terrarium.focusOmni(() => {
+  if (grabNoteTarget != null) closeNote();
+  if (renamingSession) closeRename();
+  omni.focus();
+  try { omni.select(); } catch {}
+});
 // The take-over note prompt arrives FROM MAIN after the control flip
 // settles — opening it inline in the ⬅ click handler raced the fence's
 // page-focus restore and the field closed itself (2026-11-30).
 window.terrarium.grabNote((id) => openGrabNote(id));
+window.terrarium.renameSession((data) => openRenameSession(data && data.label));
 
 function render() {
   tabsEl.textContent = '';
@@ -107,7 +115,16 @@ function render() {
   }
 
   const active = state.tabs.find((t) => t.active);
-  if (grabNoteTarget == null && document.activeElement !== omni && active) omni.value = active.url || '';
+  if (grabNoteTarget == null && !renamingSession && document.activeElement !== omni && active) {
+    omni.value = active.url || '';
+  }
+
+  // Session Pill (far-right of toolbar): scope color dot + human label/scope
+  // + keep shield + multi-line tooltip. Single-sourced from session-meta.cjs.
+  pillTextEl.textContent = state.pillText || state.session || 'Terrarium';
+  pillEl.title = state.pillTooltip || state.session || 'Terrarium';
+  pillEl.style.setProperty('--pill-color', state.scopeColor || '#6b7280');
+  pillEl.classList.toggle('is-kept', !!state.keep);
 }
 
 // ---- grab-note input: swaps INTO the omnibox slot ----
@@ -134,6 +151,7 @@ toolbarEl.insertBefore(noteInput, omni);
 let grabNoteTarget = null;
 
 function openGrabNote(tabId) {
+  if (renamingSession) closeRename();
   grabNoteTarget = tabId;
   omni.style.display = 'none';
   noteLabel.style.display = '';
@@ -163,6 +181,72 @@ noteInput.addEventListener('keydown', (e) => {
   }
 });
 noteInput.addEventListener('blur', () => { if (grabNoteTarget != null) closeNote(); });
+
+// ---- inline session-rename input: swaps INTO the omnibox slot ----
+// Same 76px-chrome constraint as grab-note: no modal prompt() in sandboxed
+// renderers and nothing below 76px is visible above the WebContentsView.
+// Enter saves live to session.json; blank clears the label; Esc cancels.
+const renameLabel = document.createElement('span');
+renameLabel.id = 'rename-label';
+renameLabel.textContent = 'session label:';
+renameLabel.style.display = 'none';
+const renameInput = document.createElement('input');
+renameInput.id = 'rename-input';
+renameInput.maxLength = 120;
+renameInput.placeholder = 'Name this session (Enter saves, blank clears, Esc cancels)';
+renameInput.style.display = 'none';
+toolbarEl.insertBefore(renameLabel, omni);
+toolbarEl.insertBefore(renameInput, omni);
+let renamingSession = false;
+let renameOpenedAt = 0;
+
+function openRenameSession(currentLabel) {
+  if (grabNoteTarget != null) closeNote();
+  renamingSession = true;
+  renameOpenedAt = Date.now();
+  omni.style.display = 'none';
+  renameLabel.style.display = '';
+  renameInput.style.display = '';
+  renameInput.value = typeof currentLabel === 'string' ? currentLabel : (state.label || '');
+  renameInput.focus();
+  try { renameInput.select(); } catch {}
+  setTimeout(() => {
+    if (renamingSession) {
+      renameInput.focus();
+      try { renameInput.select(); } catch {}
+    }
+  }, 50);
+}
+
+function closeRename() {
+  renamingSession = false;
+  renameLabel.style.display = 'none';
+  renameInput.style.display = 'none';
+  omni.style.display = '';
+  renameInput.value = '';
+}
+
+renameInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && renamingSession) {
+    const label = renameInput.value;
+    closeRename();
+    window.terrarium.invoke('rename_session', { label });
+  } else if (e.key === 'Escape') {
+    closeRename();
+  }
+});
+renameInput.addEventListener('blur', () => {
+  // Guard against transient Wayland focus handoff right after native menu dismissal
+  if (renamingSession && (Date.now() - renameOpenedAt) > 150) closeRename();
+});
+
+pillEl.onclick = () => {
+  const rect = pillEl.getBoundingClientRect();
+  window.terrarium.invoke('open_session_menu', {
+    x: Math.round(rect.left),
+    y: Math.round(rect.bottom + 2),
+  });
+};
 
 document.getElementById('newtab').onclick = () => window.terrarium.invoke('new_tab', {});
 document.getElementById('back').onclick = () => window.terrarium.invoke('back', {});

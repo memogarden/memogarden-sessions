@@ -33,10 +33,12 @@ function usage() {
                            (~/.config/terrarium/scopes.json)
 
   Lifecycle (session-per-task — RFC-013 §SESSION CONFIG):
-  begin [--name N] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
+  begin [--name N] [--label L] [--url U] [--task TADA_URL] [--scope SCOPE] [--no-open]
                         [--keep] [--background] [--pick-scope]
                         create + open a fresh session (auto-name
                         s-<YYYYMMDDHHMMSS> UTC, stdout = JSON summary);
+                        --label sets a human display label (mutable live
+                        without changing the session ID/natural key);
                         --task/--scope stamp the manifest (the drain turns
                         scope into fact scopes; task linkage rides the
                         memogarden CLI:
@@ -45,6 +47,10 @@ function usage() {
                         (cancel = no session; needs a display)
   dehydrate <name>         alias of close — park the session (tabs + profile saved)
   rehydrate <name> [url]   alias of open — restore the tab set
+  label <name> [TEXT|--clear]
+                           show, set, or clear the human display label;
+                           refuses while open (rename from the Session Pill
+                           in the window, or dehydrate first)
   scope <name> [SCOPE]     set (or clear with --clear) the session scope;
                            refuses while open (the shell owns the manifest)
   cull <name> --yes        destroy profile/custody/events, keep only the
@@ -122,7 +128,10 @@ function pickScopeViaGui() {
   const electronPath = process.env.TERRARIUM_PICKER_BIN
     || (() => { try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; } })();
   const choiceFile = path.join(os.tmpdir(), 'terrarium-scope-pick-' + process.pid + '-' + Date.now() + '.json');
-  const res = spawnSync(electronPath, [pickerEntry, '--out', choiceFile, '--class=terrarium'], {
+  // Dedicated WM_CLASS (`terrarium-picker`, not `terrarium`) so KWin rules
+  // targeting `terrarium` (e.g. minimize-on-birth for background sessions)
+  // never hide the interactive picker dialog.
+  const res = spawnSync(electronPath, [pickerEntry, '--out', choiceFile, '--class=terrarium-picker'], {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   if (res.error) {
@@ -140,12 +149,14 @@ function pickScopeViaGui() {
   if (!choice || typeof choice !== 'object' || !('scope' in choice)) {
     die('scope picker returned no choice — pass --scope SCOPE instead');
   }
-  return choice.scope;
+  const label = typeof choice.label === 'string' ? normalizeLabel(choice.label) : null;
+  return { scope: choice.scope, label };
 }
 // Agent-facing begin summary: everything the memogarden CLI linkage needs.
 function beginSummary(name, m) {
   return {
     name,
+    label: m.label || null,
     dir: path.join(ROOT, name),
     natural_key: { source: 'memogarden-sessions', session: name, machine: m.machine },
     task: m.task || null,
@@ -268,6 +279,7 @@ function writeManifest(d, m) {
 }
 // zombie-aware liveness — shared with the shell via src/persist.cjs
 const { pidReallyAlive } = require('../src/persist.cjs');
+const { normalizeLabel, MAX_LABEL_LEN } = require('../src/session-meta.cjs');
 
 // ---- control-plane client (daemon.sock, one-shot JSON) ----
 function daemonCall(verb, params) {
@@ -341,7 +353,7 @@ const cmds = {
     // parse the full span.
     const { flags, positional } = parseFlags(
       [name, ...(rest || [])].filter((a) => a !== undefined),
-      new Set(['name', 'url', 'task', 'scope', 'keep', 'background']));
+      new Set(['name', 'label', 'url', 'task', 'scope', 'keep', 'background']));
     let sessionName = flags.name || positional[0];
     if (!sessionName) {
       const base = 's-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
@@ -352,7 +364,7 @@ const cmds = {
     if (fs.existsSync(d)) {
       die('session exists: ' + sessionName + ' — pass --name <new-name>');
     }
-    // Validate BEFORE create: a bad task ref or scope must leave no
+    // Validate BEFORE create: a bad task ref, scope, or label must leave no
     // half-made session directory behind.
     const taskUid = flags.task ? parseTaskUid(flags.task) : null;
     let scope = null;
@@ -360,21 +372,30 @@ const cmds = {
       scope = String(flags.scope).trim();
       if (!scope || scope.length > 200) die('scope must be a non-empty label (≤200 chars)');
     }
-    // --pick-scope: the GUI chooser decides the scope (or null = triage).
-    // Runs AFTER the explicit --scope check (mutually exclusive in
-    // practice; explicit wins) and BEFORE create — a cancel or picker
-    // failure exits here, leaving no session directory behind.
+    let label = null;
+    if (flags.label !== undefined) {
+      const raw = String(flags.label).trim();
+      if (!raw || raw.length > MAX_LABEL_LEN) die('label must be non-empty (≤' + MAX_LABEL_LEN + ' chars)');
+      label = normalizeLabel(raw);
+    }
+    // --pick-scope: the GUI chooser decides the scope (or null = triage)
+    // and optionally a human label. Runs AFTER the explicit --scope check
+    // (explicit wins) and BEFORE create — a cancel or picker failure exits
+    // here, leaving no session directory behind.
     if (flags['pick-scope'] && !scope) {
-      scope = pickScopeViaGui();
+      const picked = pickScopeViaGui();
+      scope = picked.scope;
       if (scope !== null) {
         scope = String(scope).trim();
         if (!scope || scope.length > 200) die('picked scope must be a non-empty label (≤200 chars)');
       }
+      if (!label && picked.label) label = picked.label;
     }
     cmds.create(sessionName, { quiet: true, keep: !!flags['keep'] });
     const m = readManifest(d);
     if (taskUid) m.task = { source: 'tada', source_id: taskUid, url: flags.task };
     if (scope) m.scope = scope;
+    if (label) m.label = label;
     writeManifest(d, m);
     if (!flags['no-open']) {
       cmds.open(sessionName, flags.url ? [flags.url] : [], { quiet: true, background: !!flags['background'] });
@@ -389,6 +410,37 @@ const cmds = {
       }
     }
     console.log(JSON.stringify(beginSummary(sessionName, readManifest(d))));
+  },
+
+  // LABEL — set/clear the session's human display label while dehydrated.
+  // Unlike `name` (the directory + Core natural key), `label` is purely a
+  // mutable display name. While open, the shell owns the manifest — rename
+  // live from the Session Pill instead.
+  label(name, rest) {
+    if (!name) return usage();
+    const d = sdir(name);
+    const m = readManifest(d);
+    if (!m) die('no such session: ' + name);
+    const { flags, positional } = parseFlags(rest || [], new Set());
+    if (!flags.clear && !positional.length) {
+      return console.log('label for ' + name + ': ' + (m.label || '(none)'));
+    }
+    if (m.state === 'open' && pidReallyAlive(m.pid)) {
+      die('session is open — rename from the Terrarium Session Pill or dehydrate first');
+    }
+    if (flags.clear) {
+      m.label = null;
+      writeManifest(d, m);
+      return console.log('label cleared for ' + name);
+    }
+    const raw = positional.join(' ').trim();
+    if (!raw || raw.length > MAX_LABEL_LEN) {
+      die('label must be non-empty (≤' + MAX_LABEL_LEN + ' chars)');
+    }
+    const val = normalizeLabel(raw);
+    m.label = val;
+    writeManifest(d, m);
+    console.log('label for ' + name + ': ' + val);
   },
 
   // SCOPE — set/clear the session's scope stamp while dehydrated. Scope
@@ -543,8 +595,11 @@ const cmds = {
       try { dl = fs.readdirSync(path.join(ROOT, name, 'downloads')).filter((f) => !f.startsWith('.')).length; } catch {}
       console.log(name.padEnd(16)
         + ' state=' + String(m.state).padEnd(10)
+        + (m.scope ? ' scope=' + m.scope : '')
+        + (m.keep ? ' [keep]' : '')
         + ' downloads=' + dl
-        + '  last_opened=' + (m.last_opened_at || '-'));
+        + '  last_opened=' + (m.last_opened_at || '-')
+        + (m.label ? '  label=' + JSON.stringify(m.label) : ''));
     }
   },
 
@@ -645,7 +700,7 @@ if (!cmd) { usage(); console.error('\nterrarium: unknown verb: ' + pos[0]); proc
 // shared guard across the name-taking verbs; begin/cull parse their own
 // flags (--name N / --expired) and keep their own guards.
 const NAME_FIRST = new Set([
-  'create', 'open', 'close', 'dehydrate', 'rehydrate', 'scope', 'items',
+  'create', 'open', 'close', 'dehydrate', 'rehydrate', 'label', 'scope', 'items',
   'tabs', 'use', 'release', 'snapshot', 'content', 'fill', 'click',
   'navigate', 'press_key', 'set_files',
 ]);

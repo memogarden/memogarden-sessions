@@ -19,6 +19,9 @@ const { Bridge } = require('./bridge.cjs');
 const { notify } = require('./notify.cjs');
 const keymap = require('./keymap.cjs');
 const { URL_SHAPE } = require('./urlnorm.cjs');
+const {
+  normalizeLabel, formatWindowTitle, buildSessionMenuSpec,
+} = require('./session-meta.cjs');
 
 function flag(name) {
   const i = process.argv.indexOf(name);
@@ -170,6 +173,12 @@ async function main() {
   ];
   const windowIcon = iconCandidates.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
 
+  const sessionMeta = {
+    label: normalizeLabel(m.label),
+    scope: (typeof m.scope === 'string' && m.scope.trim()) ? m.scope.trim() : null,
+    keep: !!m.keep,
+  };
+
   const win = surface.window.create({
     width: 1280,
     height: 860,
@@ -178,7 +187,7 @@ async function main() {
     autoHideMenuBar: true,
     show: false,
     icon: windowIcon,
-    title: 'Terrarium (' + sessionName + ')',
+    title: formatWindowTitle(null, { session: sessionName, ...sessionMeta }),
     webPreferences: {
       preload: path.join(__dirname, 'chrome-preload.cjs'),
       sandbox: true,
@@ -192,7 +201,7 @@ async function main() {
 
   const extensions = new Extensions({ surface, win, log });
   const tabs = new Tabs({
-    win, surface, log, sessionName, machine: os.hostname(),
+    win, surface, log, sessionName, sessionMeta, machine: os.hostname(),
     downloadsDir: path.join(sessionDir, 'downloads'),
     screenshotsDir: path.join(sessionDir, 'screenshots'), // screenshot verb (#18) default target
     ext: extensions, // tab tracking → chrome.tabs events see our tabs
@@ -231,14 +240,16 @@ async function main() {
   // reveal (Plasma system tray). Linux SNI requires a context menu set
   // immediately after creation. A hidden window has no taskbar entry, so
   // the tray is the ONLY presence signal for an unmapped session.
+  let bgTray = null;
   if (backgroundOpen) {
     const trayIcon = path.join(__dirname, '..', 'packaging', 'icons', 'terrarium-256.png');
+    const displayIdent = sessionMeta.label || sessionName;
     try {
-      surface.tray.create({
+      bgTray = surface.tray.create({
         iconPath: fs.existsSync(trayIcon) ? trayIcon : undefined,
-        tooltip: 'Terrarium session ' + sessionName + ' (background)',
+        tooltip: 'Terrarium session ' + displayIdent + ' (background)',
         menuTemplate: [
-          { label: 'Show ' + sessionName, click: () => reveal(globalThis.__terrariumWin) },
+          { label: 'Show ' + displayIdent, click: () => reveal(globalThis.__terrariumWin) },
           { type: 'separator' },
           { label: 'Quit shell', click: () => surface.app.quit() },
         ],
@@ -277,7 +288,92 @@ async function main() {
   const focusChromeView = () => { try { win.webContents.focus(); } catch {} };
   const focusOmni = () => { focusChromeView(); try { win.webContents.send('chrome:focus-omni'); } catch {} };
 
+  // Single-writer live manifest metadata update (label / keep). Reads the
+  // latest manifest on disk so concurrent seq updates are preserved.
+  const updateManifestMeta = (patch) => {
+    const cur = persist.readManifest(sessionDir) || m;
+    if ('label' in patch) {
+      const next = normalizeLabel(patch.label);
+      cur.label = next;
+      sessionMeta.label = next;
+    }
+    if ('keep' in patch) {
+      const nextKeep = !!patch.keep;
+      cur.keep = nextKeep ? true : null;
+      sessionMeta.keep = nextKeep;
+    }
+    persist.writeManifest(sessionDir, cur);
+    tabs.setSessionMeta(sessionMeta);
+    if (bgTray) {
+      const displayIdent = sessionMeta.label || sessionName;
+      try { bgTray.setToolTip('Terrarium session ' + displayIdent + ' (background)'); } catch {}
+    }
+    return { ...sessionMeta };
+  };
+
+  // Single-sourced detached CLI launch for session creation from inside the
+  // shell (Ctrl+N, Session Pill menu). Passes --root so non-default roots
+  // (e.g. scratch/test runs) stay isolated.
+  const spawnCliDetached = (cliArgs, via) => {
+    try {
+      const cli = path.join(__dirname, '..', 'bin', 'terrarium.js');
+      spawn(process.execPath, [cli, ...cliArgs, '--root', root], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        cwd: path.join(__dirname, '..'),
+      }).unref();
+      log.emit('session_spawn_requested', { actor: 'operator', via });
+    } catch (e) {
+      console.error('[terrarium] cli spawn failed:', e && e.message);
+    }
+  };
+
+  const openRenamePrompt = () => {
+    // Defer slightly past native Menu.popup dismissal so Wayland/KWin
+    // returns window focus before the chrome view claims keyboard input.
+    setTimeout(() => {
+      focusChromeView();
+      try { win.webContents.send('chrome:rename-session', { label: sessionMeta.label || '' }); } catch {}
+    }, 30);
+  };
+
   surface.ipc.handle('chrome:invoke', (_e, action, args) => {
+    if (action === 'open_session_menu') {
+      const spec = buildSessionMenuSpec(
+        { session: sessionName, ...sessionMeta },
+        tabs.views.size
+      );
+      const handlers = {
+        rename_session: () => openRenamePrompt(),
+        toggle_keep: () => {
+          const updated = updateManifestMeta({ keep: !sessionMeta.keep });
+          log.emit('session_keep_changed', { keep: updated.keep, actor: 'operator' });
+        },
+        copy_id: () => { try { surface.clipboard.writeText(sessionName); } catch {} },
+        new_session: () => spawnCliDetached(['begin'], 'session_menu'),
+        new_scoped_session: () => spawnCliDetached(['begin', '--pick-scope'], 'session_menu'),
+        dehydrate: () => surface.app.quit(),
+      };
+      const template = spec.map((item) => {
+        if (item.type === 'separator' || item.enabled === false) return item;
+        const click = handlers[item.id];
+        return click ? { ...item, click } : item;
+      });
+      surface.menu.popup(surface.menu.build(template), win, args);
+      return { ok: true };
+    }
+    if (action === 'rename_session') {
+      const updated = updateManifestMeta({ label: args && args.label });
+      log.emit('session_labeled', { label: updated.label, actor: 'operator' });
+      return { ok: true, label: updated.label };
+    }
+    if (action === 'toggle_keep') {
+      const next = (args && typeof args.keep === 'boolean') ? args.keep : !sessionMeta.keep;
+      const updated = updateManifestMeta({ keep: next });
+      log.emit('session_keep_changed', { keep: updated.keep, actor: 'operator' });
+      return { ok: true, keep: updated.keep };
+    }
     // Operator control verbs from the tab UI (use 📌/⬅ · release): the
     // shell applies them locally (state authority + single writer) and
     // broadcasts control_changed so the daemon's arbiter mirror syncs.
@@ -341,20 +437,7 @@ async function main() {
     // open) as a detached process — the same code path as the desktop
     // action, so naming/stamping stays single-sourced. ELECTRON_RUN_AS_NODE
     // runs the electron binary as plain node for the CLI script.
-    new_session: () => {
-      try {
-        const cli = path.join(__dirname, '..', 'bin', 'terrarium.js');
-        spawn(process.execPath, [cli, 'begin'], {
-          detached: true,
-          stdio: 'ignore',
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-          cwd: path.join(__dirname, '..'),
-        }).unref();
-        log.emit('session_spawn_requested', { actor: 'operator', via: 'ctrl_n' });
-      } catch (e) {
-        console.error('[terrarium] new_session spawn failed:', e && e.message);
-      }
-    },
+    new_session: () => spawnCliDetached(['begin'], 'ctrl_n'),
     close_tab: () => tabs.closeActive(),
     reopen_closed: () => tabs.reopenLastClosed(),
     next_tab: () => tabs.cycle(1),

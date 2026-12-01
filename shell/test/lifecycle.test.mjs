@@ -398,6 +398,76 @@ test('begin --pick-scope: unlaunchable picker dies with --scope guidance, no ses
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('begin --pick-scope: passes --class=terrarium-picker and carries optional picked label', () => {
+  const root = fixture();
+  const argsDump = path.join(root, 'picker-args.json');
+  try {
+    const r = spawnPicked(['begin', '--pick-scope', '--no-open'], root, {
+      STUB_PICK_SCOPE: 'Finances',
+      STUB_PICK_LABEL: 'Monthly statements',
+      STUB_PICK_DUMP_ARGS: argsDump,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const spawnedArgs = JSON.parse(fs.readFileSync(argsDump, 'utf8'));
+    assert.ok(spawnedArgs.includes('--class=terrarium-picker'),
+      'picker uses dedicated WM_CLASS, not terrarium: ' + JSON.stringify(spawnedArgs));
+    assert.ok(!spawnedArgs.includes('--class=terrarium'));
+    const summary = JSON.parse(r.stdout);
+    assert.equal(summary.scope, 'Finances');
+    assert.equal(summary.label, 'Monthly statements');
+    assert.equal(readManifest(root, summary.name).label, 'Monthly statements');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --label + label verb: set, show, clear, refuse while open, items.cjs parity', () => {
+  const root = fixture();
+  try {
+    let r = spawnCli(['begin', '--name', 'fin1', '--scope', 'Finances', '--label', 'Investments', '--no-open'], root);
+    assert.equal(r.status, 0, r.stderr);
+    const summary = JSON.parse(r.stdout);
+    assert.equal(summary.label, 'Investments');
+    assert.equal(readManifest(root, 'fin1').label, 'Investments');
+
+    // items.cjs entity uses manifest.label for label/title while keeping immutable session key
+    const items = renderItems(path.join(root, 'fin1'), 'fin1', os.hostname());
+    const entity = items.find((x) => x.proposal === 'entity');
+    assert.equal(entity.key.session, 'fin1');
+    assert.equal(entity.data.session, 'fin1');
+    assert.equal(entity.data.label, 'Investments');
+    assert.equal(entity.data.title, 'Investments');
+
+    // list displays scope and label
+    r = spawnCli(['list'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /scope=Finances/);
+    assert.match(r.stdout, /label="Investments"/);
+
+    // label verb: show, update (multi-word), clear
+    r = spawnCli(['label', 'fin1'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Investments/);
+
+    r = spawnCli(['label', 'fin1', 'Q4', 'tax', 'prep'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readManifest(root, 'fin1').label, 'Q4 tax prep');
+
+    r = spawnCli(['label', 'fin1', '--clear'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readManifest(root, 'fin1').label, null);
+
+    // open session refuses CLI label mutation (shell owns manifest)
+    const m = readManifest(root, 'fin1');
+    m.state = 'open'; m.pid = process.pid;
+    fs.writeFileSync(path.join(root, 'fin1', 'session.json'), JSON.stringify(m));
+    r = spawnCli(['label', 'fin1', 'Blocked'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Session Pill|dehydrate first/);
+    // read-only show still works while open
+    r = spawnCli(['label', 'fin1'], root);
+    assert.equal(r.status, 0, r.stderr);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('begin --pick-scope + explicit --scope: explicit wins, picker never runs', () => {
   const root = fixture();
   try {

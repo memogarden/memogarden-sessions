@@ -11,10 +11,12 @@ const path = require('path');
 
 const surface = require('./adapter/surface.cjs');
 const { loadScopes, MAX_SCOPE_LEN } = require('./scopes.cjs');
+const { normalizeLabel } = require('./session-meta.cjs');
 
-// --out <file> is the only required argument; --class=terrarium is a
-// Chromium switch the binary consumes itself (WM_CLASS for taskbar
-// grouping — same switch cmds.open passes).
+// --out <file> is the only required argument; --class=terrarium-picker is a
+// Chromium switch the binary consumes itself (separate WM_CLASS from browser
+// windows so KWin rules targeting `terrarium` — e.g. minimize-on-birth for
+// background sessions — never hide standalone picker dialogs).
 const argv = process.argv.slice(2);
 const outIdx = argv.indexOf('--out');
 const OUT = outIdx >= 0 ? argv[outIdx + 1] : null;
@@ -38,9 +40,13 @@ function finish(code) {
   try { surface.app.exit(code); } catch { process.exit(code); }
 }
 
-surface.ipc.handle('picker:choose', (_e, scope) => {
-  const s = typeof scope === 'string' ? scope.trim().slice(0, MAX_SCOPE_LEN) : null;
-  writeChoice({ scope: s || null });
+surface.ipc.handle('picker:choose', (_e, payload) => {
+  // Accept both { scope, label } (current) and bare string/null (legacy).
+  const rawScope = (payload && typeof payload === 'object') ? payload.scope : payload;
+  const rawLabel = (payload && typeof payload === 'object') ? payload.label : null;
+  const s = typeof rawScope === 'string' ? rawScope.trim().slice(0, MAX_SCOPE_LEN) : null;
+  const label = normalizeLabel(rawLabel);
+  writeChoice({ scope: s || null, label });
   finish(0);
 });
 
@@ -54,7 +60,7 @@ surface.app.whenReady().then(() => {
   const windowIcon = iconCandidates.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
   const win = surface.window.create({
     width: 420,
-    height: 560,
+    height: 600,
     autoHideMenuBar: true,
     show: false,
     title: 'Terrarium — Begin New Session',
