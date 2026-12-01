@@ -86,7 +86,7 @@ test('formatPillTooltip: includes full session identity, scope, and keep status'
   assert.match(tip, /Keep: protected from cull/);
 
   const unscoped = formatPillTooltip({ session: 'default', label: null, scope: null, keep: false });
-  assert.match(unscoped, /Scope: triage/);
+  assert.match(unscoped, /Scope: Unscoped/);
   assert.doesNotMatch(unscoped, /Keep:/);
 });
 
@@ -102,8 +102,13 @@ test('buildSessionMenuSpec: reflects label, scope, tab count, keep checkbox, and
   const keepItem = spec.find((i) => i.id === 'toggle_keep');
   assert.equal(keepItem.type, 'checkbox');
   assert.equal(keepItem.checked, true);
+  const closeItem = spec.find((i) => i.id === 'dehydrate');
+  assert.equal(closeItem.label, 'Close session');
+  assert.ok(!closeItem.label.includes('&'), 'no unescaped & mnemonic in native menu label');
   const ids = spec.map((i) => i.id).filter(Boolean);
   assert.deepEqual(ids, [
     'rename_session', 'toggle_keep', 'copy_id', 'new_session', 'new_scoped_session', 'dehydrate',
   ]);
+  const unscopedSpec = buildSessionMenuSpec({ session: 'default', label: null, scope: null, keep: false }, 1);
+  assert.equal(unscopedSpec[1].label, 'Scope: Unscoped · 1 tab');
 });

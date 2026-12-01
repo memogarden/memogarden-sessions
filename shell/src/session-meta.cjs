@@ -92,7 +92,7 @@ function formatPillTooltip(meta) {
   const lines = [];
   const label = normalizeLabel(m.label);
   if (label) lines.push(label);
-  lines.push('Scope: ' + (m.scope ? m.scope : 'triage (unscoped)'));
+  lines.push('Scope: ' + (m.scope ? m.scope : 'Unscoped (follows scope policy)'));
   lines.push('Session: ' + (m.session || ''));
   if (m.keep) lines.push('Keep: protected from cull');
   lines.push('Click for session actions');
@@ -115,7 +115,7 @@ function buildSessionMenuSpec(meta, tabCount) {
       enabled: false,
     },
     {
-      label: 'Scope: ' + (scope || 'triage (unscoped)') + ' · ' + tabWord,
+      label: 'Scope: ' + (scope || 'Unscoped') + ' · ' + tabWord,
       enabled: false,
     },
     { type: 'separator' },
@@ -131,7 +131,7 @@ function buildSessionMenuSpec(meta, tabCount) {
     { id: 'new_session', label: 'New session' },
     { id: 'new_scoped_session', label: 'New scoped session…' },
     { type: 'separator' },
-    { id: 'dehydrate', label: 'Dehydrate & close' },
+    { id: 'dehydrate', label: 'Close session' },
   ];
   return items;
 }

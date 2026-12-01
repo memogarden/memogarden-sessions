@@ -118,9 +118,9 @@
   </div>
   <footer>
     Configured labels come from <code>~/.config/terrarium/scopes.json</code>.
-    An unconfigured label resolves at drain time; if the sessions trigger key
-    lacks its grant, the drain <b>fails loudly</b> — you find out, nothing
-    falls to triage silently. <code>Esc</code> cancels.
+    An unconfigured label resolves when recorded; if the sessions trigger key
+    lacks its grant, recording <b>fails loudly</b> — you find out, nothing
+    falls back silently. <code>Esc</code> cancels.
   </footer>
   <script>
     // Scope list arrives via ?scopes= (held.html ?reason= idiom).
@@ -153,9 +153,9 @@
       b.type = 'button';
       const dot = document.createElement('span'); dot.className = 'dot';
       const name = document.createElement('span'); name.className = 'name';
-      name.textContent = '(no scope — triage)';
+      name.textContent = 'Unscoped';
       const hint = document.createElement('span'); hint.className = 'hint';
-      hint.textContent = 'ordinary triage flow';
+      hint.textContent = 'follows scope policy';
       b.append(dot, name, hint);
       b.addEventListener('click', () => pick(null));
       cards.appendChild(b);
