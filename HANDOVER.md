@@ -1,6 +1,6 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
-## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — branch `fix/real-input-click`; **shell NOT installed** — needs 0.1.0-15 rebuild + operator tap before WhatsApp ticks can use it; python client + daemon need nothing (daemon forwards params generically, untouched))
+## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — 6d7724e + the unmapped-window paint-holding fix 3fc30d4; **shell NOT installed** — needs 0.1.0-15 rebuild (BOTH fixes) + operator tap before WhatsApp ticks can use them; python client + daemon need nothing (daemon forwards params generically, untouched))
 
 The WhatsApp provider's five probe ticks (2026-12-01 night) proved
 synthetic `el.click()` cannot activate pointer-gated rows (WhatsApp Web
@@ -18,7 +18,8 @@ REAL-input path on `click` with two legs and honest telemetry:
 - **Leg 2 `cdp-input`** (fallback): CDP `Input.dispatchMouseEvent`
   mouseMoved→mousePressed→mouseReleased via `wc.debugger` (the
   set_files/screenshot pattern). The issue asked for THIS as primary;
-  live testing inverted the priority — see the platform limit below.
+  live testing inverted the priority — send-input needs no debugger
+  attach; see the unmapped-window finding below.
 - **Delivery is MEASURED, not assumed**: a trusted-only sentinel
   (`window.__mgInputProbe`, capture-phase once pointerdown with client
   coords) is installed before dispatch and polled after — synthetic
@@ -33,30 +34,42 @@ REAL-input path on `click` with two legs and honest telemetry:
   `ok: false, mode: 'real-partial'` — never a synthetic re-fire on top
   of a possibly-landed press (double-activation).
 
-**Platform limit (live finding, scratch-realclick matrix, gate page
-2026-12-01)**: NO trusted input reaches an UNMAPPED Electron 45 window
-on Plasma Wayland — sendInputEvent AND CDP Input both silently drop
-(commands resolve, nothing arrives; keys too: `press_key` Enter on the
-unmapped scratch window produced no keydown). The issue's evidence
-table had `press_key Enter` arriving as a "real keydown" — that probe
-must have run while the window was mapped. Consequences for the
-provider: background (`--background`/never-mapped, #27 v3) sessions get
-`mode: 'synthetic-fallback'` with reason "not deliverable" — the tick
-should then either scrape the already-open chat (v1 behavior) or the
-operator maps the window for scrape windows (policy call, #27 ranks).
-On mapped windows the full matrix passes: gated-row `--real` activates,
-ref-default-real activates, legacy synthetic still activates click-only
-rows, zero-size falls back + activates, stale refs give the structured
-miss. Also verified: CDP input leg delivers on mapped windows (tested
-pre-cascade), so the two legs are mutually covering, not vestigial.
+**Unmapped-window input: SOLVED same day — it was never a platform
+limit (correction of the first finding)**. The first matrix showed "no
+trusted input reaches an unmapped window" — a wrong generalization.
+Bisected live with plain-binary probes + the node-inspector recipe
+(`/opt/terrarium/electron/terrarium --inspect=9229 …`, drive
+`globalThis.__terrarium*`): plain Electron 45.5.0 delivers input to
+`show: false` windows on BOTH ozone backends (upstream agrees —
+electron PR #55667 removed the stale "needs focus" docs note on
+2026-11-09 after testing 45.2.3 on macOS/Windows/Xvfb). The real
+mechanism: **Chromium paint holding** — navigations suppress input
+("pre-commit input") until a frame commits; a never-mapped window
+produces no compositor frame, so http(s) navigations stay pre-commit
+FOREVER (file:// skips paint holding — which is why local probes
+delivered and http tabs dropped; the same mechanism electron#35155
+traced to CL 3212624). Fix: **`allow-pre-commit-input`** (3fc30d4),
+the WebDriver/Playwright-standard switch, appended before app ready.
+Unmapped matrix on the patched shell, gate page over http: `--real`
+click delivered + activated (send-input leg), ref default-real
+delivered + activated, `press_key` Enter arrives as a trusted keydown.
+Multi-chat WhatsApp ticks need NO mapped windows — the #27 never-map
+policy is untouched. (The issue's "Enter arrived as a real keydown"
+probe hit a tab whose paint hold had already released — mapped at some
+point or a file-local load.) Diagnostic recipe that cracked it: a
+minimal `show:false` probe app reproducing each delta, then
+in-situ bisect via the inspector (fresh views/windows INSIDE the live
+app deliver; navigate a dead tab to file:// and it revives).
 
 Tests: JS 95/95 (`click.test.mjs` pins wantsReal / SEND_STEPS /
 CLICK_STEPS / probe builders incl. the load-bearing `button:'left'`),
-python 67/67 (CLI `--real` parse guards). Live: scratch-realclick
-matrix on the gate page (`/tmp/mg-realclick-issue28/`), session closed
-after. Deploy state: daemon = main (UNTOUCHED by this issue); shell =
-this branch → 0.1.0-15 rebuild (sysadmin aur/terrarium-sessions,
-makepkg re-clone, sudo-gate install). Wire compat: old shells ignore
+python 67/67 (CLI `--real` parse guards). Live: two scratch matrices on
+the gate page (`/tmp/mg-realclick-issue28/`) — mapped (scratch-realclick)
+and unmapped-with-switch (scratch-wedge2) — sessions closed after.
+Deploy state: daemon = main (UNTOUCHED by this issue); shell = 6d7724e
+(real-input click) + 3fc30d4 (allow-pre-commit-input) → **0.1.0-15
+rebuild includes BOTH** (sysadmin aur/terrarium-sessions, makepkg
+re-clone, sudo-gate install). Wire compat: old shells ignore
 `real_click`; new shells do the ref-default-real without it.
 
 Debrief for the next session picking this up. Design of record:
