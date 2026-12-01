@@ -111,6 +111,19 @@ surface.electron.app.on('second-instance', (_e, argv) => {
 });
 
 let saved = false;
+// Paint holding (issue #28 follow-up, found live 2026-12-01): Chromium
+// suppresses input during navigations ("pre-commit input") until the
+// navigation commits a frame — and a NEVER-MAPPED window (--mg-background,
+// #27 v3) produces no compositor frame, so network navigations stay
+// pre-commit FOREVER and ALL input to those tabs silently drops (keys and
+// pointer, sendInputEvent and CDP Input alike; the tab otherwise works:
+// JS runs, screenshots render). This is the same paint-holding mechanism
+// electron#35155 traced to Chromium CL 3212624, whose standard automation
+// workaround — adopted by WebDriver and Playwright — is this switch.
+// file:// navigations don't engage paint holding, which is why local
+// probes delivered while http tabs dropped, and mapping the window
+// releases the hold (the mapped-window matrix delivered).
+surface.electron.app.commandLine.appendSwitch('allow-pre-commit-input');
 surface.app.whenReady().then(() => main()).catch((e) => { console.error(e); process.exit(1); });
 
 async function main() {
