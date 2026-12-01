@@ -6,7 +6,7 @@
 // 2026-11-30): control meta mirrors the daemon arbiter, dispatch is
 // refused only on operator-held tabs.
 const { visitable, toURL } = require('./urlnorm.cjs');
-const { nowIso } = require('./events.cjs');
+const { nowIso, nowEpoch } = require('./events.cjs');
 const { sha256File } = require('./custody.cjs');
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +14,8 @@ const path = require('path');
 
 const HEADER_H = 76; // tabstrip (38) + toolbar (38) — keep in sync with chrome/index.html
 const TITLE_BUDGET_MS = 3000; // daemon parity: _emit_visit waited up to 3s for title
+const FRAME_SETTLE_MS = 1000; // subframes often START after did-stop-loading — visit emission waits this long past the first resolve trigger so frame_hosts means something (TITLE_BUDGET_MS still caps the wait)
+const FRAME_HOST_CAP = 24; // frame_hosts folded per visit — beyond this, frame_hosts_total still tells the truth
 
 // Dead-target Error for the thrown-path verbs (press_key/set_files): the
 // bridge transports errors as strings, so the MISS_JS orientation rides
@@ -48,18 +50,43 @@ class Tabs {
     this.activeId = null;
     win.on('resize', () => this.layout());
     this.chromeSend = (s) => { try { win.webContents.send('chrome:state', s); } catch {} };
+
+    // Session-level subframe visibility (webNavigation-shape enrichment):
+    // cross-origin iframes are OUT-OF-PROCESS (OOPIF) — their navigations
+    // never reach the tab's did-frame-navigate (found live 2026-12-01:
+    // https iframes on a file:// parent recorded nothing). The session
+    // webRequest lane sees every frame regardless of process. ⚠️ E45's
+    // onBeforeRequest is async-ONLY ("the callback has to be called") —
+    // a listener that never calls it wedges EVERY request forever (found
+    // live: loads start, never finish, no did-fail-load). callback({})
+    // = proceed, cancel-free.
+    this.wcToTab = new Map(); // webContents.id -> tab state
+    const ses = this.surface.session.partition('persist:main');
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      if (details.resourceType === 'subFrame' && details.webContentsId != null) {
+        const t = this.wcToTab.get(details.webContentsId);
+        if (t) Tabs.recordFrame(t, details.url, t.lastMainUrl);
+      }
+      callback({});
+    });
   }
 
-  create(url, restore) {
+  create(url, restore, actor) {
     const id = this.nextId++;
     const view = this.surface.view.create('persist:main');
-    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null };
+    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null };
     this.views.set(id, t);
     const wc = view.webContents;
 
-    // Trajectory stream — main frame only (edge-policy parity).
+    // Trajectory stream — main frame only (edge-policy parity). The
+    // webNavigation-shape enrichment (2026-12-01): dom-ready timing and
+    // cross-origin subframe hosts fold into the visit fact; main-frame
+    // failures emit load_failed (ERR_ABORTED filtered — see onFail).
     wc.on('did-navigate', (_e, url) => this.onNav(t, url, false));
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) this.onNav(t, url, true); });
+    wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
+    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) this.onFail(t, code, desc, url); });
+    this.wcToTab.set(wc.id, t); // subframe webRequest routing (constructor)
     // target=_blank / Ctrl+click / window.open → a NEW TAB IN-SESSION, not
     // a native popup: without this handler Electron spawns a chrome-less
     // BrowserWindow OUTSIDE the tab registry — off-shell chrome AND its
@@ -69,7 +96,7 @@ class Tabs {
       try { this.create(openUrl || null); } catch {}
       return { action: 'deny' };
     });
-    wc.on('page-title-updated', (_e, title) => { t.title = title; this.resolveVisit(t); this.push(); this.syncTitle(); });
+    wc.on('page-title-updated', (_e, title) => { t.title = title; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
     wc.on('page-favicon-updated', (_e, icons) => { t.favicon = (icons && icons[icons.length - 1]) || null; this.push(); });
     wc.on('did-start-loading', () => { t.loading = true; this.push(); });
     // Ctrl+wheel zoom — Chromium muscle memory; zoom-changed is Electron's
@@ -80,7 +107,7 @@ class Tabs {
         wc.setZoomLevel(wc.getZoomLevel() + step);
       } catch {}
     });
-    wc.on('did-stop-loading', () => { t.loading = false; this.resolveVisit(t); this.push(); this.syncTitle(); });
+    wc.on('did-stop-loading', () => { t.loading = false; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
 
     this.activate(id);
     // Culled sessions restore as flat {url, title} tabs — a URL list, no
@@ -94,41 +121,117 @@ class Tabs {
         try { wc.loadURL(entries[Math.max(0, idx)].url); } catch {}
       });
     } else if (flatUrl) {
-      wc.loadURL(flatUrl).catch((e) => this.log.emit('load_failed', { url: flatUrl, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
+      // load_failed rides the did-fail-load wiring (onFail — single
+      // source); this catch only swallows the rejection.
+      wc.loadURL(flatUrl).catch(() => {});
     }
     this.push();
     return id;
   }
 
   onNav(t, url, inPage) {
+    t.lastMainUrl = url;
+    // Fresh per-navigation frame window: frames landing after resolve but
+    // before the next main nav are discarded (documented undercount —
+    // attribution to either the old or the next visit would be a guess).
+    t.frames = null;
     if (!visitable(url)) { return; }
-    if (t.pendingVisit) clearTimeout(t.pendingVisit.timer);
-    t.pendingVisit = {
+    // The actor stash is consumed by ONE navigation — the one the actor
+    // initiated (agent navigateTab / new_tab-with-url); every other
+    // navigation is the operator's.
+    const actor = t.nextNavActor || 'operator';
+    t.nextNavActor = null;
+    if (t.pendingVisit) for (const id of t.pendingVisit.timers) clearTimeout(id);
+    const pv = t.pendingVisit = {
       url,
       inPage,
+      actor,
+      domReadyTs: null,
       navTs: Date.now() / 1000,
-      timer: setTimeout(() => this.resolveVisit(t), TITLE_BUDGET_MS),
+      timers: [], // resolve schedulings — cleared on nav supersede and at resolve
     };
+    pv.timers.push(setTimeout(() => this.resolveVisit(t), TITLE_BUDGET_MS));
+  }
+
+  /** Schedule a visit resolution — every trigger (title, stop-loading,
+   *  nav budget) rides the settle window; the first to fire wins and the
+   *  rest no-op (resolveVisit clears the rest). */
+  scheduleResolve(t, ms) {
+    if (!t.pendingVisit) return;
+    t.pendingVisit.timers.push(setTimeout(() => this.resolveVisit(t), ms));
+  }
+
+  /** Main-frame load failure → load_failed event (SessionEvent lane) —
+   *  the SINGLE source of that event: the loadURL-rejection emitters were
+   *  folded into this wiring (did-fail-load always fires alongside them;
+   *  without the fold every failure double-emitted). ERR_ABORTED (-3) is
+   *  superseded/stop — navigating away mid-load is browsing, not failure.
+   *  The actor stash survives a failed commit (onNav never ran), so the
+   *  failing navigation is the one that set it. */
+  onFail(t, code, desc, url) {
+    if (!Tabs.isRealFailure(code) || !url) return;
+    const actor = t.nextNavActor || 'operator';
+    t.nextNavActor = null;
+    this.log.emit('load_failed', { url, error_code: code, error: String(desc || '').slice(0, 200), actor });
   }
 
   resolveVisit(t) {
     if (!t.pendingVisit) return;
     const pv = t.pendingVisit;
     t.pendingVisit = null;
-    clearTimeout(pv.timer);
+    for (const id of pv.timers) clearTimeout(id);
+    const fold = Tabs.foldVisit(pv, t.frames);
+    t.frames = null;
     this.log.pageVisited({
-      actor: 'operator',
+      actor: pv.actor || 'operator',
       url: pv.url,
       title: t.title || null,
       visited_at: nowIso(),
       nav_ts: Math.round(pv.navTs * 1000) / 1000,
       session: this.sessionName,
       machine: this.machine,
-      in_page: pv.inPage ? true : undefined, // slice-2 candidate: SPA enrichment
+      in_page: pv.inPage ? true : undefined, // SPA transition (drained as data)
+      ...fold,
     });
   }
 
   flushAll() { for (const t of this.views.values()) this.resolveVisit(t); }
+
+  // ---- webNavigation-shape enrichment statics (plain-node testable;
+  //      the wc.on wiring itself is smoke/live-check covered) ----
+
+  /** ERR_ABORTED (-3) = superseded/stop — not a failure. 0 excluded for
+   *  symmetry (did-fail-load never carries it, but the filter documents
+   *  intent). */
+  static isRealFailure(code) { return code !== -3 && code !== 0; }
+
+  /** Cross-origin subframe host folding. Same-origin frames are app
+   *  chrome, not trajectory; opaque/non-http frames (about:blank,
+   *  sandboxed, file:// frames) are skipped. */
+  static recordFrame(t, url, mainUrl) {
+    if (!url) return;
+    let f, m;
+    try { f = new URL(url); m = mainUrl ? new URL(mainUrl) : null; } catch { return; }
+    if (!/^https?:$/.test(f.protocol) || !f.host) return;
+    if (m && m.host === f.host) return; // same-origin = app chrome
+    if (!t.frames) t.frames = new Map();
+    t.frames.set(f.host, true);
+  }
+
+  /** Visit-fact enrichment fold: the webNavigation-shape fields a visit
+   *  carries, derived from its navigation window. Returns {} when nothing
+   *  was observed — facts stay minimal. */
+  static foldVisit(pv, frames) {
+    const out = {};
+    if (pv && pv.inPage) out.in_page = true;
+    if (pv && pv.domReadyTs != null) out.dom_ready_ms = Math.max(0, Math.round((pv.domReadyTs - pv.navTs) * 1000));
+    if (frames && frames.size) {
+      const hosts = [...frames.keys()];
+      out.frame_hosts = hosts.slice(0, FRAME_HOST_CAP);
+      out.frame_hosts_total = hosts.length;
+    }
+    return out;
+  }
 
   activate(id) {
     if (!this.views.has(id)) return;
@@ -159,6 +262,7 @@ class Tabs {
       if (this.views.size === 1) this._lastTabs = [snapshot];
     } catch {}
     this.resolveVisit(t);
+    try { this.wcToTab.delete(t.view.webContents.id); } catch {}
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
     this.views.delete(id);
@@ -188,7 +292,8 @@ class Tabs {
     if (!t) return;
     const url = toURL(input);
     if (!url) return;
-    t.view.webContents.loadURL(url).catch((e) => this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: 'operator' }));
+    // load_failed rides the did-fail-load wiring (onFail — single source)
+    t.view.webContents.loadURL(url).catch(() => {});
   }
 
   back() { const t = this.active(); if (t) try { if (t.view.webContents.navigationHistory.canGoBack()) t.view.webContents.navigationHistory.goBack(); } catch {} }
@@ -774,18 +879,22 @@ class Tabs {
 
   /** In-place navigation of ONE tab (ISSUES.md #2.1, F1): the held tab's
    *  URL changes without touching control, the tab set, or history order.
-   *  Refs die on navigation as documented — re-snapshot after. */
+   *  Refs die on navigation as documented — re-snapshot after. The actor
+   *  is stashed onto the tab: the first navigation this loadURL triggers
+   *  records it in the visit fact (trajectory provenance). */
   async navigateTab(tab, input, actor) {
     const t = this.views.get(tab);
     if (!t) throw new Error('no such tab ' + tab);
     const url = toURL(input);
     if (!url) throw new Error('cannot parse URL: ' + String(input).slice(0, 120));
+    t.nextNavActor = actor || 'agent';
     try {
       await t.view.webContents.loadURL(url); // resolves on did-finish-load
     } catch (e) {
       // loadURL rejects on ERR_ABORTED too (stop / client redirect) —
-      // report honestly; the agent re-snapshots to see where it landed
-      this.log.emit('load_failed', { url, error: String(e && e.message || e).slice(0, 200), actor: actor || 'agent' });
+      // the thrown error reports honestly to the agent (it re-snapshots
+      // to see where it landed); the EVENT rides did-fail-load → onFail
+      // (single source, carries the stashed actor + error_code).
       throw new Error('navigation failed: ' + String((e && e.message) || e).slice(0, 160));
     }
     let finalUrl = null;

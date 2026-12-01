@@ -658,6 +658,43 @@ Slice-1 findings worth knowing before integration:
   namespaces; 1P background SW crashes on webNavigation) — the M8 gate's
   early shape, pre-electron-chrome-extensions.
 
+## webNavigation-shape visit enrichment (2026-12-01, feat/nav-lifecycle-enrichment)
+
+The shell's trajectory stream now folds webNavigation-shape context into
+`page_visited` events (`tabs.cjs`, statics plain-node tested in
+`test/visit-enrichment.test.mjs`; drain side rides the
+`sessions-visit-enrichment-drain` branch of the root repo's
+`sessions-importer`):
+
+- `in_page` — SPA transition (`did-navigate-in-page`); was already emitted,
+  now actually drained into PageVisit data (was dropped at the drain).
+- `dom_ready_ms` — ms from nav commit to `dom-ready` (absent when not
+  observed: restores, in-page transitions).
+- `frame_hosts` / `frame_hosts_total` — distinct **cross-origin** subframe
+  hosts the visit pulled in (list capped at 24, total truthful). Same-origin
+  frames are app chrome, not trajectory; opaque/non-http frames skipped.
+  **OOPIF gotcha (found live in the first scratch check)**: cross-origin
+  iframes are out-of-process — their navigations NEVER reach the tab's
+  `did-frame-navigate`. The subframe lane is therefore the session-level
+  `webRequest.onBeforeRequest` filtered to `resourceType === 'subFrame'`,
+  routed to tabs via a `webContents.id → tab` map (`wcToTab`). Visit
+  emission waits `FRAME_SETTLE_MS` (1s) past the first resolve
+  trigger (title / stop-loading both often fire BEFORE subframe
+  navigations start) so the frame window means something; later-straggler
+  frames are still discarded (documented undercount — attribution would be
+  a guess).
+- `load_failed` events now also fire for in-session main-frame failures
+  (`did-fail-load`; ERR_ABORTED/-3 filtered — superseded navigations are
+  browsing, not failure) and have a SINGLE source: the three
+  loadURL-rejection emitters were folded into the `onFail` wiring (every
+  failure previously double-emitted once did-fail-load was wired). Failed
+  navigations are SessionEvents, never PageVisits (no commit = no visit).
+- **Navigation provenance**: the visit/load `actor` is no longer hardcoded
+  `'operator'` — agent `navigate`/`new_tab`-with-url stash the actor on the
+  tab; the triggered navigation (commit OR failure — the stash survives a
+  failed commit) records it, one-shot. Operator omnibox path untouched at
+  `navigate()`.
+
 ## What exists (all merged)
 
 | Layer | What | Where |

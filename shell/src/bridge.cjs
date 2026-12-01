@@ -136,7 +136,7 @@ class Bridge {
         if (params.url && !url) {
           throw new Error('cannot parse URL: ' + String(params.url).slice(0, 120));
         }
-        const id = this.tabs.create(url);
+        const id = this.tabs.create(url, null, 'agent');
         this.tabs.setControl(id, { control: 'agent', useQueued: false, handback: false, reason: params.reason || null });
         this.log.emit('tab_opened', {
           tab: id, actor: 'agent', born: 'agent',
