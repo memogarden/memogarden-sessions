@@ -29,7 +29,7 @@ function missError(miss) {
 }
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, machine, downloadsDir, screenshotsDir }) {
+  constructor({ win, surface, log, sessionName, machine, downloadsDir, screenshotsDir, ext }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
@@ -38,6 +38,7 @@ class Tabs {
     this.downloadsDir = downloadsDir;
     this.screenshotsDir = screenshotsDir || path.join(path.dirname(downloadsDir || ''), 'screenshots');
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
+    this.ext = ext || null; // extension host — tab tracking (addTab/selectTab/removeTab)
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
     this.shield = null; // fencing shield view over the ACTIVE agent-held tab (syncShield)
     this._shieldReason = null;
@@ -87,6 +88,7 @@ class Tabs {
     wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) this.onFail(t, code, desc, url); });
     this.wcToTab.set(wc.id, t); // subframe webRequest routing (constructor)
+    if (this.ext) { try { this.ext.addTab(wc, this.win); } catch {} } // extension tab tracking
     // target=_blank / Ctrl+click / window.open → a NEW TAB IN-SESSION, not
     // a native popup: without this handler Electron spawns a chrome-less
     // BrowserWindow OUTSIDE the tab registry — off-shell chrome AND its
@@ -241,6 +243,7 @@ class Tabs {
     const t = this.views.get(id);
     try { this.win.contentView.addChildView(t.view); } catch {}
     this.activeId = id;
+    if (this.ext) { try { this.ext.selectTab(t.view.webContents); } catch {} } // extension active-tab state
     this.layout();
     this.push();
     this.syncTitle();
@@ -263,6 +266,7 @@ class Tabs {
     } catch {}
     this.resolveVisit(t);
     try { this.wcToTab.delete(t.view.webContents.id); } catch {}
+    if (this.ext) { try { this.ext.removeTab(t.view.webContents); } catch {} } // extension tab tracking
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
     this.views.delete(id);
@@ -286,6 +290,13 @@ class Tabs {
   }
 
   active() { return this.views.get(this.activeId) || null; }
+
+  /** Tab id owning a webContents (extension impl hooks + webRequest routing
+   *  speak in webContents; the tab model speaks in ids). */
+  idOfWc(wc) {
+    for (const [id, t] of this.views) if (t.view.webContents === wc) return id;
+    return null;
+  }
 
   navigate(input) {
     const t = this.active();

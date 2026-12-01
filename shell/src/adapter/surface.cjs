@@ -70,6 +70,19 @@ module.exports = {
     partition(name) { return session.fromPartition(name); },
   },
 
+  extensions: {
+    // The electron-chrome-extensions host (architecture §11, M8). Lazy
+    // require: the library calls app.isReady() at import time, so it must
+    // never load in unit tests (no Electron main there). Version-
+    // conditioned behavior stays inside the library — the seam exposes
+    // construction only; per-extension behavior gates ride the §12 bump
+    // gates, not adapters.
+    host(opts) {
+      const { ElectronChromeExtensions } = require('electron-chrome-extensions');
+      return new ElectronChromeExtensions({ session: opts.session, ...opts.impl });
+    },
+  },
+
   ipc: {
     on(ch, fn) { ipcMain.on(ch, fn); },
     handle(ch, fn) { ipcMain.handle(ch, fn); },

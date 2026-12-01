@@ -658,6 +658,46 @@ Slice-1 findings worth knowing before integration:
   namespaces; 1P background SW crashes on webNavigation) — the M8 gate's
   early shape, pre-electron-chrome-extensions.
 
+## Extension hosting slice (2026-12-01, feat/extension-hosting)
+
+M8 first half SHIPPED: `electron-chrome-extensions` 4.10.0 (MIT, pinned
+`^4.10.0` — license guard test enforces the ≥4.10 boundary) wired behind
+the seam (`surface.cjs` `extensions.host()`, lazy-required — the lib calls
+`app.isReady()` at import) in `shell/src/extensions.cjs`; the load loop
+moved out of main.cjs and emits `extension_loaded` / `extension_load_failed`
+events (SessionEvent lane). Tab tracking: Tabs wires `addTab`/`selectTab`/
+`removeTab` (impl hooks: createTab/selectTab/removeTab map to the tab
+model via `idOfWc`). Gate ⑤ smoke: `npm run smoke:extensions`
+(`test/smoke.extensions.e2e.mjs`) — fixture extension at
+`shell/test/fixtures/visit-marker/`; asserts registration, MV3 SW RUNNING
+(`session.serviceWorkers.getAllRunning()` chrome-extension scope —
+functional, not CDP targets), content-script DOM marker on a live http
+page, and the visit fact still draining. unit 112 + both smokes green.
+
+**Live gate results (scratch, harvested 1Password 8.12.46.29 +
+Bitwarden 2026.11.0):**
+- Registration-crash class FIXED: 1P's SW now starts and RUNS (pre-shim it
+  died at registration on absent namespaces).
+- **Bitwarden-class: fully functional SW context** — CDP probe into the
+  running worker showed the shim's 23-API namespace (windows WITH
+  WINDOW_ID_NONE/-CURRENT, webNavigation, scripting, storage, tabs, …).
+- **1Password: module-service-worker gap (engine-side).** Its background
+  is `"type": "module"` — Electron's service-worker preload injection does
+  not reach module workers, so `chrome.windows` is undefined at its first
+  access (`WINDOW_ID_NONE` RuntimeError) and the SW dies. Same
+  not-polyfillable family as "SW lifecycle itself" (§11). Theoretical
+  mitigation NOT built: harvester-side patch injection (rewrite the
+  harvested background.js to import a prelude defining the missing
+  chrome surfaces) — fragile against 1P's weekly updates; operator call
+  whether to ever chase it.
+- **M8 verdict material (exit criterion = operator verdict on the
+  credential path):** 1Password-as-extension is not viable on Electron 45
+  today (module SW); **Bitwarden is the working in-terrarium path**;
+  1Password stays desktop-app + Firefox, or the harvester-patch seam is
+  accepted as maintenance debt. Toolbar/popup + commands slice next
+  (chrome.action UI) — Bitwarden needs it for vault browsing; inline fill
+  works without it.
+
 ## webNavigation-shape visit enrichment (2026-12-01, feat/nav-lifecycle-enrichment)
 
 The shell's trajectory stream now folds webNavigation-shape context into

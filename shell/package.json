@@ -7,12 +7,14 @@
   "scripts": {
     "test": "node --test --test-force-exit test/",
     "smoke": "node test/smoke.e2e.mjs",
+    "smoke:extensions": "node test/smoke.extensions.e2e.mjs",
     "start": "electron ."
   },
   "devDependencies": {
     "playwright": "^1.49.0"
   },
   "dependencies": {
-    "electron": "45.5.0"
+    "electron": "45.5.0",
+    "electron-chrome-extensions": "^4.10.0"
   }
 }

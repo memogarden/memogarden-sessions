@@ -14,6 +14,7 @@ const { EventLog, nowIso } = require('./events.cjs');
 const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
 const { Tabs } = require('./tabs.cjs');
+const Extensions = require('./extensions.cjs');
 const { Bridge } = require('./bridge.cjs');
 const { notify } = require('./notify.cjs');
 const keymap = require('./keymap.cjs');
@@ -189,13 +190,18 @@ async function main() {
     },
   });
 
+  const extensions = new Extensions({ surface, win, log });
   const tabs = new Tabs({
     win, surface, log, sessionName, machine: os.hostname(),
     downloadsDir: path.join(sessionDir, 'downloads'),
     screenshotsDir: path.join(sessionDir, 'screenshots'), // screenshot verb (#18) default target
+    ext: extensions, // tab tracking → chrome.tabs events see our tabs
   });
+  extensions.wireTabs(tabs);
+  extensions.init(); // async, best-effort loads (§11 M8 — see extensions.cjs)
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
   globalThis.__terrariumWin = win;   // second-instance focus target
+  globalThis.__terrariumExtensions = extensions; // test hook (extension smoke)
 
   // Slice 3a control plane: the daemon connects here for dispatch + fact
   // emission (0600 unix socket, fs-perms auth — §4 spirit). Daemon-less
@@ -241,29 +247,6 @@ async function main() {
       log.emit('tray_attached', { background: true });
     } catch (e) { console.error('[tray] ' + e.message); }
   }
-
-  // Extensions: best-effort load from the harvested dir. electron-chrome-
-  // extensions polyfills land with the integration slice (M8 gate).
-  const extDir = process.env.MEMOGARDEN_EXTENSIONS_DIR
-    || path.join(surface.app.homePath(), '.local', 'share', 'memogarden', 'extensions');
-  try {
-    if (fs.existsSync(extDir)) {
-      const ses = surface.session.partition('persist:main');
-      for (const name of fs.readdirSync(extDir).sort()) {
-        const p = path.join(extDir, name);
-        if (fs.statSync(p).isDirectory()) {
-          // session.loadExtension deprecated (E45) in favor of
-          // session.extensions.loadExtension — feature-detect, both here only.
-          const load = (ses.extensions && ses.extensions.loadExtension)
-            ? (q) => ses.extensions.loadExtension(q)
-            : (q) => ses.loadExtension(q);
-          load(p)
-            .then((x) => console.log('[ext] loaded ' + x.name))
-            .catch((e) => console.error('[ext] ' + name + ': ' + e.message));
-        }
-      }
-    }
-  } catch {}
 
   // Restore the dehydrated tabs AND honor an incoming URL — a link click
   // must never be swallowed by the restore branch (found live 2026-11-28:

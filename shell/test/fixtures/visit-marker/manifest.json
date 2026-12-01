@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "visit-marker",
+  "version": "0.1.0",
+  "description": "M8 smoke fixture: proves SW activation, chrome.tabs wiring, and content-script injection in the shell.",
+  "permissions": ["tabs"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}
