@@ -164,3 +164,13 @@ test('Extensions forwards addTab/selectTab/removeTab safely and blocks host re-e
   capturedImpl.removeTab(wc1);
   assert.deepEqual(tabEvents, [['activate', 1], ['close', 1]]);
 });
+
+test('tabs.cjs never attaches session.webRequest (deadlocks E45 with webRequest/DNR extensions)', () => {
+  const fs = require('node:fs');
+  const tabsSrc = fs.readFileSync(path.join(shellDir, 'src', 'tabs.cjs'), 'utf8');
+  assert.doesNotMatch(
+    tabsSrc,
+    /\.webRequest\.on(BeforeRequest|BeforeSendHeaders|SendHeaders|HeadersReceived|ResponseStarted|BeforeRedirect|Completed|ErrorOccurred)\s*\(/,
+    'session.webRequest listeners deadlock Chromium WebRequestProxyingURLLoaderFactory when an extension declares webRequest/DNR (use WebFrameMain instead)'
+  );
+});

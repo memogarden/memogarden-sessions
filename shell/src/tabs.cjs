@@ -60,24 +60,14 @@ class Tabs {
     win.on('resize', () => this.layout());
     this.chromeSend = (s) => { try { win.webContents.send('chrome:state', s); } catch {} };
 
-    // Session-level subframe visibility (webNavigation-shape enrichment):
-    // cross-origin iframes are OUT-OF-PROCESS (OOPIF) — their navigations
-    // never reach the tab's did-frame-navigate (found live 2026-12-01:
-    // https iframes on a file:// parent recorded nothing). The session
-    // webRequest lane sees every frame regardless of process. ⚠️ E45's
-    // onBeforeRequest is async-ONLY ("the callback has to be called") —
-    // a listener that never calls it wedges EVERY request forever (found
-    // live: loads start, never finish, no did-fail-load). callback({})
-    // = proceed, cancel-free.
-    this.wcToTab = new Map(); // webContents.id -> tab state
-    const ses = this.surface.session.partition('persist:main');
-    ses.webRequest.onBeforeRequest((details, callback) => {
-      if (details.resourceType === 'subFrame' && details.webContentsId != null) {
-        const t = this.wcToTab.get(details.webContentsId);
-        if (t) Tabs.recordFrame(t, details.url, t.lastMainUrl);
-      }
-      callback({});
-    });
+    // Cross-origin subframe visibility (webNavigation-shape enrichment) rides
+    // Electron's browser-process WebFrameMain tree (wc.mainFrame.framesInSubtree
+    // via captureSubframes), NEVER session.webRequest.onBeforeRequest:
+    // in Electron 45, registering Electron's session.webRequest alongside ANY
+    // extension declaring `webRequest` or `declarativeNetRequest` (e.g.
+    // 1Password) deadlocks Chromium's WebRequestProxyingURLLoaderFactory so
+    // every HTTP/HTTPS load hangs forever with zero sockets (found live
+    // 2026-12-01; electron-chrome-extensions README also forbids mixing them).
   }
 
   create(url, restore, actor) {
@@ -95,7 +85,7 @@ class Tabs {
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) this.onNav(t, url, true); });
     wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) this.onFail(t, code, desc, url); });
-    this.wcToTab.set(wc.id, t); // subframe webRequest routing (constructor)
+    wc.on('did-frame-finish-load', (_e, isMainFrame) => { if (!isMainFrame) this.captureSubframes(t); });
     if (this.ext) { try { this.ext.addTab(wc, this.win); } catch {} } // extension tab tracking
     // target=_blank / Ctrl+click / window.open → a NEW TAB IN-SESSION, not
     // a native popup: without this handler Electron spawns a chrome-less
@@ -117,7 +107,14 @@ class Tabs {
         wc.setZoomLevel(wc.getZoomLevel() + step);
       } catch {}
     });
-    wc.on('did-stop-loading', () => { t.loading = false; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
+    wc.on('did-stop-loading', () => {
+      t.loading = false;
+      try { const wt = wc.getTitle(); if (wt) t.title = wt; } catch {}
+      this.captureSubframes(t);
+      this.scheduleResolve(t, FRAME_SETTLE_MS);
+      this.push();
+      this.syncTitle();
+    });
 
     this.activate(id);
     // Culled sessions restore as flat {url, title} tabs — a URL list, no
@@ -127,6 +124,9 @@ class Tabs {
       const nh = wc.navigationHistory;
       const entries = restore.entries.map((e) => ({ url: e.url, title: e.title || '' }));
       const idx = Math.min(Number.isInteger(restore.index) ? restore.index : entries.length - 1, entries.length - 1);
+      if (entries[Math.max(0, idx)] && entries[Math.max(0, idx)].title) {
+        t.title = entries[Math.max(0, idx)].title;
+      }
       nh.restore({ entries, index: idx }).catch(() => {
         try { wc.loadURL(entries[Math.max(0, idx)].url); } catch {}
       });
@@ -190,6 +190,7 @@ class Tabs {
     const pv = t.pendingVisit;
     t.pendingVisit = null;
     for (const id of pv.timers) clearTimeout(id);
+    this.captureSubframes(t);
     const fold = Tabs.foldVisit(pv, t.frames);
     t.frames = null;
     this.log.pageVisited({
@@ -206,6 +207,18 @@ class Tabs {
   }
 
   flushAll() { for (const t of this.views.values()) this.resolveVisit(t); }
+
+  /** Walk Electron's browser-process WebFrameMain subtree (sees OOPIFs
+   *  directly without touching session.webRequest). */
+  captureSubframes(t) {
+    try {
+      const main = t && t.view && t.view.webContents && t.view.webContents.mainFrame;
+      if (!main || !Array.isArray(main.framesInSubtree)) return;
+      for (const f of main.framesInSubtree) {
+        if (f !== main && f.url) Tabs.recordFrame(t, f.url, t.lastMainUrl);
+      }
+    } catch {}
+  }
 
   // ---- webNavigation-shape enrichment statics (plain-node testable;
   //      the wc.on wiring itself is smoke/live-check covered) ----
@@ -273,7 +286,6 @@ class Tabs {
       if (this.views.size === 1) this._lastTabs = [snapshot];
     } catch {}
     this.resolveVisit(t);
-    try { this.wcToTab.delete(t.view.webContents.id); } catch {}
     this.views.delete(id);
     this.controls.delete(id);
     if (this.ext) { try { this.ext.removeTab(t.view.webContents); } catch {} } // extension tab tracking
