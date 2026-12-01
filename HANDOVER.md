@@ -502,6 +502,21 @@ restart — never restart live sessions casually):
   (which is its own Core scope); picker card now reads "Unscoped /
   follows scope policy". Stale `"Private"` entry removed from the live
   `scopes.json` (renamed to Personal 2026-11-19 with a clean break).
+- **ELECTRON_RUN_AS_NODE spawn-death gotcha (fixed 8d2a0c0, ships
+  0.1.0-19; found live on the manager's first card click
+  post-0.1.0-18)**: every in-app CLI spawn (Session Manager
+  open/New/Scoped, Session Pill New/Load session, Ctrl+N) launches the
+  CLI via the electron binary as plain node (`ELECTRON_RUN_AS_NODE=1`);
+  the CLI then spawned the GUI electron **inheriting the flag** → child
+  booted as plain node, tried to execute the app DIRECTORY as a script,
+  died instantly-silently (stdio: 'ignore' — no argv-log line, manifest
+  never flipped). Taskbar actions and terminal `terrarium` calls were
+  unaffected (plain-node wrapper, clean env). Fix: `electronGuiEnv()`
+  strips the flag at all three GUI spawn sites;
+  `test/electron-env.test.mjs` pins the contract source-scan style.
+  Diagnostic signature worth remembering: spawn claims success (pid
+  printed) but no argv-log line + manifest unchanged = env-inheritance
+  death, not a session bug.
 
 ## Session lifecycle slice (2026-11-29 late, feat/session-lifecycle)
 
