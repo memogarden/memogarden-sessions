@@ -128,6 +128,7 @@ function buildSessionMenuSpec(meta, tabCount) {
     },
     { id: 'copy_id', label: 'Copy session ID' },
     { type: 'separator' },
+    { id: 'load_session', label: 'Load / Switch session…' },
     { id: 'new_session', label: 'New session' },
     { id: 'new_scoped_session', label: 'New scoped session…' },
     { type: 'separator' },

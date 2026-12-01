@@ -1,0 +1,715 @@
+<!doctype html>
+<!-- Standalone Session Manager UI: shown by src/sessions-picker.cjs
+     (`terrarium sessions`, taskbar "Load Session", Ctrl+Shift+O, Session Pill).
+     Filters across label, scope, session ID, and saved tab titles/URLs;
+     groups Open → Parked → collapsed Culled; supports inline Rename, Keep,
+     Close (on open sessions), and guarded Cull. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terrarium — Sessions</title>
+<style>
+  :root {
+    --bar: #eceff3; --line: #d3d8df; --ink: #22272e; --muted: #6b7280;
+    --accent: #2b6e5a; --accent-soft: #eaf4f0; --danger: #b42318; --danger-soft: #fef3f2;
+    --open: #1f883d; --open-soft: #eaf6ee;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background: var(--bar);
+    user-select: none;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    padding: 16px 18px 12px;
+    gap: 10px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .head-title { flex: 1; min-width: 0; }
+  .head-title h1 { font-size: 16px; font-weight: 600; }
+  .head-title p { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .head-actions { display: flex; gap: 6px; flex: none; }
+  .btn {
+    font: 500 12px -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 6px 11px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { border-color: #aeb6c2; background: #f8f9fb; }
+  .btn.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+  }
+  .btn.primary:hover { filter: brightness(0.95); }
+  .btn.danger {
+    border-color: #f1b5b0;
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .btn.danger:hover { border-color: var(--danger); }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  #search-wrap { position: relative; }
+  #search {
+    width: 100%;
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    font: inherit;
+    color: var(--ink);
+    outline: none;
+  }
+  #search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(43,110,90,.14); }
+
+  #banner {
+    display: none;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    background: var(--danger-soft);
+    border: 1px solid #f1b5b0;
+    color: var(--danger);
+  }
+  #banner.visible { display: block; }
+
+  #list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-right: 2px;
+  }
+  .section { display: flex; flex-direction: column; gap: 6px; }
+  .section-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    padding: 0 2px;
+  }
+  .culled-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: 600 11px -apple-system, "Segoe UI", Roboto, sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+  .culled-toggle:hover { background: #e1e5eb; color: var(--ink); }
+
+  .card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: border-color 100ms, box-shadow 100ms;
+  }
+  .card:hover { border-color: #aeb6c2; }
+  .card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), 0 2px 6px rgba(43,110,90,.12);
+  }
+  .card.is-open { border-left: 3px solid var(--open); }
+  .card.is-culled { background: #f8f9fb; opacity: .88; }
+
+  .row-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+  }
+  .title {
+    font-weight: 600;
+    font-size: 13.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: #f6f7f9;
+    color: var(--ink);
+    flex: none;
+    white-space: nowrap;
+  }
+  .badge.open-badge {
+    background: var(--open-soft);
+    border-color: #a7d7b4;
+    color: var(--open);
+    font-weight: 600;
+  }
+  .badge.unscoped { color: var(--muted); }
+  .keep-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent);
+    flex: none;
+  }
+  .time {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .row-sub {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .preview {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sid {
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: #8b949e;
+    margin-right: 6px;
+  }
+  .card-actions {
+    display: flex;
+    gap: 4px;
+    flex: none;
+    opacity: 0;
+    transition: opacity 80ms;
+  }
+  .card:hover .card-actions,
+  .card.selected .card-actions,
+  .card.has-inline .card-actions { opacity: 1; }
+
+  .act {
+    font: 500 11px -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .act:hover { color: var(--ink); border-color: #9aa3b0; background: #f3f5f8; }
+  .act.kept { color: var(--accent); border-color: #8ebfb0; background: var(--accent-soft); }
+  .act.danger:hover { color: var(--danger); border-color: #f1b5b0; background: var(--danger-soft); }
+
+  .inline-rename {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+  }
+  .inline-rename input {
+    flex: 1;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid #8ebfb0;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    outline: none;
+  }
+
+  .inline-cull {
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--danger-soft);
+    border: 1px solid #f1b5b0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--danger);
+  }
+  .inline-cull-btns { display: flex; gap: 6px; justify-content: flex-end; }
+
+  .empty {
+    text-align: center;
+    padding: 36px 16px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 11px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+  }
+  footer code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="head-title">
+      <h1>Sessions</h1>
+      <p id="summary">Loading…</p>
+    </div>
+    <div class="head-actions">
+      <button id="btn-new" class="btn" type="button">+ New</button>
+      <button id="btn-scoped" class="btn primary" type="button">+ Scoped…</button>
+    </div>
+  </header>
+
+  <div id="search-wrap">
+    <input id="search" type="search" placeholder="Filter by label, scope, session ID, or open tab…" autocomplete="off" spellcheck="false">
+  </div>
+
+  <div id="banner" role="alert"></div>
+  <div id="list"></div>
+
+  <footer>
+    <span><code>↑↓</code> select · <code>Enter</code> open/focus · <code>Esc</code> close</span>
+    <span id="match-count"></span>
+  </footer>
+
+<script>
+  const searchEl = document.getElementById('search');
+  const listEl = document.getElementById('list');
+  const summaryEl = document.getElementById('summary');
+  const bannerEl = document.getElementById('banner');
+  const matchCountEl = document.getElementById('match-count');
+
+  let allSessions = [];
+  let showCulled = false;
+  let selectedName = null;
+  let renamingName = null;
+  let cullingState = null; // { name, error?, canForce?, busy? }
+  let busyCloseName = null;
+
+  function showError(msg) {
+    if (!msg) { bannerEl.textContent = ''; bannerEl.classList.remove('visible'); return; }
+    bannerEl.textContent = msg;
+    bannerEl.classList.add('visible');
+  }
+
+  function matchesQuery(s, q) {
+    if (!q || !q.trim()) return true;
+    const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const parts = [s.name || '', s.label || '', s.scope || 'unscoped', s.state || '', s.keep ? 'keep' : ''];
+    for (const t of (s.tabs || [])) {
+      if (t.title) parts.push(t.title);
+      if (t.url) parts.push(t.url);
+      if (t.host) parts.push(t.host);
+    }
+    const hay = parts.join('\n').toLowerCase();
+    return tokens.every((tok) => hay.includes(tok));
+  }
+
+  function getVisibleOrder() {
+    const q = searchEl.value.trim();
+    const matched = allSessions.filter((s) => matchesQuery(s, q));
+    const open = matched.filter((s) => s.state === 'open');
+    const parked = matched.filter((s) => s.state === 'dehydrated');
+    const culled = matched.filter((s) => s.state === 'culled');
+    const culledVisible = showCulled || (q.length > 0 && culled.length > 0);
+    const flat = [...open, ...parked, ...(culledVisible ? culled : [])];
+    return { open, parked, culled, culledVisible, flat };
+  }
+
+  function renderSummary() {
+    const nOpen = allSessions.filter((s) => s.state === 'open').length;
+    const nParked = allSessions.filter((s) => s.state === 'dehydrated').length;
+    const nCulled = allSessions.filter((s) => s.state === 'culled').length;
+    const parts = [];
+    if (nOpen) parts.push(nOpen + ' open');
+    parts.push(nParked + ' parked');
+    if (nCulled) parts.push(nCulled + ' culled');
+    summaryEl.textContent = parts.join(' · ');
+  }
+
+  function makeShieldSvg() {
+    const span = document.createElement('span');
+    span.className = 'keep-icon';
+    span.title = 'Protected from cull (keep)';
+    span.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l5 2v4.3c0 3.3-2.1 5.7-5 6.7-2.9-1-5-3.4-5-6.7V3.5l5-2z"/></svg>';
+    return span;
+  }
+
+  function renderCard(s) {
+    const isRenaming = renamingName === s.name;
+    const isCulling = cullingState && cullingState.name === s.name;
+    const card = document.createElement('div');
+    card.className = 'card'
+      + (s.state === 'open' ? ' is-open' : '')
+      + (s.state === 'culled' ? ' is-culled' : '')
+      + (selectedName === s.name ? ' selected' : '')
+      + (isRenaming || isCulling ? ' has-inline' : '');
+    card.dataset.session = s.name;
+
+    card.addEventListener('click', () => {
+      if (isRenaming || isCulling) return;
+      window.terrarium.open(s.name);
+    });
+
+    const top = document.createElement('div');
+    top.className = 'row-top';
+
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = s.scopeColor || '#6b7280';
+    top.appendChild(dot);
+
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = s.label || s.name;
+    top.appendChild(title);
+
+    if (s.state === 'open') {
+      const ob = document.createElement('span');
+      ob.className = 'badge open-badge';
+      ob.textContent = 'Open';
+      top.appendChild(ob);
+    }
+
+    const sb = document.createElement('span');
+    sb.className = 'badge' + (s.scope ? '' : ' unscoped');
+    sb.textContent = s.scope || 'Unscoped';
+    top.appendChild(sb);
+
+    if (s.keep) top.appendChild(makeShieldSvg());
+
+    if (s.relativeTime) {
+      const tm = document.createElement('span');
+      tm.className = 'time';
+      tm.textContent = s.relativeTime;
+      if (s.lastActivityAt) tm.title = s.lastActivityAt;
+      top.appendChild(tm);
+    }
+    card.appendChild(top);
+
+    const sub = document.createElement('div');
+    sub.className = 'row-sub';
+
+    const prev = document.createElement('div');
+    prev.className = 'preview';
+    if (s.label) {
+      const sid = document.createElement('span');
+      sid.className = 'sid';
+      sid.textContent = s.name;
+      prev.appendChild(sid);
+    }
+    const tabWord = s.tabCount === 1 ? '1 tab' : s.tabCount + ' tabs';
+    const previewText = s.tabPreview
+      ? s.tabPreview + ' (' + tabWord + ')'
+      : (s.tabCount ? tabWord : 'No tabs');
+    prev.appendChild(document.createTextNode(previewText));
+    prev.title = (s.tabs || []).map((t) => t.title + (t.url ? ' — ' + t.url : '')).join('\n') || previewText;
+    sub.appendChild(prev);
+
+    const acts = document.createElement('div');
+    acts.className = 'card-actions';
+
+    if (s.state === 'open') {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'act';
+      closeBtn.textContent = busyCloseName === s.name ? 'Closing…' : 'Close';
+      closeBtn.disabled = busyCloseName === s.name;
+      closeBtn.title = 'Close and park this session';
+      closeBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        busyCloseName = s.name;
+        showError(null);
+        render();
+        const res = await window.terrarium.closeSession(s.name);
+        busyCloseName = null;
+        if (res.sessions) allSessions = res.sessions;
+        if (!res.ok) showError(res.error || 'Failed to close session');
+        render();
+      });
+      acts.appendChild(closeBtn);
+    } else {
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'act';
+      renBtn.textContent = 'Rename';
+      renBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cullingState = null;
+        renamingName = s.name;
+        selectedName = s.name;
+        showError(null);
+        render();
+      });
+      acts.appendChild(renBtn);
+
+      if (s.state === 'dehydrated') {
+        const keepBtn = document.createElement('button');
+        keepBtn.type = 'button';
+        keepBtn.className = 'act' + (s.keep ? ' kept' : '');
+        keepBtn.textContent = s.keep ? 'Kept' : 'Keep';
+        keepBtn.title = s.keep ? 'Protected from cull — click to unprotect' : 'Protect from expired-session culls';
+        keepBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          showError(null);
+          const res = await window.terrarium.toggleKeep(s.name);
+          if (res.sessions) allSessions = res.sessions;
+          if (!res.ok) showError(res.error);
+          render();
+        });
+        acts.appendChild(keepBtn);
+
+        const cullBtn = document.createElement('button');
+        cullBtn.type = 'button';
+        cullBtn.className = 'act danger';
+        cullBtn.textContent = 'Cull';
+        cullBtn.title = 'Remove profile & cookies (keeps saved tab URLs)';
+        cullBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          renamingName = null;
+          cullingState = { name: s.name, error: null, canForce: false, busy: false };
+          selectedName = s.name;
+          showError(null);
+          render();
+        });
+        acts.appendChild(cullBtn);
+      }
+    }
+
+    sub.appendChild(acts);
+    card.appendChild(sub);
+
+    if (isRenaming) {
+      const form = document.createElement('div');
+      form.className = 'inline-rename';
+      form.addEventListener('click', (e) => e.stopPropagation());
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.maxLength = 120;
+      inp.value = s.label || '';
+      inp.placeholder = 'Session label (blank clears)';
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn primary';
+      saveBtn.textContent = 'Save';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = 'Cancel';
+
+      const commit = async () => {
+        const val = inp.value;
+        renamingName = null;
+        const res = await window.terrarium.rename(s.name, val);
+        if (res.sessions) allSessions = res.sessions;
+        if (!res.ok) showError(res.error);
+        render();
+        searchEl.focus();
+      };
+      const cancel = () => { renamingName = null; render(); searchEl.focus(); };
+
+      saveBtn.addEventListener('click', commit);
+      cancelBtn.addEventListener('click', cancel);
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+      });
+      form.append(inp, saveBtn, cancelBtn);
+      card.appendChild(form);
+      setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    }
+
+    if (isCulling) {
+      const box = document.createElement('div');
+      box.className = 'inline-cull';
+      box.addEventListener('click', (e) => e.stopPropagation());
+      const msg = document.createElement('div');
+      msg.textContent = cullingState.error
+        ? cullingState.error
+        : ('Cull ' + (s.label || s.name) + '? Removes profile, cookies & local custody (keeps ' + tabWord + ' URL list).');
+      box.appendChild(msg);
+
+      const btns = document.createElement('div');
+      btns.className = 'inline-cull-btns';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.disabled = !!cullingState.busy;
+      cancelBtn.addEventListener('click', () => { cullingState = null; render(); });
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn danger';
+      confirmBtn.disabled = !!cullingState.busy;
+      confirmBtn.textContent = cullingState.busy
+        ? 'Culling…'
+        : (cullingState.canForce ? 'Force cull' : 'Confirm cull');
+      confirmBtn.addEventListener('click', async () => {
+        const force = !!cullingState.canForce;
+        cullingState = { ...cullingState, busy: true };
+        render();
+        const res = await window.terrarium.cull(s.name, force);
+        if (res.sessions) allSessions = res.sessions;
+        if (res.ok) {
+          cullingState = null;
+        } else {
+          cullingState = {
+            name: s.name,
+            error: res.error || 'Cull refused',
+            canForce: !!res.canForce,
+            busy: false,
+          };
+        }
+        render();
+      });
+
+      btns.append(cancelBtn, confirmBtn);
+      box.appendChild(btns);
+      card.appendChild(box);
+    }
+
+    return card;
+  }
+
+  function render() {
+    renderSummary();
+    const { open, parked, culled, culledVisible, flat } = getVisibleOrder();
+    if (!flat.some((s) => s.name === selectedName)) {
+      selectedName = flat.length ? flat[0].name : null;
+    }
+
+    listEl.textContent = '';
+
+    const addSection = (heading, items) => {
+      if (!items.length) return;
+      const sec = document.createElement('div');
+      sec.className = 'section';
+      const h = document.createElement('div');
+      h.className = 'section-head';
+      h.textContent = heading + ' (' + items.length + ')';
+      sec.appendChild(h);
+      for (const s of items) sec.appendChild(renderCard(s));
+      listEl.appendChild(sec);
+    };
+
+    addSection('Open', open);
+    addSection('Parked', parked);
+
+    if (culled.length) {
+      const sec = document.createElement('div');
+      sec.className = 'section';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'culled-toggle';
+      toggle.id = 'culled-toggle';
+      toggle.textContent = (culledVisible ? '▾ Hide culled (' : '▸ Show culled (') + culled.length + ')';
+      toggle.addEventListener('click', () => {
+        showCulled = !culledVisible;
+        render();
+      });
+      sec.appendChild(toggle);
+      if (culledVisible) {
+        for (const s of culled) sec.appendChild(renderCard(s));
+      }
+      listEl.appendChild(sec);
+    }
+
+    if (!open.length && !parked.length && !culled.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = searchEl.value.trim()
+        ? 'No sessions match "' + searchEl.value.trim() + '".'
+        : 'No sessions yet — click "+ New" or "+ Scoped…" to begin.';
+      listEl.appendChild(empty);
+    }
+
+    const q = searchEl.value.trim();
+    matchCountEl.textContent = q ? (flat.length + ' match' + (flat.length === 1 ? '' : 'es')) : '';
+  }
+
+  function moveSelection(delta) {
+    const { flat } = getVisibleOrder();
+    if (!flat.length) return;
+    const idx = flat.findIndex((s) => s.name === selectedName);
+    const next = idx < 0 ? 0 : (idx + delta + flat.length) % flat.length;
+    selectedName = flat[next].name;
+    render();
+    const el = listEl.querySelector('.card.selected');
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  searchEl.addEventListener('input', () => render());
+
+  document.getElementById('btn-new').addEventListener('click', () => window.terrarium.newSession(false));
+  document.getElementById('btn-scoped').addEventListener('click', () => window.terrarium.newSession(true));
+
+  addEventListener('keydown', (e) => {
+    if (renamingName) return; // inline rename input handles its own Enter/Esc
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (cullingState) { cullingState = null; render(); return; }
+      if (searchEl.value) { searchEl.value = ''; render(); searchEl.focus(); return; }
+      window.terrarium.cancel();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveSelection(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveSelection(-1);
+    } else if (e.key === 'Enter' && selectedName && !cullingState) {
+      if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;
+      e.preventDefault();
+      window.terrarium.open(selectedName);
+    }
+  });
+
+  (async () => {
+    const data = await window.terrarium.list();
+    allSessions = (data && data.sessions) || [];
+    render();
+    searchEl.focus();
+  })();
+</script>
+</body>
+</html>

@@ -107,7 +107,7 @@ test('buildSessionMenuSpec: reflects label, scope, tab count, keep checkbox, and
   assert.ok(!closeItem.label.includes('&'), 'no unescaped & mnemonic in native menu label');
   const ids = spec.map((i) => i.id).filter(Boolean);
   assert.deepEqual(ids, [
-    'rename_session', 'toggle_keep', 'copy_id', 'new_session', 'new_scoped_session', 'dehydrate',
+    'rename_session', 'toggle_keep', 'copy_id', 'load_session', 'new_session', 'new_scoped_session', 'dehydrate',
   ]);
   const unscopedSpec = buildSessionMenuSpec({ session: 'default', label: null, scope: null, keep: false }, 1);
   assert.equal(unscopedSpec[1].label, 'Scope: Unscoped · 1 tab');

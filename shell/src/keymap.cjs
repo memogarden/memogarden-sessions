@@ -16,6 +16,7 @@ const DEFAULT_KEYMAP = {
   reload: ['F5', 'CmdOrCtrl+R'],
   hard_reload: ['CmdOrCtrl+Shift+R', 'CmdOrCtrl+F5'],
   new_session: ['CmdOrCtrl+N'],  // Chrome's new-window = a new SESSION here
+  switch_session: ['CmdOrCtrl+Shift+O'], // open the standalone Session Manager
   new_tab: ['CmdOrCtrl+T'],
   close_tab: ['CmdOrCtrl+W'],
   reopen_closed: ['CmdOrCtrl+Shift+T'],
@@ -53,7 +54,7 @@ const MENU_SECTIONS = [
   ['sep'],
   ['print', 'save_page', 'fullscreen'],
   ['sep'],
-  ['new_session', 'new_tab', 'close_tab', 'reopen_closed'],
+  ['new_session', 'switch_session', 'new_tab', 'close_tab', 'reopen_closed'],
   ['sep'],
   ['next_tab', 'prev_tab'],
   ['sep'],
@@ -110,7 +111,7 @@ const LABELS = {
   reload: 'Reload', hard_reload: 'Hard reload',
   zoom_in: 'Zoom in', zoom_out: 'Zoom out', zoom_reset: 'Actual size',
   print: 'Print page', save_page: 'Save page to custody', fullscreen: 'Fullscreen',
-  new_session: 'Begin New Session', new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
+  new_session: 'Begin New Session', switch_session: 'Load / Switch Session', new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
   next_tab: 'Next tab', prev_tab: 'Previous tab',
   focus_omnibox: 'Focus omnibox', devtools: 'Page DevTools',
   devtools_console: 'Page DevTools (console)', inspect_element: 'Inspect element',

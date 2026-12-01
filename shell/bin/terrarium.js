@@ -26,6 +26,7 @@ function usage() {
                            presence stays signaled via the compositor)
   close <name>             SIGTERM the shell; waits for graceful save
   list                     sessions in the root
+  sessions                 open the Session Manager window (alias: pick)
   items <name> [--out F]   render the memogarden items this session would drain
   skill                    print the agent-skill template path (install into your harness)
   keymap                   show the effective keyboard map + config path
@@ -650,6 +651,16 @@ const cmds = {
     for (const s of sc.scopes) console.log('  ' + s);
   },
 
+  sessions() {
+    const pickerEntry = path.join(__dirname, '..', 'src', 'sessions-picker.cjs');
+    const electronPath = process.env.TERRARIUM_PICKER_BIN
+      || (() => { try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; } })();
+    const args = [pickerEntry, '--root', ROOT, '--class=terrarium-picker'];
+    const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
+    child.unref();
+    console.log('opening session manager (pid ' + child.pid + ')');
+  },
+
   items(name, rest) {
     if (!name) return usage();
     const d = sdir(name);
@@ -674,6 +685,7 @@ const cmds = {
 // incoming URL). Same code path on purpose: one lifecycle, two names.
 cmds.dehydrate = (name, rest) => cmds.close(name, rest);
 cmds.rehydrate = (name, rest) => cmds.open(name, rest);
+cmds.pick = () => cmds.sessions();
 
 const args = process.argv.slice(2);
 const pos = [];

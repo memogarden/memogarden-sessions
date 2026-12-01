@@ -351,6 +351,7 @@ async function main() {
           log.emit('session_keep_changed', { keep: updated.keep, actor: 'operator' });
         },
         copy_id: () => { try { surface.clipboard.writeText(sessionName); } catch {} },
+        load_session: () => spawnCliDetached(['sessions'], 'session_menu'),
         new_session: () => spawnCliDetached(['begin'], 'session_menu'),
         new_scoped_session: () => spawnCliDetached(['begin', '--pick-scope'], 'session_menu'),
         dehydrate: () => surface.app.quit(),
@@ -438,6 +439,7 @@ async function main() {
     // action, so naming/stamping stays single-sourced. ELECTRON_RUN_AS_NODE
     // runs the electron binary as plain node for the CLI script.
     new_session: () => spawnCliDetached(['begin'], 'ctrl_n'),
+    switch_session: () => spawnCliDetached(['sessions'], 'ctrl_shift_o'),
     close_tab: () => tabs.closeActive(),
     reopen_closed: () => tabs.reopenLastClosed(),
     next_tab: () => tabs.cycle(1),
