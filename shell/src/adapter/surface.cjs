@@ -5,6 +5,7 @@
 // renderer preload (chrome-preload.cjs) is exempt: in a renderer context,
 // require('electron') IS the sanctioned API.
 
+const path = require('path');
 const electron = require('electron');
 const { app, BrowserWindow, WebContentsView, session, ipcMain, Menu } = electron;
 const { plainChromeUa } = require('../ua.cjs');
@@ -79,7 +80,30 @@ module.exports = {
     // gates, not adapters.
     host(opts) {
       const { ElectronChromeExtensions } = require('electron-chrome-extensions');
-      return new ElectronChromeExtensions({ session: opts.session, ...opts.impl });
+      const host = new ElectronChromeExtensions({ session: opts.session, ...opts.impl });
+      // Register AFTER ElectronChromeExtensions's crx-mv2/mv3 preloads so it
+      // runs strictly after chrome is patched and mirrors it onto Chromium's
+      // native globalThis.browser namespace (Electron 42+ / Chromium 148+;
+      // upstream samuelmaddock/electron-browser-shell#189, PR #190).
+      const ses = opts.session;
+      const browserNsPreload = path.join(__dirname, 'extension-browser-ns.preload.cjs');
+      if (ses && 'registerPreloadScript' in ses) {
+        ses.registerPreloadScript({
+          id: 'terrarium-crx-browser-ns-frame',
+          type: 'frame',
+          filePath: browserNsPreload,
+          matches: ['chrome-extension://*/*'],
+        });
+        ses.registerPreloadScript({
+          id: 'terrarium-crx-browser-ns-sw',
+          type: 'service-worker',
+          filePath: browserNsPreload,
+          matches: ['chrome-extension://*/*'],
+        });
+      } else if (ses && typeof ses.setPreloads === 'function' && typeof ses.getPreloads === 'function') {
+        ses.setPreloads([...ses.getPreloads(), browserNsPreload]);
+      }
+      return host;
     },
   },
 

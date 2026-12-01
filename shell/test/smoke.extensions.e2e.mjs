@@ -72,31 +72,43 @@ try {
   // -- 1. registered (defensive read: the retry loop must survive the
   //       boot window, not die on its own first probe)
   let exts = [];
-  for (let i = 0; i < 40 && !exts.length; i++) {
+  for (let i = 0; i < 40 && exts.length < 2; i++) {
     exts = await app.evaluate(() =>
       (globalThis.__terrariumExtensions && globalThis.__terrariumExtensions.loaded) || []);
-    if (!exts.length) await sleep(250);
+    if (exts.length < 2) await sleep(250);
   }
   const fm = exts.find((x) => x.name === 'visit-marker');
-  assert.ok(fm, 'fixture extension loaded: ' + JSON.stringify(exts));
-  console.log('  registered ok:', fm.name, fm.version, fm.id);
+  const mod = exts.find((x) => x.name === 'browser-ns-module');
+  assert.ok(fm, 'visit-marker fixture loaded: ' + JSON.stringify(exts));
+  assert.ok(mod, 'browser-ns-module fixture loaded: ' + JSON.stringify(exts));
+  console.log('  registered ok:', fm.name, fm.id, '+', mod.name, mod.id);
 
-  // -- 2. MV3 service worker RUNNING (registration-completed is not enough;
-  //       getAllRunning shows the worker alive in a renderer)
-  let swScope = null;
-  for (let i = 0; i < 60 && !swScope; i++) {
-    const scopes = await app.evaluate(({ session }) => {
+  // -- 2. MV3 service workers RUNNING (both classic visit-marker AND module
+  //       browser-ns-module which crashes registration if globalThis.browser
+  //       is unshimmed — the exact class of failure 1Password hit on E45)
+  let swScopes = [];
+  for (let i = 0; i < 60 && swScopes.length < 2; i++) {
+    swScopes = await app.evaluate(({ session }) => {
       try {
         return Object.values(session.fromPartition('persist:main').serviceWorkers.getAllRunning())
           .map((info) => info.scope)
           .filter((s) => s && s.startsWith('chrome-extension://'));
       } catch { return []; }
     });
-    if (scopes.length) swScope = scopes[0];
-    else await sleep(250);
+    if (swScopes.length < 2) await sleep(250);
   }
-  assert.ok(swScope, 'MV3 service worker is RUNNING (chrome-extension:// scope)');
-  console.log('  service worker ok:', swScope);
+  assert.ok(swScopes.some((s) => s.includes(fm.id)), 'visit-marker SW RUNNING: ' + JSON.stringify(swScopes));
+  assert.ok(swScopes.some((s) => s.includes(mod.id)), 'browser-ns-module MV3 module SW RUNNING: ' + JSON.stringify(swScopes));
+  console.log('  service workers ok:', swScopes.join(', '));
+
+  // -- 2b. ExtensionStore tracks the shell's window + tab (chrome.windows.getCurrent)
+  const storeCounts = await app.evaluate(() => {
+    const store = globalThis.__terrariumExtensions?.host?.ctx?.store;
+    return store ? { tabs: store.tabs.size, windows: store.windows.size } : null;
+  });
+  assert.ok(storeCounts && storeCounts.tabs >= 1 && storeCounts.windows >= 1,
+    'ExtensionStore tracks window and tab: ' + JSON.stringify(storeCounts));
+  console.log('  tab/window store ok:', storeCounts);
 
   // -- 3. content script injected (DOM marker on the live http page)
   let marker = null;
