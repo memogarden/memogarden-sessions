@@ -453,6 +453,56 @@ bare `begin` (→ triage). Chrome's pick-a-profile dialog, translated:
   paths verified live: card-click, triage-null, Esc-cancel, free-text,
   render.
 
+## Session-management UI batch (2026-12-01, feat/session-pill-label — merge 4e98863)
+
+Operator-driven session-manager design session: "we don't have a UI surface
+for managing sessions." Three slices, all merged to main @ 4e98863 and
+shipped as the sysadmin 0.1.0-18 package batch (installer
+`bin/terrarium-018-install.sh`; shell JS only takes effect on session
+restart — never restart live sessions casually):
+
+- **`manifest.label` / live rename** — the session `name` is immutable
+  (directory, profile path, Core natural key); the human label is a
+  mutable display field. `src/session-meta.cjs` (pure module) centralizes
+  `normalizeLabel`, window-title formatting
+  (`<Tab> — <Label> [<Scope>] · Terrarium`), pill text/tooltip, scope-dot
+  palette, and the native menu template. CLI: `label <name> [TEXT|--clear]`
+  (refuses while open — the shell owns the manifest), `begin --label`,
+  `list` shows scope/keep/label. In-window: Session Pill → native
+  `Menu.popup()` → Rename swaps the omnibox slot into an inline input
+  (the grab-note 76px-chrome pattern; Enter saves live via
+  `rename_session` IPC with atomic manifest write + `session_labeled`
+  event). Root-repo parity: importer `_session_upsert` publishes
+  `manifest.label || name` as the Session entity's label/title (natural
+  key untouched).
+- **Session Pill** (`#session-pill` replaces the inert `#dg` badge) —
+  scope color dot + `scope · label` text + keep shield + caret; click →
+  native menu (info header, Rename, Keep checkbox, Copy session ID,
+  Load/Switch session, New session, New scoped session, Close session).
+  Electron gotcha found live: `&` in a menu label is a MNEMONIC marker —
+  "Dehydrate & close" rendered "Dehydrate  close" (plain "Close session"
+  now; unit test guards against unescaped `&`).
+- **Standalone Session Manager** — `terrarium sessions` (alias `pick`),
+  taskbar desktop action **"Load Session"**, Ctrl+Shift+O
+  (`switch_session` keymap action), Session Pill menu entry.
+  `src/sessions-picker.cjs` + `src/sessions-catalog.cjs` (pure scanner:
+  stale-open PID reconciliation, dehydrated+culled tab previews,
+  Open→Parked→Culled recency sort, multi-token search across
+  label/scope/ID/saved tab titles+URLs). UI: inline Rename/Keep, Close on
+  open sessions, guarded Cull that surfaces the CLI refusal with an
+  explicit Force-cull confirm. + New / + Scoped launch `begin` detached.
+- **Picker class split** — ALL standalone picker windows spawn with
+  `--class=terrarium-picker` (scope picker AND session manager): KWin
+  rules targeting `wmclass=terrarium` (the minimize-on-birth belt) must
+  never hide interactive dialogs. The scope picker also gained an optional
+  **"Session label"** field (choice payload `{scope, label}`; blank label
+  keeps 1-click cards unchanged).
+- **Vocabulary ruling (operator, 12-01)**: a null session scope is
+  **"Unscoped"** (follows scope policy at record time) — NOT "triage"
+  (which is its own Core scope); picker card now reads "Unscoped /
+  follows scope policy". Stale `"Private"` entry removed from the live
+  `scopes.json` (renamed to Personal 2026-11-19 with a clean break).
+
 ## Session lifecycle slice (2026-11-29 late, feat/session-lifecycle)
 
 Session-per-task management, operator-requested ("terrarium: session
