@@ -92,7 +92,7 @@ surface is the complete one).
 | `query` | session tab selector [--limit N] [--attrs a,b] [--html] | no | **Raw-DOM query** — CSS selector → matched elements with their attributes + text. Sees what `snapshot` structurally cannot: `data-*` attributes (WhatsApp Web's per-message `data-id` — the scraper-v2 delta key) and virtualized-list rows. Bounded: ≤500 rows (default 50), 300-char text, 200-char attr values, 2000-char `--html`. A live snapshot ref rides in `ref` when the element has one — click/fill it directly |
 | `wait_for` | session tab --text S \| --text-gone S \| --selector CSS \| --quiet SEC [--timeout N] | no | **Settle before snapshot** — SPAs re-render async after every dispatch; replaces guess-and-re-snapshot loops. Exactly one condition; resolves `{ok, waitedMs}` (expiry: `{ok:false, timedOut}` — re-check with snapshot/query, a timed-out condition may still land later). `--quiet` = no DOM mutations for N s and never settles on live SPAs — prefer `--text`/`--selector` there. Composes: click → wait_for → snapshot |
 | `fill` | session tab ref value | dispatch | set a field via the native value setter (React controlled inputs commit; fires input/change). Allowed on open + agent-held; refused on operator-held |
-| `click` | session tab ref \| sel [--real] | dispatch | click an element (scrolls into view). **Refs dispatch a REAL pointer sequence** (issue #28: trusted mouseMove→mouseDown→mouseUp at the element's center — activates pointer-gated rows like WhatsApp Web chat rows that ignore synthetic `el.click()`); CSS selectors stay synthetic unless `--real`. Results tell the truth: `mode` = `real` \| `synthetic` \| `synthetic-fallback` (auto-fallback when the real path can't deliver), `delivered`/`hit` on real clicks. Works on background (`--background`, never-mapped) sessions too — the shell ships `allow-pre-commit-input` (0.1.0-15, 3fc30d4) because Chromium's paint holding otherwise suppresses input forever on unmapped windows for http(s) tabs; a `synthetic-fallback` result there means an OLD build (<0.1.0-15), not a platform limit |
+| `click` | session tab ref \| sel [--real] | dispatch | click an element (scrolls into view). **Refs dispatch a REAL pointer sequence** (issue #28: trusted mouseMove→mouseDown→mouseUp at the element's center — activates pointer-gated rows like WhatsApp Web chat rows that ignore synthetic `el.click()`); CSS selectors stay synthetic unless `--real`. Results tell the truth: `mode` = `real` \| `synthetic` \| `synthetic-fallback` (auto-fallback when the real path can't deliver), `delivered`/`hit` on real clicks. Works on background (`--background`, never-mapped) sessions too — the shell ships `allow-pre-commit-input` (0.1.0-15, 3fc30d4) because Chromium's paint holding otherwise suppresses input forever on unmapped windows for http(s) tabs; a `synthetic-fallback` result there means an OLD build (<0.1.0-15), not a platform limit. **BUT a real click on a never-mapped window MAPS it** — one operator-visible popup carrying focus, per dispatch (the #27×#28 conflict). Background ticks default to synthetic; opt into `--real` deliberately |
 | `navigate` | session tab url | dispatch | in-place navigation — control persists. Refs die; re-snapshot after |
 | `press_key` | session tab key [modifiers] [target] | dispatch | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
 | `set_files` | session tab paths [target] [index] | dispatch | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
@@ -155,6 +155,38 @@ terrarium cull --expired <days> --yes
   events younger than ~2h (the drain window) unless `--force`, and leaves
   state='culled' + a flat URL list. Rehydrating a culled session opens
   those URLs as fresh tabs.
+
+### Background sessions (`--background`): the never-map contract
+
+`terrarium open <name> --background` (agent-driven unparks — scheduled
+scrapers, unattended flows) boots the shell WITHOUT ever mapping its
+window: no show/showInactive/minimize call, so nothing can appear on
+screen or take focus, on any platform (the alternatives were proven
+broken live: `showInactive()` raises — electron#7259; `minimize()` maps
+a never-shown window — Wayland has no start-minimized state;
+memogarden-sessions#27 has the full research + the FSP levels table).
+Presence = a **Tray (SNI) icon**: the session appears in the Plasma
+system tray, menu → Show; a hidden window has no taskbar entry, so the
+tray is the only presence signal and the one-click reveal.
+
+**Works unmapped**: `snapshot`, `content`, `query`, `wait_for`,
+`screenshot`, synthetic clicks/fills/press_key (pure JS — no compositor
+involvement). `allow-pre-commit-input` (0.1.0-15) keeps input flowing
+past Chromium's paint holding.
+
+**Maps the window (operator-visible)**: real clicks (`--real` on CSS
+targets; refs are real by default) — one popup carrying focus per
+dispatch (#27×#28). Background ticks default to synthetic; opt into
+`--real` only when the operator accepts the visual interruption.
+
+**Host context (this machine)**: KWin FSP=Medium + a minimize-Apply
+window rule on the terrarium class (sysinfo incident
+`2026-12-01-kwin-focus-stealing-prevention.md` has the levels table +
+rule provisioning). Effect: maps land below the active window or
+minimized — contained, not eliminated. Medium's intended cost:
+operator-initiated activations may land as demand-attention flashes
+instead of raises (stale xdg-activation serials) — a taskbar/Overview
+click always recovers.
 
 ## Protocols
 
