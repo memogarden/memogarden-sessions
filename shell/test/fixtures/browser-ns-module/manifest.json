@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "browser-ns-module",
+  "version": "0.1.0",
+  "description": "M8 regression fixture: MV3 module SW asserting browser.* namespace parity with patched chrome.",
+  "permissions": ["tabs"],
+  "background": { "service_worker": "background.mjs", "type": "module" }
+}

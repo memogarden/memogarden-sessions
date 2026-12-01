@@ -274,11 +274,11 @@ class Tabs {
     } catch {}
     this.resolveVisit(t);
     try { this.wcToTab.delete(t.view.webContents.id); } catch {}
+    this.views.delete(id);
+    this.controls.delete(id);
     if (this.ext) { try { this.ext.removeTab(t.view.webContents); } catch {} } // extension tab tracking
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
-    this.views.delete(id);
-    this.controls.delete(id);
     try { if (this.onTabClosed) this.onTabClosed(id); } catch {}
     if (this.activeId === id) {
       const ids = [...this.views.keys()];

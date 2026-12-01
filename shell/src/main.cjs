@@ -207,7 +207,15 @@ async function main() {
     ext: extensions, // tab tracking → chrome.tabs events see our tabs
   });
   extensions.wireTabs(tabs);
-  extensions.init(); // async, best-effort loads (§11 M8 — see extensions.cjs)
+  // best-effort loads (§11 M8 — see extensions.cjs). The catch is
+  // LOAD-BEARING: a failed host init (packaging gap: the shim module
+  // missing from node_modules) used to die as a silent unhandled
+  // rejection — extension hosting off with zero signal (found live on
+  // the 0.1.0-16 install).
+  extensions.init().catch((e) => {
+    console.error('[ext] host init failed: ' + (e && e.message || e));
+    try { log.emit('extension_host_failed', { error: String(e && e.message || e).slice(0, 200) }); } catch {}
+  });
   globalThis.__terrariumTabs = tabs; // test hook (playwright _electron smoke)
   globalThis.__terrariumWin = win;   // second-instance focus target
   globalThis.__terrariumExtensions = extensions; // test hook (extension smoke)

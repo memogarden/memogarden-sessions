@@ -681,22 +681,42 @@ Bitwarden 2026.11.0):**
 - **Bitwarden-class: fully functional SW context** — CDP probe into the
   running worker showed the shim's 23-API namespace (windows WITH
   WINDOW_ID_NONE/-CURRENT, webNavigation, scripting, storage, tabs, …).
-- **1Password: module-service-worker gap (engine-side).** Its background
-  is `"type": "module"` — Electron's service-worker preload injection does
-  not reach module workers, so `chrome.windows` is undefined at its first
-  access (`WINDOW_ID_NONE` RuntimeError) and the SW dies. Same
-  not-polyfillable family as "SW lifecycle itself" (§11). Theoretical
-  mitigation NOT built: harvester-side patch injection (rewrite the
-  harvested background.js to import a prelude defining the missing
-  chrome surfaces) — fragile against 1P's weekly updates; operator call
-  whether to ever chase it.
-- **M8 verdict material (exit criterion = operator verdict on the
-  credential path):** 1Password-as-extension is not viable on Electron 45
-  today (module SW); **Bitwarden is the working in-terrarium path**;
-  1Password stays desktop-app + Firefox, or the harvester-patch seam is
-  accepted as maintenance debt. Toolbar/popup + commands slice next
-  (chrome.action UI) — Bitwarden needs it for vault browsing; inline fill
-  works without it.
+- **1Password SW crash — RESOLVED generically in the shell (2026-12-01,
+  `fix/extension-browser-namespace`).** The earlier "module-SW preload gap"
+  diagnosis was wrong: Electron 45's SW preload *always* ran on 1Password's
+  MV3 module worker and populated all 23 namespaces on `globalThis.chrome`
+  (`chrome.windows.WINDOW_ID_NONE === -1`). The actual root cause was
+  Chromium 148+/Electron 42+'s native `globalThis.browser` namespace
+  (`NativeExtensionBindingsSystem::UpdateBindingsForContext`, graduated
+  unconditionally in Chromium 152+/Electron 44–45), which is a separate
+  object (`browser !== chrome`) carrying only Electron's 14 native APIs.
+  `electron-chrome-extensions@4.10.0` only patches `chrome`, never
+  `browser` (upstream `samuelmaddock/electron-browser-shell#189`, PR
+  `#190`; `nuphos/nuphos#1637`+`#1638`). 1Password's `self.browser ||
+  (self.browser = PQ())` saw native `browser` present, skipped
+  `webextension-polyfill`, and crashed on `browser.windows.WINDOW_ID_NONE`
+  (`background.js:88:546755`).
+  - **Fix (shell-side, generic for all extensions — NO 1P harvest patch
+    needed):** `shell/src/adapter/extension-browser-ns.preload.cjs`
+    registered via `surface.extensions.host()` right after
+    `ElectronChromeExtensions` (both `frame` and `service-worker`, scoped
+    to `chrome-extension://*/*`) aliases `globalThis.browser` to the
+    patched `globalThis.chrome` (idempotent no-op once upstream PR `#190`
+    lands). Also wired `Extensions.{addTab,selectTab,removeTab}` forwarding
+    with re-entrancy guards so `ExtensionStore` tracks the shell's window
+    and tabs (fixing `windows.getCurrent() -> null`).
+  - **Verification:** unit 117/117 + `smoke:extensions` (adds MV3 module
+    regression fixture `shell/test/fixtures/browser-ns-module/`) + main
+    `smoke` green; **3/3 consecutive fresh-session determinism gate**
+    against stock unpatched 1Password 8.12.46.29 + Bitwarden 2026.11.0
+    showed zero 1Password errors, both SWs alive in `getAllRunning()`, and
+    1P `popup/index.html` reading `browser.windows.WINDOW_ID_NONE === -1`
+    and `browser.windows.getCurrent() -> { id, type: "normal" }`.
+  - **Upstream watchlist for later M8 slices:** `electron-browser-shell#181`
+    (`chrome.runtime` identity replacement) and `#185` (nested
+    `chrome-extension://` iframes inside HTTPS pages — relevant when
+    testing inline autofill). Toolbar/popup (`chrome.action`) + `commands`
+    slice next.
 
 ## webNavigation-shape visit enrichment (2026-12-01, feat/nav-lifecycle-enrichment)
 
