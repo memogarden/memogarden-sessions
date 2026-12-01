@@ -79,7 +79,7 @@ carry live in the "Spike mechanics" section below). Verb surface schema:
 [schemas/sessions.yaml](../schemas/sessions.yaml)
 (root repo). Read those before changing anything in `memogarden_sessions/`.
 
-## Verb cluster: #2 query + #4 wait_for + #18 screenshot (+ #3 background-open merge), 2026-11-30 late night (PRs #23–#26 merged to main @ 1a2960a; bridge daemon RESTARTED onto main python — daemon half of all three verbs LIVE; **shell half NOT installed** — sessions opened by 0.1.0-13 answer "unknown verb"; needs 0.1.0-14 rebuild+install, operator tap)
+## Verb cluster: #2 query + #4 wait_for + #18 screenshot (+ #3 background-open merge), 2026-11-30 late night (PRs #23–#26 merged to main @ 1a2960a; bridge daemon RESTARTED onto main python — daemon half of all three verbs LIVE; shell half then NOT installed (0.1.0-13 answered "unknown verb") — RESOLVED: 0.1.0-14 installed same night, and everything since (incl. #28 + paint-holding) ships in the installed 0.1.0-15)
 
 The WhatsApp-ingestion verb queue drained in one session (one squash PR
 per issue, live-verified each in a scratch session):
