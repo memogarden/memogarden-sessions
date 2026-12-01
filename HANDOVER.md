@@ -1,6 +1,6 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
-## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — 6d7724e + the unmapped-window paint-holding fix 3fc30d4; **shell NOT installed** — needs 0.1.0-15 rebuild (BOTH fixes) + operator tap before WhatsApp ticks can use them; python client + daemon need nothing (daemon forwards params generically, untouched))
+## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — 6d7724e + the unmapped-window paint-holding fix 3fc30d4; **INSTALLED AS 0.1.0-15 ~08:46 +08 via sudo-gate** (pkgrel bump in sysadmin, makepkg re-clone, operator tap; package files byte-verified vs main + live-verified UNMAPPED on the installed build: `--real` click delivered+activated, ref click delivered, `press_key` Enter arrives trusted — the v3 hot-copy drift is resolved too); python client + daemon need nothing (daemon forwards params generically, untouched))
 
 The WhatsApp provider's five probe ticks (2026-12-01 night) proved
 synthetic `el.click()` cannot activate pointer-gated rows (WhatsApp Web
