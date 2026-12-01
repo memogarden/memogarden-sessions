@@ -134,6 +134,7 @@ function pickScopeViaGui() {
   // never hide the interactive picker dialog.
   const res = spawnSync(electronPath, [pickerEntry, '--out', choiceFile, '--class=terrarium-picker'], {
     stdio: ['ignore', 'ignore', 'pipe'],
+    env: electronGuiEnv(),
   });
   if (res.error) {
     die('scope picker failed to launch (' + res.error.message + ') — pass --scope SCOPE instead');
@@ -153,6 +154,20 @@ function pickScopeViaGui() {
   const label = typeof choice.label === 'string' ? normalizeLabel(choice.label) : null;
   return { scope: choice.scope, label };
 }
+// GUI-spawn env: the CLI itself often runs under ELECTRON_RUN_AS_NODE=1
+// (the shell's Ctrl+N / Session Pill menu and the Session Manager spawn the
+// CLI via the electron binary as plain node). The electron binary inherits
+// the calling env, so without stripping the flag here the "GUI" child also
+// boots as plain node, tries to execute the app DIRECTORY as a script, and
+// dies instantly-silently (stdio: 'ignore') — found live 2026-12-01 when
+// the Session Manager's open/New/Scoped buttons and the Session Pill's
+// New/Load menu items did nothing on 0.1.0-18. Taskbar actions and terminal
+// `terrarium` calls were unaffected (plain-node wrapper, clean env).
+function electronGuiEnv() {
+  const { ELECTRON_RUN_AS_NODE: _strip, ...env } = process.env;
+  return env;
+}
+
 // Agent-facing begin summary: everything the memogarden CLI linkage needs.
 function beginSummary(name, m) {
   return {
@@ -534,7 +549,11 @@ const cmds = {
     const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=terrarium'];
     if (background) args.push('--mg-background');
     if (restArr[0]) args.push('--mg-url', restArr[0]);
-    const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
+    const child = spawn(electronPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      env: electronGuiEnv(),
+    });
     child.unref();
     say((forwarding ? 'forwarded to ' : 'opening ') + name
       + (forwarding ? '' : ' (pid ' + child.pid + ')'));
@@ -656,7 +675,11 @@ const cmds = {
     const electronPath = process.env.TERRARIUM_PICKER_BIN
       || (() => { try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; } })();
     const args = [pickerEntry, '--root', ROOT, '--class=terrarium-picker'];
-    const child = spawn(electronPath, args, { detached: true, stdio: 'ignore' });
+    const child = spawn(electronPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      env: electronGuiEnv(),
+    });
     child.unref();
     console.log('opening session manager (pid ' + child.pid + ')');
   },
