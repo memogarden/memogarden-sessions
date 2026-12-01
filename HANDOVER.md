@@ -48,7 +48,7 @@ mechanism: **Chromium paint holding** — navigations suppress input
 produces no compositor frame, so http(s) navigations stay pre-commit
 FOREVER (file:// skips paint holding — which is why local probes
 delivered and http tabs dropped; the same mechanism electron#35155
-traced to CL 3212624). Fix: **`allow-pre-commit-input`** (3fc30d4),
+traced to CL 3212624). Full evidence matrix + eliminated-causes list + upstream filing gate: **issue #29**; standalone probe pack at `spike/paint-holding-probe/`. Fix: **`allow-pre-commit-input`** (3fc30d4),
 the WebDriver/Playwright-standard switch, appended before app ready.
 Unmapped matrix on the patched shell, gate page over http: `--real`
 click delivered + activated (send-input leg), ref default-real
