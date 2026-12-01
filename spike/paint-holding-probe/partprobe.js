@@ -1,5 +1,6 @@
 const { app, BrowserWindow, WebContentsView } = require('electron');
-app.setPath('userData', '/tmp/mg-input-probe/profile');
+const PROBE_DIR = __dirname;
+app.setPath('userData', require('path').join(PROBE_DIR, 'profile'));
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 800, height: 600 });
   const view = new WebContentsView({ webPreferences: { partition: 'persist:probe' } });

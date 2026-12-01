@@ -3,7 +3,7 @@ const { app, BrowserWindow } = require('electron');
 app.whenReady().then(() => {
   const win = new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { backgroundThrottling: false } });
   const wc = win.webContents;
-  const page = 'file:///tmp/mg-input-probe/page.html';
+  const page = 'file:///' + require('path').join(__dirname, 'page.html');
   wc.loadURL(page).then(() => {
     setTimeout(() => {
       wc.sendInputEvent({ type: 'keyDown', keyCode: 'a' });

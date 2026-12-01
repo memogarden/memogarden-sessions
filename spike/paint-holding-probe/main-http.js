@@ -5,7 +5,8 @@ const { app, BrowserWindow, WebContentsView } = require('electron');
 
 const URL_ = 'http://127.0.0.1:18743/page.html';
 
-app.setPath('userData', '/tmp/mg-input-probe/profile');
+const PROBE_DIR = __dirname;
+app.setPath('userData', require('path').join(PROBE_DIR, 'profile'));
 app.whenReady().then(async () => {
   const out = {};
   // H1: window's own webContents
@@ -39,7 +40,7 @@ app.whenReady().then(async () => {
     out.h2_view = await wc.executeJavaScript('({k: window.__k||0, p: window.__p||0, vis: document.visibilityState})');
     win.destroy();
   }
-  require('fs').writeFileSync('/tmp/mg-input-probe/result.json', JSON.stringify(out));
+  require('fs').writeFileSync(require('path').join(PROBE_DIR, 'result.json'), JSON.stringify(out));
 console.log('PROBE-HTTP:', JSON.stringify(out));
   app.exit(0);
 });

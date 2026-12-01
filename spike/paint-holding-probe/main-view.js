@@ -6,7 +6,7 @@ app.whenReady().then(() => {
   win.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 800, height: 600 });
   const wc = view.webContents;
-  wc.loadURL('file:///tmp/mg-input-probe/page.html').then(() => {
+  wc.loadURL('file:///' + require('path').join(__dirname, 'page.html')).then(() => {
     setTimeout(() => {
       wc.sendInputEvent({ type: 'keyDown', keyCode: 'a' });
       wc.sendInputEvent({ type: 'keyUp', keyCode: 'a' });
