@@ -830,6 +830,39 @@ class Tabs {
     return res;
   }
 
+  /** Pure-JS scroll for containers (virtualized SPAs like WhatsApp's
+   *  #pane-side where rows use CSS transform: translateY and ignore
+   *  scrollIntoView / PageDown). Never involves the compositor — safe in
+   *  --background sessions without mapping the window. */
+  static buildScrollJs(selector, { top, by } = {}) {
+    const selExpr = selector
+      ? `document.querySelector(${JSON.stringify(String(selector))})`
+      : '(document.scrollingElement || document.documentElement)';
+    const topExpr = Number.isFinite(top) ? String(Number(top)) : 'null';
+    const byExpr = Number.isFinite(by) ? String(Number(by)) : 'null';
+    return `(() => {
+      const el = ${selExpr};
+      if (!el) return (${Tabs.MISS_JS})(${JSON.stringify(String(selector || ''))});
+      const topVal = ${topExpr};
+      const byVal = ${byExpr};
+      if (topVal !== null) el.scrollTop = topVal;
+      else if (byVal !== null) el.scrollTop += byVal;
+      return {
+        ok: true,
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+    })()`;
+  }
+
+  async scroll(tab, selector, opts = {}) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    const sel = selector ? this.resolveRef(selector) : null;
+    return t.view.webContents.executeJavaScript(Tabs.buildScrollJs(sel, opts));
+  }
+
   /** Real-input click (issue #28). Sequence: in-page probe (resolve,
    *  scroll, rect) → trusted pointer delivery through a two-leg cascade
    *  (sendInputEvent → CDP Input.dispatchMouseEvent), each leg GRADED by

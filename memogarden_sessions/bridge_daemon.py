@@ -87,7 +87,7 @@ def holder_name(meta: dict) -> str:
     return "open"
 
 
-DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files",
+DISPATCH_VERBS = {"fill", "click", "scroll", "navigate", "press_key", "set_files",
                   "annotate_next_download"}
 
 
@@ -289,7 +289,7 @@ class BridgeConnection:
     # timeouts are per-verb, not one-size
     VERB_TIMEOUTS = {
         "snapshot": 10.0, "content": 10.0, "query": 10.0,
-        "fill": 10.0, "click": 10.0,
+        "fill": 10.0, "click": 10.0, "scroll": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
         "annotate_next_download": 5.0,
