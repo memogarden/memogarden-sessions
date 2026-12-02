@@ -255,9 +255,13 @@ async function main() {
     },
     // mirror capture completion to the daemon → near-instant drain trigger
     (frame) => bridge.broadcast(frame),
-    // feed the download pane's tracker (UI only — events contract unchanged)
+    // feed the download pane's tracker (UI only — events contract unchanged);
+    // a download STARTING auto-opens the pane (UX ruling 2026-12-02)
     {
-      onStart: (e) => tracker.begin(e),
+      onStart: (e) => {
+        tracker.begin(e);
+        pane.autoOpen();
+      },
       onProgress: (e) => tracker.progress(e),
       onDone: (e) => tracker.done(e),
       onFailed: (e) => tracker.failed(e),
@@ -284,8 +288,9 @@ async function main() {
       try { win.webContents.send('chrome:downloads', snap); } catch {}
       pane.push(snap);
       // dev/verify: post-download captures — pane rows + toolbar badge on
-      // disk for headless inspection (TERRARIUM_PANE_AUTO_OPEN=1 only)
-      if (process.env.TERRARIUM_PANE_AUTO_OPEN === '1' && pane.view && pane.visible) {
+      // disk for headless inspection (TERRARIUM_PANE_DEBUG=1 only; decoupled
+      // from AUTO_OPEN so the auto-close rule can be observed cleanly)
+      if (process.env.TERRARIUM_PANE_DEBUG === '1' && pane.view && pane.visible) {
         try {
           const p = await pane.view.webContents.capturePage();
           fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), p.toPNG());

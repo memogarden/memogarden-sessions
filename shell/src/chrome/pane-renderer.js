@@ -41,6 +41,21 @@ function rowHtml(r) {
 
 function render(s) {
   document.getElementById('scope').textContent = s.scopeLabel || 'Triage';
+  // thin progress strip: visible while downloads are in flight; determinate
+  // when totals are known, indeterminate animation otherwise
+  const bar = document.getElementById('dlbar');
+  const act = s.active || [];
+  if (act.length) {
+    bar.hidden = false;
+    if (s.badge && s.badge.pct != null) {
+      bar.classList.remove('indeterminate');
+      bar.firstElementChild.style.width = Math.min(100, s.badge.pct) + '%';
+    } else {
+      bar.classList.add('indeterminate');
+    }
+  } else {
+    bar.hidden = true;
+  }
   const rows = document.getElementById('rows');
   const items = [].concat(s.active || []).concat(s.completed || []);
   if (!items.length) {

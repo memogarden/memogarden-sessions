@@ -9,10 +9,24 @@
   body {
     margin: 0; font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
     overflow: hidden; height: 100vh; display: flex; flex-direction: column;
+    position: relative;
     background: #fff; color: #22272e; user-select: none;
     border: 1px solid #d3d8df; border-radius: 10px;
     box-shadow: 0 4px 16px rgba(34, 39, 46, 0.12);
   }
+  /* thin download-progress strip across the pane's top edge (accent;
+     indeterminate animation when totals are unknown) */
+  #dlbar {
+    position: absolute; top: 0; left: 0; height: 3px; width: 100%;
+    pointer-events: none; z-index: 5;
+  }
+  #dlbar[hidden] { display: none; }
+  #dlbar i {
+    display: block; height: 100%; width: 0%;
+    background: #2b6e5a; transition: width .2s;
+  }
+  #dlbar.indeterminate i { width: 40% !important; animation: dslide 1.1s infinite linear; }
+  @keyframes dslide { from { margin-left: -40%; } to { margin-left: 100%; } }
   header {
     display: flex; align-items: center; gap: 6px;
     padding: 9px 12px 8px;
@@ -53,6 +67,7 @@
 </style>
 </head>
 <body>
+  <div id="dlbar" hidden><i></i></div>
   <header>
     <b>Downloads</b><span class="scope" id="scope">Triage</span>
     <button id="close" title="Close">✕</button>
