@@ -33,10 +33,17 @@ import sys
 import time
 from pathlib import Path
 
+from memogarden_sessions.trigger import maybe_trigger_after_close
+
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
 DAEMON_SOCK = ROOT / "daemon.sock"
 PID_FILE = ROOT / "daemon.pid"
+
+# Debounce windows for the drain trigger (seconds): a burst of downloads
+# collapses into one POST; a session close triggers sooner.
+DRAIN_TRIGGER_DELAY_DOWNLOAD = 5.0
+DRAIN_TRIGGER_DELAY_CLOSE = 2.0
 
 OPEN, OPERATOR, AGENT = "open", "operator", "agent"
 
@@ -272,6 +279,10 @@ class BridgeConnection:
         self._pending.clear()
         if self.daemon is not None:
             self.daemon._fail_session_waiters(self.session, "bridge connection lost")
+            # Shell gone = close/crash: staged captures should drain now
+            # (presence-as-queue makes a drain of a live session harmless
+            # too, so a transient bridge loss costs nothing).
+            self.daemon._schedule_drain_trigger(self.session, DRAIN_TRIGGER_DELAY_CLOSE)
 
     # per-verb budgets (seconds) — trusted typing later runs longer, so
     # timeouts are per-verb, not one-size
@@ -290,7 +301,14 @@ class BridgeConnection:
     def _handle_event(self, frame: dict) -> None:
         """Shell-pushed events: tab lifecycle + control mirror sync."""
         ev = frame.get("event")
-        if ev == "tab_closed":
+        if ev == "download_captured":
+            # custody.cjs mirrors capture completion (minimal frame): ask
+            # Core to run the sessions provider NOW instead of waiting for
+            # the heartbeat (RFC-013 register D-2, reconnected 2026-12-02 —
+            # it had only ever been wired into the retired Playwright daemon).
+            if self.daemon is not None:
+                self.daemon._schedule_drain_trigger(self.session, DRAIN_TRIGGER_DELAY_DOWNLOAD)
+        elif ev == "tab_closed":
             self.arbiter.drop_tab(self.session, frame.get("tab"))
             if self.daemon is not None:
                 self.daemon._resolve_waiter(
@@ -342,6 +360,7 @@ class BridgeDaemon:
         self.arbiter = Arbiter()
         self.bridges: dict[str, BridgeConnection] = {}
         self._waiters: dict[tuple[str, int], asyncio.Future] = {}
+        self._drain_timers: dict[str, asyncio.TimerHandle] = {}
         self.arbiter.bind(self._emit_fact)
 
     def bridge_for(self, session: str) -> BridgeConnection:
@@ -355,6 +374,29 @@ class BridgeDaemon:
                 "emit-fact", {"event": event, "fields": fields}, timeout=5.0)
         except Exception as e:
             print(f"[bridge-daemon] fact emission failed ({session}/{event}): {e}",
+                  file=sys.stderr, flush=True)
+
+    # ---- near-instant drain trigger (trigger.py D-2, reconnected) ----
+
+    def _schedule_drain_trigger(self, session: str, delay: float) -> None:
+        """Debounced fire-and-forget: ask Core to run the sessions provider
+        for sessions with staged captures. Failures never surface to the
+        caller (INV-4 — the heartbeat is the fallback drain path)."""
+        old = self._drain_timers.pop(session, None)
+        if old is not None:
+            old.cancel()
+
+        def _fire() -> None:
+            self._drain_timers.pop(session, None)
+            asyncio.ensure_future(self._drain_trigger(session))
+
+        self._drain_timers[session] = asyncio.get_running_loop().call_later(delay, _fire)
+
+    async def _drain_trigger(self, session: str) -> None:
+        try:
+            await maybe_trigger_after_close(ROOT, [session])
+        except Exception as e:
+            print(f"[bridge-daemon] drain trigger failed ({session}): {e}",
                   file=sys.stderr, flush=True)
 
     async def handle(self, req: dict) -> dict:
