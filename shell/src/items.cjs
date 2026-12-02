@@ -125,7 +125,7 @@ function renderItems(sessionDir, sessionName, machine) {
       // drain parity (2026-12-02): forward the custody provenance fields
       // when present — same key list as importer._fact.
       for (const k of ['url_chain', 'mime', 'etag', 'initiator_origin',
-                       'page_url', 'page_title', 'tab']) {
+                       'page_url', 'page_title', 'tab', 'annotations']) {
         const v = ev && ev[k];
         if (v !== undefined && v !== null) meta[k] = v;
       }

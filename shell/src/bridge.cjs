@@ -16,6 +16,7 @@ const fs = require('fs');
 const net = require('net');
 const { applyVerb, canDispatch, holderName, initialMeta } = require('./control.cjs');
 const { toURL } = require('./urlnorm.cjs');
+const custody = require('./custody.cjs'); // annotate_next_download slot
 
 // Timeouts are per-verb and page-bound verbs race the clock (a hung
 // renderer must never wedge the bridge; a late result is discarded —
@@ -221,6 +222,20 @@ class Bridge {
           session: this.sessionName, machine: this.machine,
         });
         return { ok: true };
+      }
+      case 'annotate_next_download': {
+        // Pre-arm download context (whatsapp-attachment slice): the agent
+        // arms wa_chat_jid/wa_message_id BEFORE clicking a message's
+        // download button; custody consumes the slot on the tab's next
+        // download and stamps download_captured.annotations (drain
+        // forwards into File.metadata). Dispatch-gated like input verbs:
+        // refused on operator-held tabs.
+        this.gate(params.tab);
+        const ok = custody.setPendingAnnotation(params.tab, params.annotations);
+        if (!ok) {
+          throw new Error('annotate_next_download needs an integer tab and a JSON-object annotations payload');
+        }
+        return { ok: true, tab: params.tab };
       }
       case 'emit-fact': {
         const { event, fields = {} } = params;

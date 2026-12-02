@@ -243,10 +243,17 @@ async function main() {
     path.join(sessionDir, 'downloads'),
     log,
     // capture-time attribution: an agent-held tab downloading is an
-    // agent download; open/operator tabs are the operator's
+    // agent download; open/operator tabs are the operator's. Resolved by
+    // scanning tabs.views for the downloading webContents — the old
+    // tabs.wcToTab map was removed by the WebFrameMain refactor (f9852cf)
+    // and this resolver silently degraded to operator/null on EVERY
+    // download since (issue #31, found live 2026-12-02).
     (wc) => {
       try {
-        const t = tabs.wcToTab.get(wc.id);
+        let t = null;
+        for (const tab of tabs.views.values()) {
+          if (tab.view && tab.view.webContents.id === wc.id) { t = tab; break; }
+        }
         return {
           actor: t && tabs.controlOf(t.id) === 'agent' ? 'agent' : 'operator',
           tab: t ? t.id : null,
