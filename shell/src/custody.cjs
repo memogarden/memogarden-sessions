@@ -2,14 +2,29 @@
 // Native custody capture (architecture §2): downloads land in the session's
 // own dir — no Downloads dir exists at all. Event fields mirror
 // governed._save_download (ingestion register C1) so the drain folds
-// provenance into File metadata identically. Additions over the
-// daemon's record (sha256, mime, url_chain) are flagged for slice-2
-// evaluation; they are invisible to the current drain (download_captured
-// is EVENTS_SKIP and only named fields feed File metadata).
+// provenance into File metadata identically.
+//
+// 2026-12-02 seam hardening:
+// - Downloads stage as `<final>.part` and are atomically renamed into
+//   place on completion. The drain runs against LIVE sessions
+//   (presence-as-queue) and only skips `.crdownload/.part/.tmp` — without
+//   staging, a drain tick during an in-flight download would ingest
+//   truncated bytes under the final name, miss the provenance event, and
+//   could unlink the file out from under Chromium.
+// - Stale `.part` leftovers from a crashed shell are swept on attach so
+//   they can neither drain (the partial-suffix skip protects them) nor
+//   collide with a future download of the same name.
+// - Actor is resolved per-download from the downloading tab's control
+//   state (agent-held tab → 'agent') instead of the hardcoded 'operator'.
+// - Provenance: page context (URL/title), initiator origin (Electron docs
+//   recommend it over the URL for attribution — blob: URLs resolve to the
+//   embedding origin), and the tab id — all additive to the event.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { nowIso } = require('./events.cjs');
+
+const PART_EXT = '.part';
 
 const MIME = {
   '.pdf': 'application/pdf',
@@ -52,24 +67,41 @@ function safeName(name) {
 }
 
 function uniqueTarget(dir, name) {
+  // A final name whose .part staging file already exists counts as
+  // occupied too — two rapid same-name downloads must never share a .part.
   let p = path.join(dir, name);
-  if (!fs.existsSync(p)) return p;
+  if (!fs.existsSync(p) && !fs.existsSync(p + PART_EXT)) return p;
   const ext = path.extname(name);
   const stem = path.basename(name, ext);
   for (let i = 1; i < 1000; i++) {
     p = path.join(dir, stem + ' (' + i + ')' + ext);
-    if (!fs.existsSync(p)) return p;
+    if (!fs.existsSync(p) && !fs.existsSync(p + PART_EXT)) return p;
   }
   return path.join(dir, stem + '-' + Date.now() + ext);
 }
 
-/** Wire will-download on a partition session to custody capture. */
-function attach(partitionSession, downloadsDir, log, actor) {
+/** Wire will-download on a partition session to custody capture.
+ *  resolveCtx(webContents) → {actor: 'agent'|'operator', tab: id|null}
+ *  (capture-time control state); broadcast(frame), when given, mirrors
+ *  capture completion to the bridge daemon (it schedules the near-instant
+ *  drain trigger). */
+function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast) {
   fs.mkdirSync(downloadsDir, { recursive: true });
-  partitionSession.on('will-download', (event, item) => {
+  sweepStaleParts(downloadsDir);
+  partitionSession.on('will-download', (event, item, webContents) => {
+    let actor = 'operator';
+    let tab = null;
+    if (typeof resolveCtx === 'function') {
+      try {
+        const ctx = resolveCtx(webContents) || {};
+        actor = ctx.actor || 'operator';
+        tab = ctx.tab === undefined ? null : ctx.tab;
+      } catch { actor = 'operator'; }
+    }
     const suggested = safeName(item.getFilename());
     const target = uniqueTarget(downloadsDir, suggested);
-    item.setSavePath(target);
+    const staged = target + PART_EXT;
+    item.setSavePath(staged);
     let url = null;
     try { url = item.getURL(); } catch {}
     let urlChain = [];
@@ -78,35 +110,69 @@ function attach(partitionSession, downloadsDir, log, actor) {
     try { mime = item.getMimeType() || null; } catch {}
     let etag = null;
     try { etag = item.getETag() || null; } catch {}
+    let initiatorOrigin = null;
+    try { initiatorOrigin = item.getInitiatorOrigin() || null; } catch {}
+    let pageUrl = null;
+    let pageTitle = null;
+    try {
+      pageUrl = webContents ? webContents.getURL() : null;
+      pageTitle = webContents ? webContents.getTitle() : null;
+    } catch {}
 
     item.once('done', async (_e, state) => {
       if (state !== 'completed') {
         // cancelled/interrupted: remove the partial so the staged dir
-        // never drains junk (the importer's partial-suffix skip cannot
-        // cover an Electron direct-save).
-        try { fs.rmSync(target, { force: true }); } catch {}
+        // never drains junk and the final name frees up for a retry
+        // (the importer's partial-suffix skip cannot cover an Electron
+        // direct-save; the .part suffix CAN).
+        try { fs.rmSync(staged, { force: true }); } catch {}
         log.emit('download_failed', { actor, url, filename: suggested, state });
         return;
       }
+      // Atomic promote: the drain scans for the FINAL name, so the file
+      // only becomes drainable once it is complete and renamed. Re-unique
+      // if a retry claimed the name between will-download and done.
+      let final = target;
+      if (fs.existsSync(final)) final = uniqueTarget(downloadsDir, suggested);
+      try { fs.renameSync(staged, final); } catch {}
       let size = null;
       let sha = null;
-      try { size = fs.statSync(target).size; sha = await sha256File(target); } catch {}
+      try { size = fs.statSync(final).size; sha = await sha256File(final); } catch {}
       log.emit('download_captured', {
         actor,
-        filename: path.basename(target),
+        filename: path.basename(final),
         url,
         size,
-        content_type: guessMime(path.basename(target)), // daemon parity: guessed from filename
-        mime,                                            // slice-2 candidate: engine-reported
-        url_chain: urlChain.length > 1 ? urlChain : undefined, // slice-2 candidate
-        etag: etag || undefined,
-        sha256: sha,                                     // slice-2 candidate
+        content_type: guessMime(path.basename(final)), // daemon parity: guessed from filename
+        mime,                                            // engine-reported (drain forwards)
+        url_chain: urlChain.length > 1 ? urlChain : undefined, // drain forwards
+        etag: etag || undefined,                         // drain forwards
+        initiator_origin: initiatorOrigin || undefined,  // attribution: blob: URLs
+        page_url: pageUrl || undefined,                  // host page at click time
+        page_title: pageTitle || undefined,
+        tab: tab ?? undefined,
+        sha256: sha,                                     // drain forwards
         captured_at: nowIso(),
         session: log.session,
         machine: log.machine,
       });
+      if (typeof broadcast === 'function') {
+        try { broadcast({ type: 'event', event: 'download_captured' }); } catch {}
+      }
     });
   });
 }
 
-module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget };
+/** Remove crashed-shell leftovers: a `.part` can never drain (partial-
+ *  suffix skip) and would collide with a retry of the same filename. */
+function sweepStaleParts(downloadsDir) {
+  try {
+    for (const entry of fs.readdirSync(downloadsDir)) {
+      if (entry.endsWith(PART_EXT)) {
+        try { fs.rmSync(path.join(downloadsDir, entry), { force: true }); } catch {}
+      }
+    }
+  } catch {}
+}
+
+module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget, sweepStaleParts };
