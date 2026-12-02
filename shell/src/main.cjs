@@ -13,6 +13,8 @@ const surface = require('./adapter/surface.cjs');
 const { EventLog, nowIso } = require('./events.cjs');
 const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
+const { createTracker } = require('./downloads.cjs');
+const { DownloadPane } = require('./pane.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
 const { Bridge } = require('./bridge.cjs');
@@ -252,8 +254,38 @@ async function main() {
       } catch { return { actor: 'operator', tab: null }; }
     },
     // mirror capture completion to the daemon → near-instant drain trigger
-    (frame) => bridge.broadcast(frame)
+    (frame) => bridge.broadcast(frame),
+    // feed the download pane's tracker (UI only — events contract unchanged)
+    {
+      onStart: (e) => tracker.begin(e),
+      onProgress: (e) => tracker.progress(e),
+      onDone: (e) => tracker.done(e),
+      onFailed: (e) => tracker.failed(e),
+    }
   );
+
+  // Download pane (downloads slice): shell-side visibility for captures —
+  // in-flight progress, captured→scope states, same-session re-download
+  // marking. Cross-session sha256 lookup lands later (API endpoint + key
+  // lane). Badge rides chrome:downloads; pane is a shield-family overlay.
+  const tracker = createTracker({
+    sessionDir,
+    scopeRef: sessionMeta.scope,
+    onChanged: () => pushDownloads(),
+  });
+  const pane = new DownloadPane({ surface, win });
+  tabs.onLayout = () => pane.syncBounds();
+  let dlPushTimer = null;
+  function pushDownloads() {
+    if (dlPushTimer) return; // coalesce progress bursts (~5 Hz ticks)
+    dlPushTimer = setTimeout(() => {
+      dlPushTimer = null;
+      const snap = tracker.snapshot();
+      try { win.webContents.send('chrome:downloads', snap); } catch {}
+      pane.push(snap);
+    }, 120);
+  }
+  pushDownloads();
 
   // Issue #3 Rank 1 (research 2026-12-01): background boots never map the
   // window — the Tray (SNI) icon IS the presence signal and the one-click
@@ -388,6 +420,16 @@ async function main() {
       const updated = updateManifestMeta({ label: args && args.label });
       log.emit('session_labeled', { label: updated.label, actor: 'operator' });
       return { ok: true, label: updated.label };
+    }
+    // Download pane (downloads slice): toolbar toggle + pane's close button.
+    if (action === 'toggle_downloads') {
+      pane.toggle();
+      if (pane.visible) pane.push(tracker.snapshot());
+      return { ok: true, visible: pane.visible };
+    }
+    if (action === 'hide_downloads') {
+      pane.hide();
+      return { ok: true };
     }
     if (action === 'toggle_keep') {
       const next = (args && typeof args.keep === 'boolean') ? args.keep : !sessionMeta.keep;

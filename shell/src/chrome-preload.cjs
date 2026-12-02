@@ -10,5 +10,6 @@ contextBridge.exposeInMainWorld('terrarium', {
   focusOmni: (cb) => ipcRenderer.on('chrome:focus-omni', () => cb()),
   grabNote: (cb) => ipcRenderer.on('chrome:grab-note', (_e, id) => cb(id)),
   renameSession: (cb) => ipcRenderer.on('chrome:rename-session', (_e, data) => cb(data)),
+  downloads: (cb) => ipcRenderer.on('chrome:downloads', (_e, d) => cb(d)),
   invoke: (action, args) => ipcRenderer.invoke('chrome:invoke', action, args),
 });

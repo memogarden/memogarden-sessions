@@ -65,6 +65,25 @@ module.exports = {
       v.setBackgroundColor('#00000000'); // page stays visible under the veil
       return v;
     },
+    /**
+     * Download pane overlay (downloads slice): same recipe as the shield —
+     * in-window WebContentsView above the page, isolated non-persistent
+     * partition, transparent background — plus its own sandboxed preload
+     * (ipcRenderer bridge for the pane renderer).
+     */
+    createPane(preloadPath) {
+      const v = new WebContentsView({
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          partition: 'downloads-pane', // local file only; isolated
+          preload: preloadPath,
+        },
+      });
+      v.setBackgroundColor('#00000000');
+      return v;
+    },
   },
 
   session: {

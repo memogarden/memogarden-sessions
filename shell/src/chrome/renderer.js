@@ -253,6 +253,20 @@ document.getElementById('back').onclick = () => window.terrarium.invoke('back', 
 document.getElementById('fwd').onclick = () => window.terrarium.invoke('forward', {});
 document.getElementById('reload').onclick = () => window.terrarium.invoke('reload', {});
 
+// Downloads button (downloads slice): toggle the pane; badge reflects the
+// tracker push on chrome:downloads (active count + mean progress).
+const dlEl = document.getElementById('downloads');
+const dlBadge = document.getElementById('dl-badge');
+dlEl.onclick = () => window.terrarium.invoke('toggle_downloads', {});
+window.terrarium.downloads((d) => {
+  const n = (d && d.badge && d.badge.active) || 0;
+  dlEl.classList.toggle('has-active', n > 0);
+  dlBadge.textContent = n > 99 ? '99+' : String(n);
+  dlEl.title = n > 0
+    ? 'Downloads — ' + n + ' in progress (captured to MemoGarden)'
+    : 'Downloads (captured to MemoGarden)';
+});
+
 omni.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     let input = omni.value.trim();
