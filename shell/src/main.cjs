@@ -102,7 +102,11 @@ function reveal(win, focus = true) {
   // one-click reveal. Operator-initiated second-instance forwards keep
   // reveal() focused (the handler below).
   try {
-    if (focus) { win.show(); win.focus(); }
+    if (focus) {
+      if (globalThis.__terrariumTabs) globalThis.__terrariumTabs.promoteOnscreen();
+      win.show();
+      win.focus();
+    }
   } catch {}
 }
 
@@ -207,6 +211,7 @@ async function main() {
     downloadsDir: path.join(sessionDir, 'downloads'),
     screenshotsDir: path.join(sessionDir, 'screenshots'), // screenshot verb (#18) default target
     ext: extensions, // tab tracking → chrome.tabs events see our tabs
+    backgroundOpen,
   });
   extensions.wireTabs(tabs);
   // best-effort loads (§11 M8 — see extensions.cjs). The catch is

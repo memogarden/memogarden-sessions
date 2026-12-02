@@ -36,15 +36,21 @@ module.exports = {
   },
 
   view: {
-    create(partition) {
-      return new WebContentsView({
+    create(partition, opts = {}) {
+      const v = new WebContentsView({
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
           partition,
+          ...(opts.backgroundThrottling === false ? { backgroundThrottling: false } : {}),
+          ...(opts.offscreen ? { offscreen: true } : {}),
         },
       });
+      if (opts.offscreen && typeof v.webContents.setFrameRate === 'function') {
+        v.webContents.setFrameRate(30);
+      }
+      return v;
     },
     /**
      * Fencing shield over agent-held tabs (ISSUES.md #1): transparent view
