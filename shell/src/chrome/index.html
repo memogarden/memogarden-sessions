@@ -69,6 +69,17 @@
     width: 30px; height: 28px; border-radius: 6px; cursor: pointer;
   }
   #toolbar button:hover { background: #eef1f4; color: var(--ink); }
+  /* Downloads button (downloads slice): badge dot counts active downloads. */
+  #downloads { position: relative; }
+  #downloads .dl-badge {
+    position: absolute; top: -2px; right: -3px;
+    min-width: 15px; height: 14px; padding: 0 4px;
+    border-radius: 8px; background: #4a7dbe; color: #fff;
+    font-size: 10px; line-height: 14px; font-weight: 600;
+    display: none;
+  }
+  #downloads.has-active .dl-badge { display: block; }
+  #downloads.has-captured { color: #2e7d32; }
   #omni {
     flex: 1;
     height: 28px;
@@ -157,6 +168,7 @@
     <button id="fwd" title="Forward">→</button>
     <button id="reload" title="Reload (Ctrl+R)">⟳</button>
     <input id="omni" placeholder="Search or enter address" spellcheck="false" autocomplete="off">
+    <button id="downloads" title="Downloads (captured to MemoGarden)">⤓<span class="dl-badge" id="dl-badge"></span></button>
     <button id="session-pill" type="button" title="Session actions">
       <span class="pill-dot"></span>
       <span class="pill-text">Terrarium</span>

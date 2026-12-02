@@ -23,6 +23,7 @@ class FakeItem {
   getFilename() { return this._name; }
   setSavePath(p) { this.savePath = p; }
   once(_ev, cb) { this._doneCbs.push(cb); }
+  on(_ev, cb) { this._updatedCb = cb; } // mirrors DownloadItem 'updated'
   async done(state = 'completed') {
     if (state === 'completed' && this.savePath && !fs.existsSync(this.savePath)) {
       fs.writeFileSync(this.savePath, this._body || 'body');
@@ -123,4 +124,49 @@ test('attach sweeps stale crashed-shell .part leftovers', () => {
 test('safeName passthrough still holds', () => {
   assert.equal(safeName('../../etc/passwd'), 'passwd');
   assert.equal(safeName(''), 'download');
+});
+
+test('custody hooks feed the pane tracker: start, progress, done, failed', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  const seen = { start: [], progress: [], done: [], failed: [] };
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 2 }), null, {
+    onStart: (e) => seen.start.push(e),
+    onProgress: (e) => seen.progress.push(e),
+    onDone: (e) => seen.done.push(e),
+    onFailed: (e) => seen.failed.push(e),
+  });
+
+  // FakeItem grows an `on` capture for the throttled 'updated' handler
+  const item = new FakeItem('pane.pdf');
+  item.on = (_ev, cb) => { item._updatedCb = cb; };
+  sess.willDownload(item, { getURL: () => 'https://x/pane.pdf', getTitle: () => 't' });
+
+  assert.equal(seen.start.length, 1, 'onStart at will-download');
+  assert.equal(seen.start[0].filename, 'pane.pdf');
+  const id = seen.start[0].id;
+  assert.match(id, /^[0-9a-f-]{36}$/, 'download id is a uuid');
+
+  item.getReceivedBytes = () => 400;
+  item.getTotalBytes = () => 800;
+  item._updatedCb(); // first tick fires (throttle window empty)
+  assert.equal(seen.progress.length, 1);
+  assert.deepEqual(seen.progress[0], { id, received: 400, total: 800 });
+  item._updatedCb(); // inside the 200ms throttle window → suppressed
+  assert.equal(seen.progress.length, 1);
+
+  await item.done('completed');
+  assert.equal(seen.done.length, 1);
+  assert.equal(seen.done[0].id, id);
+  assert.equal(seen.done[0].filename, 'pane.pdf');
+  assert.equal(seen.done[0].actor, 'agent');
+  assert.match(seen.done[0].sha256, /^[0-9a-f]{64}$/);
+
+  // failed path
+  const item2 = new FakeItem('bad.zip');
+  sess.willDownload(item2, { getURL: () => 'https://x/bad.zip', getTitle: () => '' });
+  await item2.done('cancelled');
+  assert.equal(seen.failed.length, 1);
+  assert.equal(seen.failed[0].state, 'cancelled');
 });

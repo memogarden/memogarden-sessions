@@ -13,6 +13,8 @@ const surface = require('./adapter/surface.cjs');
 const { EventLog, nowIso } = require('./events.cjs');
 const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
+const { createTracker } = require('./downloads.cjs');
+const { DownloadPane } = require('./pane.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
 const { Bridge } = require('./bridge.cjs');
@@ -252,8 +254,109 @@ async function main() {
       } catch { return { actor: 'operator', tab: null }; }
     },
     // mirror capture completion to the daemon → near-instant drain trigger
-    (frame) => bridge.broadcast(frame)
+    (frame) => bridge.broadcast(frame),
+    // feed the download pane's tracker (UI only — events contract unchanged);
+    // a download STARTING auto-opens the pane (UX ruling 2026-12-02)
+    {
+      onStart: (e) => {
+        tracker.begin(e);
+        pane.autoOpen();
+      },
+      onProgress: (e) => tracker.progress(e),
+      onDone: (e) => tracker.done(e),
+      onFailed: (e) => tracker.failed(e),
+    }
   );
+
+  // Download pane (downloads slice): shell-side visibility for captures —
+  // in-flight progress, captured→scope states, same-session re-download
+  // marking. Cross-session sha256 lookup lands later (API endpoint + key
+  // lane). Badge rides chrome:downloads; pane is a shield-family overlay.
+  const tracker = createTracker({
+    sessionDir,
+    scopeRef: sessionMeta.scope,
+    onChanged: () => pushDownloads(),
+  });
+  const pane = new DownloadPane({ surface, win, log });
+  tabs.onLayout = () => pane.syncBounds();
+  let dlPushTimer = null;
+  function pushDownloads() {
+    if (dlPushTimer) return; // coalesce progress bursts (~5 Hz ticks)
+    dlPushTimer = setTimeout(async () => {
+      dlPushTimer = null;
+      const snap = tracker.snapshot();
+      try { win.webContents.send('chrome:downloads', snap); } catch {}
+      pane.push(snap);
+      // dev/verify: post-download captures — pane rows + toolbar badge on
+      // disk for headless inspection (TERRARIUM_PANE_DEBUG=1 only; decoupled
+      // from AUTO_OPEN so the auto-close rule can be observed cleanly)
+      if (process.env.TERRARIUM_PANE_DEBUG === '1' && pane.view && pane.visible) {
+        try {
+          const p = await pane.view.webContents.capturePage();
+          fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), p.toPNG());
+          const c = await win.webContents.capturePage();
+          fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), c.toPNG());
+          const dom = await win.webContents.executeJavaScript(
+            '(document.getElementById("downloads")||{}).className + "|" + ((document.getElementById("dl-badge")||{}).textContent || "")', true);
+          // strip DOM truth (the capturePage frame can lag the renderer on
+          // minimized windows — computed width is the honest signal)
+          let stripDom = null;
+          try {
+            stripDom = await pane.view.webContents.executeJavaScript(
+              '(() => { const b = document.getElementById("dlbar"); const f = b.firstElementChild;'
+              + ' return b.hidden + "|" + f.style.width + "|" + getComputedStyle(f).width; })()', true);
+          } catch {}
+          log.emit('pane_debug', { badgeDom: String(dom), stripDom: String(stripDom) });
+        } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
+      }
+    }, 120);
+  }
+  pushDownloads();
+  // Renderer errors are facts too: the chrome UI and the pane renderer die
+  // silently otherwise (found live 2026-12-02 — the lookover operator saw
+  // a dead ⤓ button; without this the cause is unobservable).
+  try {
+    win.webContents.on('console-message', (_e, level, message, line, source) => {
+      if (level >= 3) { // error
+        try { log.emit('renderer_console', { surface: 'chrome', message: String(message).slice(0, 300), source: String(source).slice(0, 120), line }); } catch {}
+      }
+    });
+  } catch {}
+  // dev/verify hook: open the pane at boot (TERRARIUM_PANE_AUTO_OPEN=1)
+  // and dump offscreen captures + a preload-API probe into the session dir,
+  // so pane rendering is verifiable without a human at the window.
+  if (process.env.TERRARIUM_PANE_AUTO_OPEN === '1') {
+    setTimeout(async () => {
+      pane.show();
+      try {
+        setTimeout(async () => {
+          try {
+            const img = await pane.view.webContents.capturePage();
+            fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), img.toPNG());
+          } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
+          try {
+            const c = await win.webContents.capturePage();
+            fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), c.toPNG());
+          } catch (e) { log.emit('pane_error', { where: 'chrome-capture', message: String(e) }); }
+          // mid-countdown capture: the strip depletes over ~3s; grab it
+          // halfway so headless verification sees the bar mid-depletion
+          setTimeout(async () => {
+            try {
+              if (pane.visible && pane.view) {
+                const m = await pane.view.webContents.capturePage();
+                fs.writeFileSync(path.join(sessionDir, 'pane-debug2.png'), m.toPNG());
+              }
+            } catch (e) { log.emit('pane_error', { where: 'capture2', message: String(e) }); }
+          }, 1500);
+          try {
+            const api = await win.webContents.executeJavaScript(
+              'typeof window.terrarium !== "undefined" ? typeof window.terrarium.downloads : "no-terrarium"', true);
+            log.emit('pane_debug', { downloadsApi: String(api) });
+          } catch (e) { log.emit('pane_error', { where: 'probe', message: String(e) }); }
+        }, 800);
+      } catch (e) { log.emit('pane_error', { where: 'autoopen', message: String(e) }); }
+    }, 1200);
+  }
 
   // Issue #3 Rank 1 (research 2026-12-01): background boots never map the
   // window — the Tray (SNI) icon IS the presence signal and the one-click
@@ -388,6 +491,16 @@ async function main() {
       const updated = updateManifestMeta({ label: args && args.label });
       log.emit('session_labeled', { label: updated.label, actor: 'operator' });
       return { ok: true, label: updated.label };
+    }
+    // Download pane (downloads slice): toolbar toggle + pane's close button.
+    if (action === 'toggle_downloads') {
+      pane.toggle();
+      if (pane.visible) pane.push(tracker.snapshot());
+      return { ok: true, visible: pane.visible };
+    }
+    if (action === 'hide_downloads') {
+      pane.hide();
+      return { ok: true };
     }
     if (action === 'toggle_keep') {
       const next = (args && typeof args.keep === 'boolean') ? args.keep : !sessionMeta.keep;

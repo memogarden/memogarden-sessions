@@ -1187,6 +1187,7 @@ class Tabs {
     const pageBounds = { x: 0, y: HEADER_H, width: b.width, height: Math.max(0, b.height - HEADER_H) };
     t.view.setBounds(pageBounds);
     if (this.shield) this.shield.setBounds(pageBounds); // track the page under it
+    if (this.onLayout) { try { this.onLayout(pageBounds); } catch {} } // overlays (download pane)
   }
 
   serialize() {

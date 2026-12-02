@@ -84,8 +84,10 @@ function uniqueTarget(dir, name) {
  *  resolveCtx(webContents) → {actor: 'agent'|'operator', tab: id|null}
  *  (capture-time control state); broadcast(frame), when given, mirrors
  *  capture completion to the bridge daemon (it schedules the near-instant
- *  drain trigger). */
-function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast) {
+ *  drain trigger); hooks.on* (onStart/onProgress/onDone/onFailed), when
+ *  given, feed the download pane's tracker (UI only — the events.jsonl
+ *  contract is unchanged). */
+function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hooks) {
   fs.mkdirSync(downloadsDir, { recursive: true });
   sweepStaleParts(downloadsDir);
   partitionSession.on('will-download', (event, item, webContents) => {
@@ -118,6 +120,29 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast) {
       pageUrl = webContents ? webContents.getURL() : null;
       pageTitle = webContents ? webContents.getTitle() : null;
     } catch {}
+    // Diagnostic for the #31 attribution miss: the raw webContents id the
+    // download fired on — compare against tabs.wcToTab keys to see whether
+    // downloads attach to the tab's view or a transient webContents.
+    let wcId = null;
+    try { wcId = webContents ? webContents.id : null; } catch {}
+    const id = crypto.randomUUID();
+    if (hooks && typeof hooks.onStart === 'function') {
+      try { hooks.onStart({ id, filename: suggested, url }); } catch {}
+    }
+    // Pane progress: 'updated' fires on every chunk; throttle to ~5 Hz.
+    if (typeof item.on === 'function') {
+      let lastTick = 0;
+      item.on('updated', () => {
+        const now = Date.now();
+        if (now - lastTick < 200) return;
+        lastTick = now;
+        if (hooks && typeof hooks.onProgress === 'function') {
+          try {
+            hooks.onProgress({ id, received: item.getReceivedBytes(), total: item.getTotalBytes() });
+          } catch {}
+        }
+      });
+    }
 
     item.once('done', async (_e, state) => {
       if (state !== 'completed') {
@@ -126,7 +151,10 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast) {
         // (the importer's partial-suffix skip cannot cover an Electron
         // direct-save; the .part suffix CAN).
         try { fs.rmSync(staged, { force: true }); } catch {}
-        log.emit('download_failed', { actor, url, filename: suggested, state });
+        log.emit('download_failed', { actor, url, filename: suggested, state, wc_id: wcId });
+        if (hooks && typeof hooks.onFailed === 'function') {
+          try { hooks.onFailed({ id, filename: suggested, url, state }); } catch {}
+        }
         return;
       }
       // Atomic promote: the drain scans for the FINAL name, so the file
@@ -152,12 +180,18 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast) {
         page_title: pageTitle || undefined,
         tab: tab ?? undefined,
         sha256: sha,                                     // drain forwards
+        wc_id: wcId,                                    // #31 diagnostic
         captured_at: nowIso(),
         session: log.session,
         machine: log.machine,
       });
       if (typeof broadcast === 'function') {
         try { broadcast({ type: 'event', event: 'download_captured' }); } catch {}
+      }
+      if (hooks && typeof hooks.onDone === 'function') {
+        try {
+          hooks.onDone({ id, filename: path.basename(final), size, sha256: sha, actor, url });
+        } catch {}
       }
     });
   });

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Palette mirrors chrome/index.html (--bar/--line/--ink/--muted/--accent)
+     so the pane reads as part of the shell, not a foreign surface. -->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden; height: 100vh; display: flex; flex-direction: column;
+    position: relative;
+    background: #fff; color: #22272e; user-select: none;
+    border: 1px solid #d3d8df; border-radius: 10px;
+    box-shadow: 0 4px 16px rgba(34, 39, 46, 0.12);
+  }
+  /* thin strip across the pane's top edge = DISMISSAL COUNTDOWN: depletes
+     linearly over the auto-close window (renderer animates width from
+     closeAt; hidden while downloads are in flight or pinned) */
+  #dlbar {
+    position: absolute; top: 0; left: 0; height: 3px; width: 100%;
+    pointer-events: none; z-index: 5;
+  }
+  #dlbar[hidden] { display: none; }
+  #dlbar i {
+    display: block; height: 100%; width: 0%;
+    background: #2b6e5a;
+  }
+  header {
+    display: flex; align-items: center; gap: 6px;
+    padding: 9px 12px 8px;
+    background: #eceff3; border-bottom: 1px solid #d3d8df;
+    border-radius: 9px 9px 0 0;
+  }
+  header b { font-size: 13px; color: #22272e; }
+  header .scope {
+    font-size: 11px; padding: 1px 8px; border-radius: 999px;
+    background: #fff; color: #2b6e5a; border: 1px solid #d3d8df;
+  }
+  header button {
+    margin-left: auto; border: 0; background: none; cursor: pointer;
+    font-size: 13px; color: #6b7280; border-radius: 6px;
+    width: 24px; height: 24px;
+  }
+  header button:hover { background: #dfe3e9; color: #22272e; }
+  #rows { overflow-y: auto; flex: 1; padding: 4px 6px; background: #fff; }
+  .row { padding: 8px 8px; border-radius: 8px; }
+  .row:hover { background: #f6f7f9; }
+  .row + .row { border-top: 1px solid #eceff3; }
+  .row .name { font-weight: 600; word-break: break-all; color: #22272e; }
+  .row .meta { font-size: 11.5px; color: #6b7280; margin-top: 2px; line-height: 1.45; }
+  .row .state-captured { color: #1f6b3a; font-weight: 600; }
+  .row .state-failed { color: #b3261e; font-weight: 600; }
+  .row .dup { color: #9a6b16; }
+  .bar { height: 4px; border-radius: 2px; margin-top: 6px;
+         background: #eceff3; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: #2b6e5a; transition: width .2s; }
+  .bar.indeterminate > i { width: 40% !important; animation: slide 1.1s infinite linear; }
+  @keyframes slide { from { margin-left: -40%; } to { margin-left: 100%; } }
+  footer {
+    padding: 8px 12px; font-size: 11px; color: #6b7280;
+    background: #eceff3; border-top: 1px solid #d3d8df;
+    border-radius: 0 0 9px 9px;
+  }
+  .empty { text-align: center; color: #6b7280; padding: 28px 12px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div id="dlbar" hidden><i></i></div>
+  <header>
+    <b>Downloads</b><span class="scope" id="scope">Triage</span>
+    <button id="close" title="Close">✕</button>
+  </header>
+  <div id="rows"><div class="empty">No downloads yet this session.</div></div>
+  <footer>Downloads are captured to MemoGarden (never ~/Downloads) and drain to triage automatically.</footer>
+  <script src="pane-renderer.js"></script>
+</body>
+</html>
