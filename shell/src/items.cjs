@@ -104,6 +104,31 @@ function renderItems(sessionDir, sessionName, machine) {
       const ev = captures.get(n) || null;
       const captured_at = (ev && ev.captured_at) || isoEpoch(st.mtimeMs / 1000);
       const mime = (ev && ev.content_type) || guessMime(n);
+      const meta = {
+        provider: 'memogarden-sessions',
+        source: 'browser_session',
+        stream,
+        session: sessionName,
+        machine,
+        account: sessionName, // RFC-012 attribution: the session IS the account handle
+        url: (ev && ev.url) || null,
+        // importer reads event.downloaded_by, but the daemon's
+        // _save_download emits actor= — a live field-name mismatch that
+        // stamps every drained File 'unknown'. The proposal
+        // renders the FIXED shape (downloaded_by, actor fallback);
+        // slice 2 ratifies the fix on the drain side.
+        downloaded_by: (ev && ((ev.downloaded_by ?? ev.actor) || 'unknown')) || 'unknown',
+        captured_at,
+        storage_root: DEFAULT_STORE_ROOT,
+        drained_at: null,
+      };
+      // drain parity (2026-12-02): forward the custody provenance fields
+      // when present — same key list as importer._fact.
+      for (const k of ['url_chain', 'mime', 'etag', 'initiator_origin',
+                       'page_url', 'page_title', 'tab']) {
+        const v = ev && ev[k];
+        if (v !== undefined && v !== null) meta[k] = v;
+      }
       out.push({
         proposal: 'fact',
         type: 'File',
@@ -116,24 +141,7 @@ function renderItems(sessionDir, sessionName, machine) {
           title: n, // searchable like other facts (drain parity)
           content_path: relPathInStore(digest, n),
         },
-        metadata: {
-          provider: 'memogarden-sessions',
-          source: 'browser_session',
-          stream,
-          session: sessionName,
-          machine,
-          account: sessionName, // RFC-012 attribution: the session IS the account handle
-          url: (ev && ev.url) || null,
-          // importer reads event.downloaded_by, but the daemon's
-          // _save_download emits actor= — a live field-name mismatch that
-          // stamps every drained File 'unknown'. The proposal
-          // renders the FIXED shape (downloaded_by, actor fallback);
-          // slice 2 ratifies the fix on the drain side.
-          downloaded_by: (ev && ((ev.downloaded_by ?? ev.actor) || 'unknown')) || 'unknown',
-          captured_at,
-          storage_root: DEFAULT_STORE_ROOT,
-          drained_at: null,
-        },
+        metadata: meta,
       });
     }
   }

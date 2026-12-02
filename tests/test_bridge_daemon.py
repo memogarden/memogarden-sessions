@@ -743,3 +743,57 @@ def test_screenshot_is_introspection_routes_on_operator_held(tmp_path):
             await fake.stop()
 
     asyncio.run(main())
+
+
+# ------------------------------------------------- drain trigger (D-2 reconnect)
+
+
+def test_download_captured_schedules_debounced_drain_trigger(tmp_path, monkeypatch):
+    """custody's minimal download_captured broadcast schedules the drain
+    trigger; a burst collapses into ONE POST (debounce)."""
+    import memogarden_sessions.bridge_daemon as bd
+    calls: list = []
+    captured = asyncio.Event()
+
+    async def fake_trigger(root, names):
+        calls.append((root, list(names)))
+        captured.set()
+
+    monkeypatch.setattr(bd, "maybe_trigger_after_close", fake_trigger)
+    monkeypatch.setattr(bd, "DRAIN_TRIGGER_DELAY_DOWNLOAD", 0.05)
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        conn._handle_event({"type": "event", "event": "download_captured"})
+        conn._handle_event({"type": "event", "event": "download_captured"})
+        await asyncio.wait_for(captured.wait(), timeout=2.0)
+        await asyncio.sleep(0.15)  # no second fire
+        assert calls == [(bd.ROOT, ["x"])]
+
+    asyncio.run(main())
+
+
+def test_bridge_loss_schedules_close_drain_trigger(tmp_path, monkeypatch):
+    """Shell gone (close/crash) → the read-loop teardown schedules the
+    drain trigger for that session's staged captures."""
+    import memogarden_sessions.bridge_daemon as bd
+    calls: list = []
+    captured = asyncio.Event()
+
+    async def fake_trigger(root, names):
+        calls.append((root, list(names)))
+        captured.set()
+
+    monkeypatch.setattr(bd, "maybe_trigger_after_close", fake_trigger)
+    monkeypatch.setattr(bd, "DRAIN_TRIGGER_DELAY_CLOSE", 0.05)
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        await conn.ensure()      # connects to the fake shell
+        await conn.close()       # socket EOF → read-loop teardown path
+        await asyncio.wait_for(captured.wait(), timeout=2.0)
+        assert calls[-1][1] == ["x"]
+        await fake.stop()
+
+    asyncio.run(main())

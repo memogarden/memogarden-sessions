@@ -240,7 +240,19 @@ async function main() {
     surface.session.partition('persist:main'),
     path.join(sessionDir, 'downloads'),
     log,
-    'operator'
+    // capture-time attribution: an agent-held tab downloading is an
+    // agent download; open/operator tabs are the operator's
+    (wc) => {
+      try {
+        const t = tabs.wcToTab.get(wc.id);
+        return {
+          actor: t && tabs.controlOf(t.id) === 'agent' ? 'agent' : 'operator',
+          tab: t ? t.id : null,
+        };
+      } catch { return { actor: 'operator', tab: null }; }
+    },
+    // mirror capture completion to the daemon → near-instant drain trigger
+    (frame) => bridge.broadcast(frame)
   );
 
   // Issue #3 Rank 1 (research 2026-12-01): background boots never map the
