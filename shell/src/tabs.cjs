@@ -32,10 +32,11 @@ function missError(miss) {
 }
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, sessionMeta, machine, downloadsDir, screenshotsDir, ext }) {
+  constructor({ win, surface, log, sessionName, sessionMeta, machine, downloadsDir, screenshotsDir, ext, backgroundOpen }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
+    this.backgroundOpen = !!backgroundOpen;
     this.sessionName = sessionName;
     this.sessionMeta = {
       label: normalizeLabel(sessionMeta && sessionMeta.label),
@@ -70,10 +71,14 @@ class Tabs {
     // 2026-12-01; electron-chrome-extensions README also forbids mixing them).
   }
 
-  create(url, restore, actor) {
-    const id = this.nextId++;
-    const view = this.surface.view.create('persist:main');
-    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null };
+  create(url, restore, actor, forcedId) {
+    const id = forcedId != null ? forcedId : this.nextId++;
+    const useOffscreen = this.backgroundOpen && !this._revealed;
+    const view = this.surface.view.create('persist:main', {
+      backgroundThrottling: !this.backgroundOpen,
+      offscreen: useOffscreen,
+    });
+    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen };
     this.views.set(id, t);
     const wc = view.webContents;
 
@@ -301,6 +306,36 @@ class Tabs {
   }
 
   closeActive() { if (this.activeId != null) this.close(this.activeId); }
+
+  /** When a --mg-background session is foregrounded (tray click / second-instance
+   *  focus), swap offscreen WebContentsViews to normal onscreen views preserving
+   *  tab ids, controls, and navigation history on the same persist:main partition. */
+  promoteOnscreen() {
+    if (this._revealed) return;
+    this._revealed = true;
+    const offscreenTabs = [...this.views.values()].filter((t) => t.offscreen);
+    if (!offscreenTabs.length) return;
+    const prevActive = this.activeId;
+    for (const old of offscreenTabs) {
+      let restore = null;
+      let fallbackUrl = old.lastMainUrl || null;
+      try {
+        const nh = old.view.webContents.navigationHistory;
+        const entries = nh.getAllEntries().map((e) => ({ url: e.url, title: e.title || '' }));
+        if (entries.length) restore = { entries, index: nh.getActiveIndex() };
+      } catch {}
+      if (!fallbackUrl) {
+        try { fallbackUrl = old.view.webContents.getURL() || null; } catch {}
+      }
+      this.resolveVisit(old);
+      if (this.ext) { try { this.ext.removeTab(old.view.webContents); } catch {} }
+      try { this.win.contentView.removeChildView(old.view); } catch {}
+      try { old.view.webContents.close(); } catch {}
+      this.views.delete(old.id);
+      this.create(fallbackUrl, restore, null, old.id);
+    }
+    if (prevActive != null && this.views.has(prevActive)) this.activate(prevActive);
+  }
 
   cycle(dir) {
     const ids = [...this.views.keys()];
@@ -847,6 +882,9 @@ class Tabs {
       const byVal = ${byExpr};
       if (topVal !== null) el.scrollTop = topVal;
       else if (byVal !== null) el.scrollTop += byVal;
+      if (typeof el.dispatchEvent === 'function' && typeof Event === 'function') {
+        el.dispatchEvent(new Event('scroll'));
+      }
       return {
         ok: true,
         scrollTop: el.scrollTop,
@@ -860,7 +898,27 @@ class Tabs {
     const t = this.views.get(tab);
     if (!t) throw new Error('no such tab ' + tab);
     const sel = selector ? this.resolveRef(selector) : null;
-    return t.view.webContents.executeJavaScript(Tabs.buildScrollJs(sel, opts));
+    const wc = t.view.webContents;
+    const res = await wc.executeJavaScript(Tabs.buildScrollJs(sel, opts));
+    if (res && res.ok) {
+      // Wait for 2 animation frames (250ms cap) so virtualized list handlers
+      // (rAF / IntersectionObserver, e.g. WhatsApp #pane-side) commit the new
+      // viewport rows before the caller queries the DOM.
+      try {
+        await wc.executeJavaScript(`new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(true); } };
+          const timer = setTimeout(finish, 250);
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); finish(); }));
+          } else {
+            clearTimeout(timer);
+            finish();
+          }
+        })`);
+      } catch {}
+    }
+    return res;
   }
 
   /** Real-input click (issue #28). Sequence: in-page probe (resolve,
