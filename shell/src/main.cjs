@@ -273,19 +273,67 @@ async function main() {
     scopeRef: sessionMeta.scope,
     onChanged: () => pushDownloads(),
   });
-  const pane = new DownloadPane({ surface, win });
+  const pane = new DownloadPane({ surface, win, log });
   tabs.onLayout = () => pane.syncBounds();
   let dlPushTimer = null;
   function pushDownloads() {
     if (dlPushTimer) return; // coalesce progress bursts (~5 Hz ticks)
-    dlPushTimer = setTimeout(() => {
+    dlPushTimer = setTimeout(async () => {
       dlPushTimer = null;
       const snap = tracker.snapshot();
       try { win.webContents.send('chrome:downloads', snap); } catch {}
       pane.push(snap);
+      // dev/verify: post-download captures — pane rows + toolbar badge on
+      // disk for headless inspection (TERRARIUM_PANE_AUTO_OPEN=1 only)
+      if (process.env.TERRARIUM_PANE_AUTO_OPEN === '1' && pane.view && pane.visible) {
+        try {
+          const p = await pane.view.webContents.capturePage();
+          fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), p.toPNG());
+          const c = await win.webContents.capturePage();
+          fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), c.toPNG());
+          const dom = await win.webContents.executeJavaScript(
+            '(document.getElementById("downloads")||{}).className + "|" + ((document.getElementById("dl-badge")||{}).textContent || "")', true);
+          log.emit('pane_debug', { badgeDom: String(dom) });
+        } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
+      }
     }, 120);
   }
   pushDownloads();
+  // Renderer errors are facts too: the chrome UI and the pane renderer die
+  // silently otherwise (found live 2026-12-02 — the lookover operator saw
+  // a dead ⤓ button; without this the cause is unobservable).
+  try {
+    win.webContents.on('console-message', (_e, level, message, line, source) => {
+      if (level >= 3) { // error
+        try { log.emit('renderer_console', { surface: 'chrome', message: String(message).slice(0, 300), source: String(source).slice(0, 120), line }); } catch {}
+      }
+    });
+  } catch {}
+  // dev/verify hook: open the pane at boot (TERRARIUM_PANE_AUTO_OPEN=1)
+  // and dump offscreen captures + a preload-API probe into the session dir,
+  // so pane rendering is verifiable without a human at the window.
+  if (process.env.TERRARIUM_PANE_AUTO_OPEN === '1') {
+    setTimeout(async () => {
+      pane.show();
+      try {
+        setTimeout(async () => {
+          try {
+            const img = await pane.view.webContents.capturePage();
+            fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), img.toPNG());
+          } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
+          try {
+            const chrome = await win.webContents.capturePage();
+            fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), chrome.toPNG());
+          } catch (e) { log.emit('pane_error', { where: 'chrome-capture', message: String(e) }); }
+          try {
+            const api = await win.webContents.executeJavaScript(
+              'typeof window.terrarium !== "undefined" ? typeof window.terrarium.downloads : "no-terrarium"', true);
+            log.emit('pane_debug', { downloadsApi: String(api) });
+          } catch (e) { log.emit('pane_error', { where: 'probe', message: String(e) }); }
+        }, 800);
+      } catch (e) { log.emit('pane_error', { where: 'autoopen', message: String(e) }); }
+    }, 1200);
+  }
 
   // Issue #3 Rank 1 (research 2026-12-01): background boots never map the
   // window — the Tray (SNI) icon IS the presence signal and the one-click

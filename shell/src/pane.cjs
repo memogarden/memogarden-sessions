@@ -13,15 +13,21 @@ const PANE_H = 460;
 const MARGIN = 10;
 
 class DownloadPane {
-  /** deps: {surface, win, downloadsDir, tabs (for layout hook)} */
+  /** deps: {surface, win, log} — log (EventLog) receives pane_toggled /
+   *  pane_error events: UI failures are facts too, never silent. */
   constructor(deps) {
     this.surface = deps.surface;
     this.win = deps.win;
+    this.log = deps.log || null;
     this.view = null;
     this.visible = false;
     this._lastSnapshot = null;
     this._html = path.join(__dirname, 'chrome', 'downloads-pane.html');
     this._preload = path.join(__dirname, 'chrome', 'pane-preload.cjs');
+  }
+
+  _err(where, e) {
+    try { this.log && this.log.emit('pane_error', { where, message: String(e && e.message || e) }); } catch {}
   }
 
   /** Push the latest tracker snapshot to the pane renderer (and remember
@@ -52,17 +58,35 @@ class DownloadPane {
       // re-adds itself topmost, so the pane sits below the fence (fine:
       // agent-held tabs stay fenced over the pane).
       content.addChildView(this.view);
-      this.syncBounds();
+      // visible MUST flip before syncBounds — syncBounds early-returns
+      // while hidden, so the view kept default (zero) bounds and never
+      // painted (found live 2026-12-02: pane_toggled fired, nothing on
+      // screen — the operator's dead-⤓ lookover).
       this.visible = true;
+      this.syncBounds();
       if (this._lastSnapshot) this.push(this._lastSnapshot);
       try { this.view.webContents.focus(); } catch {}
-    } catch {}
+      // pane renderer errors surface as events too (same silent-death class)
+      try {
+        this.view.webContents.on('console-message', (_e, level, message, line, source) => {
+          if (level >= 3) {
+            try { this.log && this.log.emit('renderer_console', { surface: 'pane', message: String(message).slice(0, 300), source: String(source).slice(0, 120), line }); } catch {}
+          }
+        });
+      } catch {}
+      try { this.log && this.log.emit('pane_toggled', { visible: true }); } catch {}
+    } catch (e) {
+      this._err('show', e);
+    }
   }
 
   hide() {
     try {
       if (this.view) this.win.contentView.removeChildView(this.view);
-    } catch {}
+      try { this.log && this.log.emit('pane_toggled', { visible: false }); } catch {}
+    } catch (e) {
+      this._err('hide', e);
+    }
     this.visible = false;
   }
 

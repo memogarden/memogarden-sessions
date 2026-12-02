@@ -254,14 +254,26 @@ document.getElementById('fwd').onclick = () => window.terrarium.invoke('forward'
 document.getElementById('reload').onclick = () => window.terrarium.invoke('reload', {});
 
 // Downloads button (downloads slice): toggle the pane; badge reflects the
-// tracker push on chrome:downloads (active count + mean progress).
+// tracker push on chrome:downloads (active count + mean progress). Instant
+// downloads complete before an active-count badge would ever be seen, so a
+// fresh capture also flashes the glyph green for ~2.5s (lastCapturedAt).
 const dlEl = document.getElementById('downloads');
 const dlBadge = document.getElementById('dl-badge');
+let dlFlashTimer = null;
 dlEl.onclick = () => window.terrarium.invoke('toggle_downloads', {});
 window.terrarium.downloads((d) => {
   const n = (d && d.badge && d.badge.active) || 0;
   dlEl.classList.toggle('has-active', n > 0);
   dlBadge.textContent = n > 99 ? '99+' : String(n);
+  const fresh = d && d.lastCapturedAt && (Date.now() - d.lastCapturedAt) < 2500;
+  dlEl.classList.toggle('has-captured', !!fresh);
+  if (dlFlashTimer) { clearTimeout(dlFlashTimer); dlFlashTimer = null; }
+  if (fresh) {
+    dlFlashTimer = setTimeout(() => {
+      dlFlashTimer = null;
+      dlEl.classList.remove('has-captured');
+    }, 2600);
+  }
   dlEl.title = n > 0
     ? 'Downloads — ' + n + ' in progress (captured to MemoGarden)'
     : 'Downloads (captured to MemoGarden)';

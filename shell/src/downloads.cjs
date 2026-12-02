@@ -129,6 +129,11 @@ function createTracker({ sessionDir, scopeRef = null, onChanged = null }) {
       active,
       completed: completed.slice(0, MAX_COMPLETED),
       badge: { active: active.length, pct },
+      // epoch ms of the most recent completed capture — lets the UI flash a
+      // short "captured" cue; instant downloads finish before the badge's
+      // active count would ever be seen (found live 2026-12-02).
+      lastCapturedAt: (completed[0] && completed[0].state === 'captured'
+        && completed[0].captured_at) || 0,
     };
   }
 
