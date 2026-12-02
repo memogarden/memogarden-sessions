@@ -133,3 +133,33 @@ test('empty session still proposes the entity', () => {
   assert.equal(items[0].proposal, 'entity');
   fs.rmSync(d, { recursive: true, force: true });
 });
+
+test('items mirror forwards custody provenance fields (drain parity)', () => {
+  const { d } = fixture();
+  fs.writeFileSync(path.join(d, 'downloads', 'blob-dl.pdf'), 'BLOB-BYTES');
+  const ev = { ts: 1764312060.0, seq: 5, event: 'download_captured', actor: 'agent',
+    filename: 'blob-dl.pdf', url: 'blob:https://web.whatsapp.com/abc',
+    size: 10, content_type: 'application/pdf', mime: 'application/pdf',
+    url_chain: ['https://a/x', 'https://b/y'], etag: '"e1"',
+    initiator_origin: 'https://web.whatsapp.com',
+    page_url: 'https://web.whatsapp.com/#/chat/6591234567', page_title: 'WhatsApp',
+    tab: 3, captured_at: '2026-11-28T09:07:00+00:00', session: 'finance', machine: 'js-xiaomi' };
+  fs.appendFileSync(path.join(d, 'events.jsonl'), JSON.stringify(ev) + '\n');
+
+  const items = renderItems(d, 'finance', 'js-xiaomi');
+  const att = items.find((x) => x.type === 'File' && x.data.filename === 'blob-dl.pdf');
+  assert.equal(att.metadata.downloaded_by, 'agent'); // actor fallback
+  assert.equal(att.metadata.mime, 'application/pdf');
+  assert.deepEqual(att.metadata.url_chain, ['https://a/x', 'https://b/y']);
+  assert.equal(att.metadata.etag, '"e1"');
+  assert.equal(att.metadata.initiator_origin, 'https://web.whatsapp.com');
+  assert.equal(att.metadata.page_url, 'https://web.whatsapp.com/#/chat/6591234567');
+  assert.equal(att.metadata.page_title, 'WhatsApp');
+  assert.equal(att.metadata.tab, 3);
+
+  // legacy download (daemon-era event fields only): no null stamps
+  const legacy = items.find((x) => x.type === 'File' && x.data.filename === 'statement.pdf');
+  assert.equal(legacy.metadata.initiator_origin, undefined);
+  assert.equal(legacy.metadata.page_url, undefined);
+  assert.equal(legacy.metadata.tab, undefined);
+});
