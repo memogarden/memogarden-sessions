@@ -298,7 +298,15 @@ async function main() {
           fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), c.toPNG());
           const dom = await win.webContents.executeJavaScript(
             '(document.getElementById("downloads")||{}).className + "|" + ((document.getElementById("dl-badge")||{}).textContent || "")', true);
-          log.emit('pane_debug', { badgeDom: String(dom) });
+          // strip DOM truth (the capturePage frame can lag the renderer on
+          // minimized windows — computed width is the honest signal)
+          let stripDom = null;
+          try {
+            stripDom = await pane.view.webContents.executeJavaScript(
+              '(() => { const b = document.getElementById("dlbar"); const f = b.firstElementChild;'
+              + ' return b.hidden + "|" + f.style.width + "|" + getComputedStyle(f).width; })()', true);
+          } catch {}
+          log.emit('pane_debug', { badgeDom: String(dom), stripDom: String(stripDom) });
         } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
       }
     }, 120);
@@ -327,9 +335,19 @@ async function main() {
             fs.writeFileSync(path.join(sessionDir, 'pane-debug.png'), img.toPNG());
           } catch (e) { log.emit('pane_error', { where: 'capture', message: String(e) }); }
           try {
-            const chrome = await win.webContents.capturePage();
-            fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), chrome.toPNG());
+            const c = await win.webContents.capturePage();
+            fs.writeFileSync(path.join(sessionDir, 'chrome-debug.png'), c.toPNG());
           } catch (e) { log.emit('pane_error', { where: 'chrome-capture', message: String(e) }); }
+          // mid-countdown capture: the strip depletes over ~3s; grab it
+          // halfway so headless verification sees the bar mid-depletion
+          setTimeout(async () => {
+            try {
+              if (pane.visible && pane.view) {
+                const m = await pane.view.webContents.capturePage();
+                fs.writeFileSync(path.join(sessionDir, 'pane-debug2.png'), m.toPNG());
+              }
+            } catch (e) { log.emit('pane_error', { where: 'capture2', message: String(e) }); }
+          }, 1500);
           try {
             const api = await win.webContents.executeJavaScript(
               'typeof window.terrarium !== "undefined" ? typeof window.terrarium.downloads : "no-terrarium"', true);

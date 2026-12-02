@@ -14,8 +14,9 @@
     border: 1px solid #d3d8df; border-radius: 10px;
     box-shadow: 0 4px 16px rgba(34, 39, 46, 0.12);
   }
-  /* thin download-progress strip across the pane's top edge (accent;
-     indeterminate animation when totals are unknown) */
+  /* thin strip across the pane's top edge = DISMISSAL COUNTDOWN: depletes
+     linearly over the auto-close window (renderer animates width from
+     closeAt; hidden while downloads are in flight or pinned) */
   #dlbar {
     position: absolute; top: 0; left: 0; height: 3px; width: 100%;
     pointer-events: none; z-index: 5;
@@ -23,10 +24,8 @@
   #dlbar[hidden] { display: none; }
   #dlbar i {
     display: block; height: 100%; width: 0%;
-    background: #2b6e5a; transition: width .2s;
+    background: #2b6e5a;
   }
-  #dlbar.indeterminate i { width: 40% !important; animation: dslide 1.1s infinite linear; }
-  @keyframes dslide { from { margin-left: -40%; } to { margin-left: 100%; } }
   header {
     display: flex; align-items: center; gap: 6px;
     padding: 9px 12px 8px;

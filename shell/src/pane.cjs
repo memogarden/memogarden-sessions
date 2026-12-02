@@ -40,12 +40,14 @@ class DownloadPane {
 
   _cancelClose() {
     if (this._closeTimer) { clearTimeout(this._closeTimer); this._closeTimer = null; }
+    this._closeAt = null;
   }
 
   _scheduleClose() {
     this._cancelClose();
     const elapsed = Date.now() - this._openedAt;
     const wait = Math.max(3000, 3000 - elapsed); // ≥3s total, ≥3s quiet
+    this._closeAt = Date.now() + wait; // renderer counts this down visually
     this._closeTimer = setTimeout(() => {
       this._closeTimer = null;
       if (this.visible && !this.pinned && this._lastActive === 0) this.hide({ auto: true });
@@ -55,20 +57,26 @@ class DownloadPane {
   /** Push the latest tracker snapshot to the pane renderer (and remember
    *  it, so an opened pane paints instantly). Drives the auto-close rule:
    *  while auto-opened, downloads going quiet (badge.active == 0) arms the
-   *  3s close timer; activity cancels it. */
+   *  3s close timer; activity cancels it. The payload carries `closeAt`
+   *  (epoch ms) when a dismissal is armed — the renderer's thin strip
+   *  counts THAT down (operator ruling 2026-12-02: the strip is a
+   *  dismissal countdown, not download progress — rows carry progress). */
   push(snapshot) {
     this._lastSnapshot = snapshot;
-    try {
-      if (this.view && !this.view.webContents.isDestroyed()) {
-        this.view.webContents.send('pane:downloads', snapshot);
-      }
-    } catch {}
     if (!snapshot) return;
     this._lastActive = (snapshot.badge && snapshot.badge.active) || 0;
     if (this.visible && !this.pinned) {
       if (this._lastActive > 0) this._cancelClose();
       else this._scheduleClose();
+    } else {
+      this._closeAt = null; // pinned or hidden: no dismissal pending
     }
+    const payload = Object.assign({}, snapshot, { closeAt: this._closeAt || null });
+    try {
+      if (this.view && !this.view.webContents.isDestroyed()) {
+        this.view.webContents.send('pane:downloads', payload);
+      }
+    } catch {}
   }
 
   /** ⤓ semantics (operator ruling): closed → open pinned; auto-opened →

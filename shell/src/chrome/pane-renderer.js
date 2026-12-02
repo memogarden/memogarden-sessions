@@ -41,20 +41,25 @@ function rowHtml(r) {
 
 function render(s) {
   document.getElementById('scope').textContent = s.scopeLabel || 'Triage';
-  // thin progress strip: visible while downloads are in flight; determinate
-  // when totals are known, indeterminate animation otherwise
+  // thin strip = DISMISSAL COUNTDOWN (operator ruling 2026-12-02): when a
+  // closeAt deadline is armed (auto-opened pane, downloads quiet), the bar
+  // depletes linearly to the auto-dismiss. Hidden while downloads are in
+  // flight (no timer) and on pinned panes. Row bars carry download progress.
   const bar = document.getElementById('dlbar');
-  const act = s.active || [];
-  if (act.length) {
+  const fill = bar.firstElementChild;
+  const remain = s.closeAt ? s.closeAt - Date.now() : 0;
+  if (s.closeAt && remain > 0) {
     bar.hidden = false;
-    if (s.badge && s.badge.pct != null) {
-      bar.classList.remove('indeterminate');
-      bar.firstElementChild.style.width = Math.min(100, s.badge.pct) + '%';
-    } else {
-      bar.classList.add('indeterminate');
-    }
+    bar.classList.remove('indeterminate');
+    fill.style.transition = 'none';
+    fill.style.width = '100%';
+    void fill.offsetWidth; // flush so the transition animates from full
+    fill.style.transition = 'width ' + remain + 'ms linear';
+    fill.style.width = '0%';
   } else {
     bar.hidden = true;
+    fill.style.transition = 'none';
+    fill.style.width = '0%';
   }
   const rows = document.getElementById('rows');
   const items = [].concat(s.active || []).concat(s.completed || []);
