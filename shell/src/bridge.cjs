@@ -22,7 +22,7 @@ const custody = require('./custody.cjs'); // annotate_next_download slot
 // renderer must never wedge the bridge; a late result is discarded —
 // timeout is NOT cancellation, the action may still land in the page).
 const VERB_TIMEOUT_MS = {
-  snapshot: 10000, content: 10000, query: 10000, fill: 10000, click: 10000,
+  snapshot: 10000, content: 10000, query: 10000, fill: 10000, click: 10000, scroll: 10000,
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
   press_key: 5000, set_files: 20000, screenshot: 20000, // CDP round-trips per file
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
@@ -189,6 +189,17 @@ class Bridge {
         // generically, so this rides the wire unchanged.
         return withTimeout(this.tabs.click(params.tab, params.target, { real: params.real_click }),
           VERB_TIMEOUT_MS.click, 'click');
+      }
+      case 'scroll': {
+        this.gate(params.tab);
+        return withTimeout(
+          this.tabs.scroll(params.tab, params.selector || null, {
+            top: params.top,
+            by: params.by,
+          }),
+          VERB_TIMEOUT_MS.scroll,
+          'scroll',
+        );
       }
       case 'navigate': {
         this.gate(params.tab);

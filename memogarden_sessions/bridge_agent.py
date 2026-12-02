@@ -248,6 +248,21 @@ class BridgeAgent:
         return self._call("annotate_next_download", session=session,
                           tab=tab, annotations=annotations)
 
+    def scroll(self, session: str, tab: int, selector: str | None = None,
+               *, top: float | None = None, by: float | None = None) -> dict:
+        """Pure-JS scroll on a container (or the page when selector is None).
+        Sets scrollTop = top, or scrollTop += by, and returns
+        {ok, scrollTop, scrollHeight, clientHeight}. Unmapped-safe in
+        --background sessions (zero compositor involvement)."""
+        params: dict = {"session": session, "tab": tab}
+        if selector:
+            params["selector"] = selector
+        if top is not None:
+            params["top"] = float(top)
+        if by is not None:
+            params["by"] = float(by)
+        return self._call("scroll", **params)
+
 
 def _scan_flags(args: list[str], value_flags: tuple[str, ...],
                 bool_flags: tuple[str, ...] = ()) -> tuple[list[str], dict]:
@@ -303,6 +318,7 @@ def _usage(err: str | None = None) -> None:
         "  set_files <session> <tab> <selector> <comma,paths>\n"
         "  annotate_next_download <session> <tab> <json>  arm context consumed by\n"
         "                                   the tab's next download (whatsapp slice)\n"
+        "  scroll <session> <tab> [sel] [--top N | --by N]  pure-JS container/page scroll\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
         "(blocking use with wait=None, exceptions instead of exit codes).\n"
@@ -432,6 +448,14 @@ if __name__ == "__main__":
             except ValueError as exc:
                 _usage(f"annotations is not valid JSON: {exc}")
             print(json.dumps(a.annotate_next_download(session, int(args[1]), annotations)))
+        elif verb == "scroll":
+            pos, fl = _scan_flags(args, ("--top", "--by"))
+            if len(pos) < 2:
+                _usage("scroll: missing arguments (need session, tab)")
+            sel = pos[2] if len(pos) > 2 else None
+            top = float(fl["--top"]) if "--top" in fl else None
+            by = float(fl["--by"]) if "--by" in fl else None
+            print(json.dumps(a.scroll(pos[0], int(pos[1]), sel, top=top, by=by)))
         else:
             _usage("unknown verb: " + str(verb))
     except IndexError:
