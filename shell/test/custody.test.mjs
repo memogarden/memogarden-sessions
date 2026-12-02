@@ -170,3 +170,59 @@ test('custody hooks feed the pane tracker: start, progress, done, failed', async
   assert.equal(seen.failed.length, 1);
   assert.equal(seen.failed[0].state, 'cancelled');
 });
+
+test('pre-arm annotation: armed context rides the tab\'s next download_captured', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 4 }), null);
+
+  custody.setPendingAnnotation(4, { wa_chat_jid: '4915111@c.us', wa_message_id: 'false_X' });
+  const item = new FakeItem('doc.pdf');
+  sess.willDownload(item, { id: 9, getURL: () => 'blob:https://web.whatsapp.com/x', getTitle: () => 't' });
+  await item.done('completed');
+
+  const cap = log.events.find((e) => e.event === 'download_captured');
+  assert.deepEqual(cap.fields.annotations, { wa_chat_jid: '4915111@c.us', wa_message_id: 'false_X' });
+  assert.equal(cap.fields.tab, 4, 'tab resolved (post-#31-fix resolver shape)');
+});
+
+test('pre-arm annotation: consumed once — a second download carries none', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 4 }), null);
+
+  custody.setPendingAnnotation(4, { wa_message_id: 'm1' });
+  const first = new FakeItem('a.pdf');
+  sess.willDownload(first, { id: 1, getURL: () => 'u', getTitle: () => '' });
+  await first.done('completed');
+  const second = new FakeItem('b.pdf');
+  sess.willDownload(second, { id: 1, getURL: () => 'u', getTitle: () => '' });
+  await second.done('completed');
+
+  const caps = log.events.filter((e) => e.event === 'download_captured');
+  assert.equal(caps[0].fields.annotations.wa_message_id, 'm1');
+  assert.equal(caps[1].fields.annotations, undefined, 'slot consumed on first use');
+});
+
+test('pre-arm annotation: other tabs are untouched', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 7 }), null);
+  custody.setPendingAnnotation(4, { wa_message_id: 'm-tab4' });
+  const item = new FakeItem('c.pdf');
+  sess.willDownload(item, { id: 2, getURL: () => 'u', getTitle: () => '' });
+  await item.done('completed');
+  assert.equal(log.events.find((e) => e.event === 'download_captured').fields.annotations, undefined);
+  // tab 4's slot is still armed and consumable
+  assert.equal(custody.setPendingAnnotation(4, { x: 1 }), true);
+});
+
+test('pre-arm annotation: validation rejects junk', () => {
+  assert.equal(custody.setPendingAnnotation('nope', { a: 1 }), false);
+  assert.equal(custody.setPendingAnnotation(4, 'not-an-object'), false);
+  assert.equal(custody.setPendingAnnotation(4, [1, 2]), false);
+  assert.equal(custody.setPendingAnnotation(4, {}), true);
+});

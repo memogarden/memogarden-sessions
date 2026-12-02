@@ -66,6 +66,35 @@ function safeName(name) {
   return base;
 }
 
+// Pre-arm download annotations (whatsapp-attachment slice, operator ruling
+// 2026-12-02): a scraper arms context (wa_chat_jid, wa_message_id, …) for a
+// tab BEFORE clicking a download button; the next download on THAT tab
+// carries it in download_captured.annotations, which the drain forwards
+// into File metadata. One slot per tab, consumed on first use, TTL-guarded
+// (a missed click must not annotate a later, unrelated download).
+const ANNOTATION_TTL_MS = 90 * 1000;
+const pendingAnnotations = new Map(); // tab id -> { annotations, expires }
+
+/** Arm the next download on `tab` with `annotations` (opaque JSON object).
+ *  Returns false for a non-integer tab or a non-object payload. */
+function setPendingAnnotation(tab, annotations, ttlMs = ANNOTATION_TTL_MS) {
+  const id = Number(tab);
+  if (!Number.isInteger(id) || !annotations || typeof annotations !== 'object'
+      || Array.isArray(annotations)) {
+    return false;
+  }
+  pendingAnnotations.set(id, { annotations, expires: Date.now() + ttlMs });
+  return true;
+}
+
+function consumePendingAnnotation(tab) {
+  const pending = pendingAnnotations.get(tab);
+  if (!pending) return null;
+  pendingAnnotations.delete(tab);
+  if (Date.now() > pending.expires) return null; // expired: drop silently
+  return pending.annotations;
+}
+
 function uniqueTarget(dir, name) {
   // A final name whose .part staging file already exists counts as
   // occupied too — two rapid same-name downloads must never share a .part.
@@ -121,13 +150,17 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hook
       pageTitle = webContents ? webContents.getTitle() : null;
     } catch {}
     // Diagnostic for the #31 attribution miss: the raw webContents id the
-    // download fired on — compare against tabs.wcToTab keys to see whether
-    // downloads attach to the tab's view or a transient webContents.
+    // download fired on (kept post-fix — cheap correlation with shell logs).
     let wcId = null;
     try { wcId = webContents ? webContents.id : null; } catch {}
+    // Pre-arm annotation (whatsapp-attachment slice): consumed by the next
+    // download on the downloading tab, keyed by the resolved tab id.
+    const annotations = (tab !== null && tab !== undefined)
+      ? consumePendingAnnotation(tab)
+      : null;
     const id = crypto.randomUUID();
     if (hooks && typeof hooks.onStart === 'function') {
-      try { hooks.onStart({ id, filename: suggested, url }); } catch {}
+      try { hooks.onStart({ id, filename: suggested, url, annotations: annotations || undefined }); } catch {}
     }
     // Pane progress: 'updated' fires on every chunk; throttle to ~5 Hz.
     if (typeof item.on === 'function') {
@@ -179,6 +212,7 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hook
         page_url: pageUrl || undefined,                  // host page at click time
         page_title: pageTitle || undefined,
         tab: tab ?? undefined,
+        annotations: annotations || undefined,           // pre-arm context (drain forwards)
         sha256: sha,                                     // drain forwards
         wc_id: wcId,                                    // #31 diagnostic
         captured_at: nowIso(),
@@ -209,4 +243,4 @@ function sweepStaleParts(downloadsDir) {
   } catch {}
 }
 
-module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget, sweepStaleParts };
+module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget, sweepStaleParts, setPendingAnnotation };

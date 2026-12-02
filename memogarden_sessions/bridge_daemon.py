@@ -87,7 +87,8 @@ def holder_name(meta: dict) -> str:
     return "open"
 
 
-DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files"}
+DISPATCH_VERBS = {"fill", "click", "navigate", "press_key", "set_files",
+                  "annotate_next_download"}
 
 
 class Arbiter:
@@ -291,6 +292,7 @@ class BridgeConnection:
         "fill": 10.0, "click": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
+        "annotate_next_download": 5.0,
         "new_tab": 10.0, "close_tab": 5.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
         # wait_for: budget = the caller's --timeout (≤60s, enforced at the

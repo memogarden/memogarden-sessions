@@ -238,6 +238,16 @@ class BridgeAgent:
         return self._call("set_files", session=session, tab=tab,
                           target=target, paths=[str(p) for p in paths], index=index)
 
+    def annotate_next_download(self, session: str, tab: int,
+                               annotations: dict) -> dict:
+        """Arm context for the NEXT download started on this tab (the
+        whatsapp-attachment slice: wa_chat_jid/wa_message_id armed before
+        clicking a message's download button). One slot per tab, consumed
+        by the first download, TTL-guarded (~90s) — arm immediately before
+        the click."""
+        return self._call("annotate_next_download", session=session,
+                          tab=tab, annotations=annotations)
+
 
 def _scan_flags(args: list[str], value_flags: tuple[str, ...],
                 bool_flags: tuple[str, ...] = ()) -> tuple[list[str], dict]:
@@ -291,6 +301,8 @@ def _usage(err: str | None = None) -> None:
         "  navigate <session> <tab> <url>\n"
         "  press_key <session> <tab> <key>\n"
         "  set_files <session> <tab> <selector> <comma,paths>\n"
+        "  annotate_next_download <session> <tab> <json>  arm context consumed by\n"
+        "                                   the tab's next download (whatsapp slice)\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
         "(blocking use with wait=None, exceptions instead of exit codes).\n"
@@ -411,6 +423,15 @@ if __name__ == "__main__":
         elif verb == "set_files":
             paths = args[3].split(",")
             print(json.dumps(a.set_files(session, int(args[1]), paths, target=args[2])))
+        elif verb == "annotate_next_download":
+            # annotate_next_download <session> <tab> '<json>'
+            if len(args) < 3:
+                _usage("annotate_next_download needs <session> <tab> <json>")
+            try:
+                annotations = json.loads(args[2])
+            except ValueError as exc:
+                _usage(f"annotations is not valid JSON: {exc}")
+            print(json.dumps(a.annotate_next_download(session, int(args[1]), annotations)))
         else:
             _usage("unknown verb: " + str(verb))
     except IndexError:
