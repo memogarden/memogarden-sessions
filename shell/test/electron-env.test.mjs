@@ -35,3 +35,8 @@ test('CLI electron spawns strip ELECTRON_RUN_AS_NODE (electronGuiEnv at every GU
     .match(/ELECTRON_RUN_AS_NODE/g) || [];
   assert.equal(bare.length, 1, 'flag referenced only inside the strip helper');
 });
+
+test('CLI open splits WM_CLASS: terrarium-bg for --background, terrarium for foreground (#27)', () => {
+  assert.match(src, /background \? 'terrarium-bg' : 'terrarium'/, 'background/foreground WM_CLASS split present');
+  assert.match(src, /'--class=' \+ wmClass/, 'open passes split wmClass');
+});

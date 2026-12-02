@@ -546,7 +546,12 @@ const cmds = {
     const restArr = (Array.isArray(rest) ? rest : (rest || [])).filter((a) => a !== '--background');
     const background = Array.isArray(opts) ? false : !!(opts && opts.background)
       || (Array.isArray(rest) ? rest : (rest || [])).includes('--background');
-    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=terrarium'];
+    // Issue #27 class split: background opens claim `terrarium-bg` so host
+    // compositor rules (e.g. KWin minimize-on-birth) belt ONLY background
+    // sessions, while foreground operator opens stay `terrarium` and raise
+    // cleanly into the foreground.
+    const wmClass = background ? 'terrarium-bg' : 'terrarium';
+    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=' + wmClass];
     if (background) args.push('--mg-background');
     if (restArr[0]) args.push('--mg-url', restArr[0]);
     const child = spawn(electronPath, args, {

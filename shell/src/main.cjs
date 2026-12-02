@@ -36,7 +36,7 @@ const root = flag('--mg-root');
 // WITHOUT taking keyboard/cursor focus (showInactive — presence stays
 // signaled, the compositor may still mark it demands-attention). Only
 // focus theft is banned (operator refinement 2026-11-30).
-const backgroundOpen = !!flag('--mg-background');
+const backgroundOpen = process.argv.includes('--mg-background');
 // Chromium may reorder the spawned command line (switches first, positional
 // values moved to the tail) before/around Node's argv capture — observed
 // live 2026-11-28 (a klauncher link-click landed "New tab" instead of the
