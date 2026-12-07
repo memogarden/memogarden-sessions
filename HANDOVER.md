@@ -843,37 +843,37 @@ folded in once `whenReady` resolves).
   fire-and-forget). Chromium's Ctrl+Shift+X/L forms are valid Electron
   accelerators; conflicts with the shell keymap would surface as Electron
   accelerator warnings.
-- **Platform finding (Electron 45.5, verified live 2026-12-07):** in
-  extension SERVICE-WORKER contexts, Electron's native `chrome.*` wins —
-  the library's api preload patch does not take effect there and
-  `chrome.action.setBadgeText`/`setIcon` calls from SWs are logged no-op
-  stubs ("not supported in Electron") that never reach the library's
-  actionMap; `chrome.commands` is undefined in SWs. Runtime action updates
-  DO work from FRAME contexts (extension pages/popup — the shim routes
-  there; proven by the smoke fixture). Consequences: (a) 1Password sets its
-  icon at RUNTIME from its SW → its toolbar icon will show the letter
-  fallback until SW-side action calls reach the actionMap (watch the live
-  1P check); (b) `commands.onCommand` dispatch dead-letters for SW-only
-  listeners (no listener ever registers with the router) — `_execute_action`
-  works because it bypasses the SW entirely; (c) the browser-ns SW preload
-  (previous slice) shows the same ineffectiveness — the module fixture's
-  SW logs the WINDOW_ID_NONE TypeError every boot while its smoke assert
-  only checks SW-scope-running. Upstream fix shape: SW-side event/channel
-  delivery in electron-chrome-extensions, or Electron restoring SW preload
-  support.
-- **webRequest declaration deadlocks the session on E45 (found + fixed
-  2026-12-08):** an extension merely DECLARING `webRequest` +
+- **Platform finding (Electron 45.5, live probe 2026-12-08, worktree
+  build):** extension SERVICE-WORKER preloads DO evaluate — 1Password +
+  Bitwarden SWs both run on the stock harvest, and 1P's module-scope
+  `browser.windows.WINDOW_ID_NONE` read can only survive if the browser-ns
+  shim landed (its throw-guard fixture remains the shim's regression
+  tripwire; an earlier "SW preload lane ineffective" claim here was WRONG —
+  its evidence channel, SW console.warn, is invisible per the cheatsheet).
+  What is lost is SW→library ROUTING at the engine layer: SW-side
+  `chrome.action` calls (setIcon/setBadgeText) never reach the library's
+  actionMap (actionMap shows `iconModified: null`, icons = manifest only),
+  and `chrome.commands` is undefined in SWs; FRAME contexts (extension
+  pages/popup) route fine — the smoke fixture's badge set from the popup
+  frame paints the toolbar. Consequences for 1Password: toolbar icon =
+  manifest logo (paints via crx://), popup works, inline autofill
+  unaffected, `_execute_action` works; SW-listener commands (`lock`) and
+  runtime icon/badge updates dead-letter (engine-level — watch upstream
+  samuelmaddock/electron-browser-shell#181/#185).
+- **webRequest declaration wedges the session on E45 (observed 2026-12-08,
+  mechanism unresolved):** an extension merely DECLARING `webRequest` +
   `<all_urls>` host_permissions (even with zero shell-side listeners, even
-  with its SW alive and idle) wedges the session for everyone else — other
-  extensions' content scripts never inject and page loads stall/app-death
-  under repeated probes; deterministic with 3 fixtures, invisible with 2.
-  This is the E45 deadlock class in its purest form (the
-  WebRequestProxyingURLLoaderFactory engages for the session and its
-  SW-side channel is broken per the finding above). `browser-ns-module`
-  shed its `webRequest` permission + `host_permissions` accordingly — its
-  "coexistence" claim was untestable on this Electron; the E45 webRequest
-  ban now extends from *shell listeners* (regression test) to *any loaded
-  extension declaring it* (do not reintroduce a webRequest fixture).
+  with its SW alive and idle) wedged the session for everyone else in the
+  3-fixture smoke — other extensions' content scripts never injected and
+  page loads stalled/app-death under repeated probes; invisible with 2
+  fixtures, and production's 2-extension harvest (1P + Bitwarden) has
+  never shown it. Engine-level E45 webRequest class (the
+  WebRequestProxyingURLLoaderFactory engages for the session while the
+  SW-side channel is lost per the finding above). `browser-ns-module`
+  shed its `webRequest` permission + `host_permissions` accordingly — the
+  E45 webRequest ban now extends from *shell listeners* (regression test)
+  to *any loaded extension declaring it* (do not reintroduce a webRequest
+  fixture; revisit if upstream fixes SW routing).
 - **Remaining gaps (follow-up slices):** page context-menu integration
   (`extensions.getContextMenuItems` exists but the shell has no page
   context menu at all); `chrome.action.enable/disable` are library no-ops;
