@@ -120,7 +120,9 @@ test('Extensions forwards addTab/selectTab/removeTab safely and blocks host re-e
   };
 
   const surface = {
-    session: { partition: () => ({}) },
+    // session.default() is part of the seam since the toolbar slice (the
+    // crx:// icon protocol registers on the DISPLAY session).
+    session: { partition: () => ({}), default: () => ({}) },
     app: { homePath: () => '/nonexistent-dir-for-unit-test' },
     extensions: {
       host({ impl }) {

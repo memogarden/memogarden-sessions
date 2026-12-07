@@ -8,6 +8,7 @@
     "test": "node --test --test-force-exit test/",
     "smoke": "node test/smoke.e2e.mjs",
     "smoke:extensions": "node test/smoke.extensions.e2e.mjs",
+    "smoke:ext-toolbar": "node test/smoke.ext-toolbar.e2e.mjs",
     "smoke:session-pill": "node test/smoke.session-pill.e2e.mjs",
     "smoke:sessions-manager": "node test/smoke.sessions-manager.e2e.mjs",
     "start": "electron ."

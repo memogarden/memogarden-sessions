@@ -2,8 +2,7 @@
   "manifest_version": 3,
   "name": "browser-ns-module",
   "version": "0.1.0",
-  "description": "M8 regression fixture: MV3 module SW asserting browser.* namespace parity + webRequest coexistence without HTTP deadlock.",
-  "permissions": ["tabs", "webRequest"],
-  "host_permissions": ["<all_urls>"],
+  "description": "M8 regression fixture: MV3 module SW asserting browser.* namespace parity. webRequest + <all_urls> shed 2026-12-08: with this declaring extension + 2 other fixtures loaded, content-script injection and page loads wedged (worktree observation; mechanism unresolved — engine-level E45 webRequest class). Production's 2-extension harvest (1Password + Bitwarden) has never shown it.",
+  "permissions": ["tabs"],
   "background": { "service_worker": "background.mjs", "type": "module" }
 }

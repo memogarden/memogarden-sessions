@@ -92,6 +92,24 @@
     outline: none;
   }
   #omni:focus { background: #fff; border-color: var(--accent); }
+  /* Extension toolbar (M8 slice 3): the preload inserts the vendored
+     <browser-action-list> host before the session pill; the component owns
+     its own 28x28 shadow-DOM sizing — only the shell palette rides here.
+     Its default hover is rgba(255,255,255,.3), invisible on this white
+     toolbar, hence the explicit part styling. */
+  browser-action-list {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  browser-action-list::part(action) { border-radius: 6px; }
+  browser-action-list::part(action):hover { background-color: #eef1f4; }
+  /* Badges on white: the component's #444 outline shadow reads muddy here —
+     crisp light outline instead (badge bg color still comes from the ext). */
+  browser-action-list::part(badge) {
+    box-shadow: 0 0 0 1px #d3d8df;
+    line-height: 1.6;
+  }
   #toolbar #session-pill {
     display: inline-flex;
     align-items: center;

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "action-popup",
+  "version": "1.0",
+  "description": "M8 toolbar smoke fixture: chrome.action popup, runtime badge, and the _execute_action command.",
+  "permissions": [],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_popup": "popup.html", "default_title": "action-popup" },
+  "commands": { "_execute_action": { "suggested_key": { "default": "Ctrl+Shift+X" } } }
+}
