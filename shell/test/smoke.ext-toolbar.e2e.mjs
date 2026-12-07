@@ -128,6 +128,37 @@ try {
   await popup.waitForSelector('[data-ext-popup="loaded"]', { timeout: 10000 });
   console.log('  popup ok:', popup.url());
 
+  // -- 2b. the popup window must become VISIBLE (library 4.10.0's only
+  //        show() trigger is preferred-size-changed and load() never shows;
+  //        the app maps it when the library doesn't — the invisible-popup
+  //        class must never silently return)
+  let visible = false;
+  for (let i = 0; i < 40 && !visible; i++) {
+    visible = await app.evaluate(({ BrowserWindow }, prefix) => {
+      const w = BrowserWindow.getAllWindows().find((x) => {
+        try { return x.webContents.getURL().startsWith(prefix); }
+        catch { return false; }
+      });
+      return w ? w.isVisible() : false;
+    }, popupUrlPrefix).catch(() => false);
+    if (!visible) await sleep(300);
+  }
+  assert.ok(visible, 'popup BrowserWindow becomes VISIBLE (invisible-popup regression)');
+  console.log('  popup visible ok');
+
+  // -- 2c. popup <-> SW messaging verdict (diagnostic, not just pass/fail:
+  //        'ok' = the engine routes chrome.runtime messaging across
+  //        contexts; 'fail'/'timeout' = a split at the engine layer — an
+  //        extension vault could not bootstrap in this shell)
+  let pong = null;
+  for (let i = 0; i < 40 && pong === null; i++) {
+    pong = await popup.evaluate(() => document.documentElement.getAttribute('data-pong')).catch(() => null);
+    if (pong === null) await sleep(300);
+  }
+  assert.ok(pong === 'ok', 'popup->SW chrome.runtime messaging verdict: ' + JSON.stringify(pong)
+    + " ('ok' expected; 'fail' = response error or sync throw; 'timeout' = SW listener never answered — engine-layer messaging gap)");
+  console.log('  pong ok:', pong);
+
   // -- 3. the popup's runtime badge painted through the update push loop
   let badgeText = null;
   for (let i = 0; i < 40 && badgeText !== '3'; i++) {

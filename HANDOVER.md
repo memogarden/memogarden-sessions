@@ -874,6 +874,28 @@ folded in once `whenReady` resolves).
   E45 webRequest ban now extends from *shell listeners* (regression test)
   to *any loaded extension declaring it* (do not reintroduce a webRequest
   fixture; revisit if upstream fixes SW routing).
+- **Popup visibility fix (2026-12-08, smoke-asserted):** library 4.10.0's
+  PopupView has exactly ONE show() trigger — the `preferred-size-changed`
+  event; `load()`'s `usingPreferredSize` branch (the ONLY branch on
+  Electron ≥ 12) never shows, so a popup whose page never reports
+  preferred size (1Password's loading shell — live probe: `isVisible()
+  false` even seconds after click) stays hidden forever and the operator's
+  click maps nothing. No upstream fix exists (4.10.0 is the newest
+  release, 2026-10-25; no matching issues/PRs on the shell repo). App-side
+  fix in `extensions.cjs`: the popup-created hook's `ensureVisible` maps
+  the window ~150ms after `whenReady` (or on the hung-load fallback) if
+  the library hasn't; `smoke:ext-toolbar` asserts `isVisible()` becomes
+  true — the invisible-popup class must never silently return.
+- **Popup↔SW messaging VERDICT (2026-12-08, smoke-asserted):** **works**.
+  The action-popup fixture round-trips `chrome.runtime.sendMessage`
+  (popup frame) → SW `onMessage` → response (`data-pong="ok"`); the lane
+  is Electron's NATIVE runtime messaging (the library never wraps
+  sendMessage — its runtime factory only adds connectNative/openOptions
+  around the native base). Consequence: 1Password's eternal `loadingConfig`
+  spinner is 1P-side state/config in standalone harvest (desktop-app
+  tethering / account fetch), NOT a shell messaging gap — the lane its
+  vault bootstrap needs functions; post-sign-in behavior is plausible and
+  gates on the operator's sign-in lookover.
 - **Remaining gaps (follow-up slices):** page context-menu integration
   (`extensions.getContextMenuItems` exists but the shell has no page
   context menu at all); `chrome.action.enable/disable` are library no-ops;
@@ -884,8 +906,9 @@ folded in once `whenReady` resolves).
   `handleCRXProtocol` present, no `registerSchemesAsPrivileged`, webRequest
   ban extended to all src/*.cjs) + `npm run smoke` + `npm run smoke:extensions`
   + `npm run smoke:ext-toolbar` (new: toolbar insertion position, partition
-  attribute, click→popup, popup-frame runtime badge '3' painted through the
-  `browserAction.update` push loop, programmatic popup close,
+  attribute, click→popup, popup VISIBLE (isVisible regression guard),
+  popup↔SW messaging pong verdict, popup-frame runtime badge '3' painted
+  through the `browserAction.update` push loop, programmatic popup close,
   `dispatchCommand`→popup re-open, `extension_popup_opened` event). Fixture:
   `shell/test/fixtures/action-popup/` (MV3, action+default_popup+commands,
   badge set from the popup frame — see platform finding above).

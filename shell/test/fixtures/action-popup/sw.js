@@ -6,4 +6,10 @@
 // SW-side badge calls cannot paint the toolbar, and the popup frame is
 // where the badge has to be set.
 chrome.runtime.onInstalled.addListener(() => {});
+// Popup <-> SW messaging probe (smoke asserts the verdict): a synchronous
+// ping responder over Electron's native runtime messaging lane.
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.ping) { sendResponse({ pong: true }); }
+  return false; // synchronous response only
+});
 setInterval(() => {}, 1 << 30); // keep-alive: fixtures don't need rigor

@@ -101,13 +101,33 @@ class Extensions {
             try { return popup.browserWindow ? popup.browserWindow.webContents.getURL() : null; }
             catch { return null; }
           };
+          // Visibility fix (library 4.10.0, found live 2026-12-08): PopupView's
+          // ONLY show() trigger is the preferred-size-changed event — load()'s
+          // usingPreferredSize branch (the only branch on Electron >= 12)
+          // never shows — so a popup whose page never reports preferred size
+          // (1Password's loading shell) stays hidden forever and the
+          // operator's click maps nothing. Chrome-equivalent UX: the click
+          // must map the popup — map it here once the page settles if the
+          // library hasn't. Best-effort; never throws into the host.
+          const ensureVisible = () => {
+            try {
+              const w = popup.browserWindow;
+              if (w && !w.isDestroyed() && !w.isVisible()) w.show();
+            } catch {}
+          };
           let settled = false;
           if (popup && typeof popup.whenReady === 'function') {
-            popup.whenReady().then(() => { settled = true; emit(resolvedUrl()); })
-              .catch(() => { if (!settled) emit(null); });
-            setTimeout(() => { if (!settled) { settled = true; emit(null); } }, 3000);
+            popup.whenReady().then(() => {
+              settled = true;
+              emit(resolvedUrl());
+              setTimeout(ensureVisible, 150); // let a late library-side show win
+            }).catch(() => { if (!settled) { settled = true; emit(null); ensureVisible(); } });
+            setTimeout(() => {
+              if (!settled) { settled = true; emit(null); ensureVisible(); }
+            }, 3000);
           } else {
             emit(null);
+            ensureVisible();
           }
         } catch {}
       });
