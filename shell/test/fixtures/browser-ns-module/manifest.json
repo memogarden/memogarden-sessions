@@ -2,8 +2,7 @@
   "manifest_version": 3,
   "name": "browser-ns-module",
   "version": "0.1.0",
-  "description": "M8 regression fixture: MV3 module SW asserting browser.* namespace parity + webRequest coexistence without HTTP deadlock.",
-  "permissions": ["tabs", "webRequest"],
-  "host_permissions": ["<all_urls>"],
+  "description": "M8 regression fixture: MV3 module SW asserting browser.* namespace parity. webRequest coexistence dropped 2026-12-08: on Electron 45.5 an extension declaring webRequest + <all_urls> deadlocks the session (other extensions' content scripts never inject; page loads stall) — the E45 deadlock class lives in the declaring extension itself, see HANDOVER toolbar-slice platform finding.",
+  "permissions": ["tabs"],
   "background": { "service_worker": "background.mjs", "type": "module" }
 }

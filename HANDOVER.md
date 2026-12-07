@@ -785,6 +785,111 @@ Bitwarden 2026.11.0):**
     testing inline autofill). Toolbar/popup (`chrome.action`) + `commands`
     slice next.
 
+## Extension toolbar + commands slice (2026-12-08, feat/extension-toolbar)
+
+M8 slice 3 SHIPPED: the chrome UI toolbar gains `<browser-action-list id="ext-actions">`
+(one icon per extension declaring `action`; click opens the extension's
+action popup — 1Password's vault UI — anchored under the icon), the hidden
+menu gains manifest-declared extension commands, and popup opens emit
+`extension_popup_opened` (SessionEvent lane, `actor: operator`, popup URL
+folded in once `whenReady` resolves).
+
+- **crx:// icons across sessions:** the chrome UI runs on the DEFAULT
+  session while extensions live on `persist:main`. `ElectronChromeExtensions.handleCRXProtocol(displaySession)`
+  (static) registers the icon protocol on the DISPLAYING session; the
+  component's `partition="persist:main"` attribute tells it where the
+  extensions actually live (LOAD-BEARING — the component defaults to
+  `_self`, the wrong session). `surface.session.default()` accessor added
+  to the seam.
+- **Vendored component (re-vendor rule):** `shell/src/chrome-preload.cjs`
+  carries `electron-chrome-extensions@4.10.0 dist/cjs/browser-action.js`
+  verbatim (minus CJS scaffolding, `import_electron.*` aliased to the
+  preload's own requires) under a marked VENDORED header — sandboxed
+  preloads cannot require() non-builtin modules. When bumping the library,
+  re-vendor (copy the file body, drop the export boilerplate, re-alias);
+  `test/extension-toolbar.test.mjs` drift-guards the IPC surface
+  (`crx-msg-remote`, `browserAction.getState/activate/update`,
+  `crx://extension-icon/`) and the provenance version string.
+- **Custom-element registry (per-JS-world):** the vendored code defines
+  `<browser-action-list>` in the MAIN world via
+  `contextBridge.executeInMainWorld`; the host element must therefore also
+  be created in the main world (the preload glue runs its inserter through
+  `executeInMainWorld` at DOMContentLoaded, with a `webFrame.executeJavaScript`
+  fallback). An element created from the isolated world would never
+  upgrade — DOM nodes are shared across worlds, so nothing else is needed.
+- **No `tab` attribute sync (deviation from the original slice plan):** the
+  chrome:state `activeId` is the shell's `nextId` counter, while the
+  library's tab id space is webContents ids (`store.getTabById`) — an
+  attribute in the wrong id space makes every toolbar click throw
+  "Unable to get active tab" in the main process. The element already
+  follows the active tab via `browserAction.getState`'s `activeTabId`
+  (webContents id, tracked by the existing `host.selectTab` forwarding) —
+  no glue needed.
+- **Toolbar anchor for keyboard dispatch:** `dispatchCommand('_execute_action')`
+  reuses `host.api.browserAction.activateClick` (the exact click path —
+  toggle-close + PopupView + onClicked fallback; internal API, watchlist
+  #181/#185 on bump) with an anchor rect probed from the toolbar node via
+  `win.webContents.executeJavaScript` (content coordinates — PopupView adds
+  the window offset + titlebar itself), falling back to the toolbar's right
+  edge. Named commands ride `host.ctx.router.sendEvent(extensionId,
+  'commands.onCommand', name)` — the library only PARSES commands
+  (index.js:2202-2238, drops suggested_key), so the host must dispatch.
+  Failures emit `extension_command_failed`.
+- **Commands design:** manifest `suggested_key.default` ONLY (pure parsing
+  in `src/extension-commands.cjs`, units pin it) — no rebinding UI. Items
+  append to the hidden menu (`{label, accelerator, click}`; labels are
+  &-free per the native-menu mnemonic rule) and rebuild once extension
+  loads settle (`extensions.onLoaded` hook; the load loop stays
+  fire-and-forget). Chromium's Ctrl+Shift+X/L forms are valid Electron
+  accelerators; conflicts with the shell keymap would surface as Electron
+  accelerator warnings.
+- **Platform finding (Electron 45.5, verified live 2026-12-07):** in
+  extension SERVICE-WORKER contexts, Electron's native `chrome.*` wins —
+  the library's api preload patch does not take effect there and
+  `chrome.action.setBadgeText`/`setIcon` calls from SWs are logged no-op
+  stubs ("not supported in Electron") that never reach the library's
+  actionMap; `chrome.commands` is undefined in SWs. Runtime action updates
+  DO work from FRAME contexts (extension pages/popup — the shim routes
+  there; proven by the smoke fixture). Consequences: (a) 1Password sets its
+  icon at RUNTIME from its SW → its toolbar icon will show the letter
+  fallback until SW-side action calls reach the actionMap (watch the live
+  1P check); (b) `commands.onCommand` dispatch dead-letters for SW-only
+  listeners (no listener ever registers with the router) — `_execute_action`
+  works because it bypasses the SW entirely; (c) the browser-ns SW preload
+  (previous slice) shows the same ineffectiveness — the module fixture's
+  SW logs the WINDOW_ID_NONE TypeError every boot while its smoke assert
+  only checks SW-scope-running. Upstream fix shape: SW-side event/channel
+  delivery in electron-chrome-extensions, or Electron restoring SW preload
+  support.
+- **webRequest declaration deadlocks the session on E45 (found + fixed
+  2026-12-08):** an extension merely DECLARING `webRequest` +
+  `<all_urls>` host_permissions (even with zero shell-side listeners, even
+  with its SW alive and idle) wedges the session for everyone else — other
+  extensions' content scripts never inject and page loads stall/app-death
+  under repeated probes; deterministic with 3 fixtures, invisible with 2.
+  This is the E45 deadlock class in its purest form (the
+  WebRequestProxyingURLLoaderFactory engages for the session and its
+  SW-side channel is broken per the finding above). `browser-ns-module`
+  shed its `webRequest` permission + `host_permissions` accordingly — its
+  "coexistence" claim was untestable on this Electron; the E45 webRequest
+  ban now extends from *shell listeners* (regression test) to *any loaded
+  extension declaring it* (do not reintroduce a webRequest fixture).
+- **Remaining gaps (follow-up slices):** page context-menu integration
+  (`extensions.getContextMenuItems` exists but the shell has no page
+  context menu at all); `chrome.action.enable/disable` are library no-ops;
+  `setIcon` with imageData throws in the library (1P unaffected — it uses
+  paths); commands rebindable only by manifest.
+- **Verification:** unit 163/163 (adds `test/extension-toolbar.test.mjs`:
+  parseManifestCommands, &-guard, vendored-block drift guard, seam scans —
+  `handleCRXProtocol` present, no `registerSchemesAsPrivileged`, webRequest
+  ban extended to all src/*.cjs) + `npm run smoke` + `npm run smoke:extensions`
+  + `npm run smoke:ext-toolbar` (new: toolbar insertion position, partition
+  attribute, click→popup, popup-frame runtime badge '3' painted through the
+  `browserAction.update` push loop, programmatic popup close,
+  `dispatchCommand`→popup re-open, `extension_popup_opened` event). Fixture:
+  `shell/test/fixtures/action-popup/` (MV3, action+default_popup+commands,
+  badge set from the popup frame — see platform finding above).
+
 ## webNavigation-shape visit enrichment (2026-12-01, feat/nav-lifecycle-enrichment)
 
 The shell's trajectory stream now folds webNavigation-shape context into

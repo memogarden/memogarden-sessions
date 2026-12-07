@@ -94,6 +94,11 @@ module.exports = {
 
   session: {
     partition(name) { return session.fromPartition(name); },
+    // The chrome UI window runs on the default session (no partition in its
+    // webPreferences) while extensions live on a partition — callers pair
+    // this with extensions.host({displaySession}) so the crx:// icon
+    // protocol registers on the DISPLAYING session.
+    default() { return session.defaultSession; },
   },
 
   extensions: {
@@ -106,6 +111,13 @@ module.exports = {
     host(opts) {
       const { ElectronChromeExtensions } = require('electron-chrome-extensions');
       const host = new ElectronChromeExtensions({ session: opts.session, ...opts.impl });
+      // crx:// extension-icon protocol (extension toolbar slice, M8): the
+      // handler resolves the EXTENSIONS session from the request's
+      // ?partition= param, so it must be registered on the session whose
+      // renderer DISPLAYS the icons (opts.displaySession), not the session
+      // hosting the extensions. Static method (index.js:2675); re-register
+      // is idempotent (unhandle first upstream).
+      if (opts.displaySession) ElectronChromeExtensions.handleCRXProtocol(opts.displaySession);
       // Register AFTER ElectronChromeExtensions's crx-mv2/mv3 preloads so it
       // runs strictly after chrome is patched and mirrors it onto Chromium's
       // native globalThis.browser namespace (Electron 42+ / Chromium 148+;

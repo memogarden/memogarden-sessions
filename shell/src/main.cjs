@@ -603,14 +603,30 @@ async function main() {
   };
   for (let i = 1; i <= 8; i++) RUNNERS['tab_' + i] = () => tabs.jumpToIndex(i);
 
-  const submenu = [];
-  for (const item of keymap.buildMenuSpec(km.map)) {
-    if (item.type === 'separator') { submenu.push({ type: 'separator' }); continue; }
-    const run = RUNNERS[item.action];
-    if (!run) continue; // defensive: spec references an action with no runner
-    submenu.push({ label: item.label, accelerator: item.accelerators[0], id: item.id, click: run });
-  }
-  surface.menu.set(surface.menu.build([{ label: 'Commands', submenu }]));
+  // Hidden menu build: keymap actions + manifest-declared extension
+  // commands (extension toolbar slice, M8 — suggested_key only, no
+  // rebinding UI). Rebuilt once when extension loads settle (init()'s load
+  // loop is async; onLoaded fires after it), so commands appearing mid-boot
+  // still land. id-less extension items rebuild cleanly by full replace.
+  const rebuildCommandMenu = () => {
+    const submenu = [];
+    for (const item of keymap.buildMenuSpec(km.map)) {
+      if (item.type === 'separator') { submenu.push({ type: 'separator' }); continue; }
+      const run = RUNNERS[item.action];
+      if (!run) continue; // defensive: spec references an action with no runner
+      submenu.push({ label: item.label, accelerator: item.accelerators[0], id: item.id, click: run });
+    }
+    for (const item of extensions.commandMenuItems()) {
+      submenu.push({
+        label: item.label,
+        accelerator: item.accelerator,
+        click: () => { extensions.dispatchCommand(item.extensionId, item.name, win); },
+      });
+    }
+    surface.menu.set(surface.menu.build([{ label: 'Commands', submenu }]));
+  };
+  rebuildCommandMenu();
+  extensions.onLoaded = rebuildCommandMenu;
 
   const saveAndQuit = () => {
     if (saved) return;
