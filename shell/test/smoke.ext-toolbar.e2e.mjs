@@ -233,7 +233,45 @@ try {
   assert.ok(overlay2 && overlay2.url.startsWith(popupUrlPrefix), 'dispatchCommand re-opened the overlay');
   console.log('  dispatch ok:', overlay2.url);
 
-  // -- 5c. Esc closes the overlay (before-input-event on the overlay
+  // -- 5c. window resize closes the overlay (Chrome parity: popups close on
+  //        move/resize — an open overlay would hold stale bounds). Also
+  //        asserts no detached window appeared in the shuffle.
+  const resized = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('chrome/index.html'));
+    if (!w) return false;
+    const [wd, ht] = w.getContentSize();
+    w.setSize(wd + 120, ht + 60);
+    return true;
+  });
+  assert.ok(resized, 'chrome window resized from main');
+  let resizeClosed = false;
+  for (let i = 0; i < 40 && !resizeClosed; i++) {
+    resizeClosed = !(await overlayRef());
+    if (!resizeClosed) await sleep(300);
+  }
+  assert.ok(resizeClosed, 'window resize closes the overlay (stale-bounds class)');
+  const detachedAfterResize = await app.evaluate((e, prefix) => {
+    const { BrowserWindow } = e;
+    return BrowserWindow.getAllWindows().filter((w) => {
+      try { return w.webContents.getURL().startsWith(prefix); }
+      catch { return false; }
+    }).length;
+  }, popupUrlPrefix);
+  assert.equal(detachedAfterResize, 0, 'no detached window after resize');
+  console.log('  resize close ok (detached:', detachedAfterResize + ')');
+
+  // -- 5d. re-open for the Esc test
+  await app.evaluate((e, id) => globalThis.__terrariumExtensions.dispatchCommand(id, '_execute_action', null), act.id);
+  let overlay3 = null;
+  for (let i = 0; i < 50 && !overlay3; i++) {
+    overlay3 = await overlayRef();
+    if (!overlay3 || !overlay3.url.startsWith(popupUrlPrefix)) overlay3 = null;
+    if (!overlay3) await sleep(300);
+  }
+  assert.ok(overlay3 && overlay3.url.startsWith(popupUrlPrefix), 'overlay re-opened after resize (dispatch)');
+  console.log('  re-open ok:', overlay3.url);
+
+  // -- 5e. Esc closes the overlay (before-input-event on the overlay
   //        webContents; sendInputEvent rides the same input pipeline)
   await app.evaluate(() => {
     const o = (globalThis.__terrariumExtensions || {}).popupOverlay;

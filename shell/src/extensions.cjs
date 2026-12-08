@@ -360,6 +360,12 @@ class Extensions {
     } catch {}
     try { o.view.webContents.close(); } catch {}
   }
+
+  /** Public close for cross-module callers (tabs.cjs resize path): an open
+   *  overlay would hold stale bounds after a window resize — Chrome parity
+   *  is close-on-move/resize, simpler and safer than re-anchoring.
+   *  Best-effort, never throws. */
+  closePopupOverlay() { this._closePopupOverlay(); }
 }
 
 module.exports = Extensions;
