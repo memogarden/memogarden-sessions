@@ -885,7 +885,43 @@ folded in once `whenReady` resolves).
   fix in `extensions.cjs`: the popup-created hook's `ensureVisible` maps
   the window ~150ms after `whenReady` (or on the hung-load fallback) if
   the library hasn't; `smoke:ext-toolbar` asserts `isVisible()` becomes
-  true — the invisible-popup class must never silently return.
+  true — the invisible-popup class must never silently return. (Superseded
+  for the normal path by the Wayland popup-anchor overlay below —
+  `ensureVisible` remains the fallback backstop when no overlay can be
+  built.)
+- **Wayland popup-anchor OVERLAY (2026-12-08, fix/popup-anchor,
+  smoke-asserted):** the detached PopupView can never be positioned on
+  Wayland — clients cannot move windows, PRE- or POST-map (probe: frameless
+  `show:false` window, setBounds(1400,500) pre-map → show → compositor
+  configured (16,10), KWin cascade default; production popup landed
+  dx=-875 from its icon; unlocked-vault popups got the right SIZE —
+  preferred-size resize works — at the wrong POSITION). So
+  `browser-action-popup-created` now REPLACES the library window with an
+  in-window WebContentsView overlay: same URL via `getPopupUrl`, same
+  session (persist:main — crx frame preloads ride; the smoke's data-pong
+  assertion proves chrome.runtime messaging works IN the overlay),
+  anchored right-aligned under the icon in window-content coordinates
+  (library updatePosition math minus the window offset), size clamped
+  (380×600 default; min 200×150-class, max window-fit — never the 25×25
+  preferred-size-less blip), position clamped into the content area.
+  Closes: icon re-click (toggle), tab switch (`selectTab` — every
+  activation flows through it), overlay webContents blur (clicking the
+  page), Esc (before-input-event). Overlay impossible → the library
+  window remains as fallback (ensureVisible maps it). Watch on bump: the
+  hook consumes `popup.anchorRect` + `getPopupUrl` (internal-ish API
+  surface, index.js:525/620).
+- **Installed-binary boot flake (observed ONCE, 2026-12-08):** one boot
+  timed out with a Bitwarden SW crash in stderr (`chrome.webNavigation
+  .onCommitted` undefined, registration status 15) — the browser-ns shim
+  not landing in that SW. Follow-up gate: 3/3 direct-spawn installed-binary
+  boots clean (both SWs loaded, stderr free of crash signatures), so this
+  is a one-off race class, not a registration-order bug. Signature to
+  watch: `webNavigation.onCommitted` undefined / status 15 on boot; if it
+  recurs, the fix shape is registering SW preloads as the FIRST act of
+  `extensions.host()`. (Probing note: playwright cannot drive the packaged
+  binary at all — `--inspect`/`--remote-debugging-port` are in the
+  NODE_OPTIONs-restricted class for packaged apps (node_bindings.cc:505);
+  gate installed-binary boots via direct spawn + stderr/events.)
 - **Popup↔SW messaging VERDICT (2026-12-08, smoke-asserted):** **works**.
   The action-popup fixture round-trips `chrome.runtime.sendMessage`
   (popup frame) → SW `onMessage` → response (`data-pong="ok"`); the lane
@@ -905,11 +941,13 @@ folded in once `whenReady` resolves).
   parseManifestCommands, &-guard, vendored-block drift guard, seam scans —
   `handleCRXProtocol` present, no `registerSchemesAsPrivileged`, webRequest
   ban extended to all src/*.cjs) + `npm run smoke` + `npm run smoke:extensions`
-  + `npm run smoke:ext-toolbar` (new: toolbar insertion position, partition
-  attribute, click→popup, popup VISIBLE (isVisible regression guard),
-  popup↔SW messaging pong verdict, popup-frame runtime badge '3' painted
-  through the `browserAction.update` push loop, programmatic popup close,
-  `dispatchCommand`→popup re-open, `extension_popup_opened` event). Fixture:
+  + `npm run smoke:ext-toolbar` (toolbar insertion position, partition
+  attribute, click→popup OVERLAY (no detached window, icon-anchored
+  clamped bounds — the positioning-class regression guard),
+  popup↔SW messaging pong verdict over the overlay, popup-frame runtime
+  badge '3' painted through the `browserAction.update` push loop,
+  icon-toggle close, `dispatchCommand`→re-open, Esc close,
+  `extension_popup_opened` event). Fixture:
   `shell/test/fixtures/action-popup/` (MV3, action+default_popup+commands,
   badge set from the popup frame — see platform finding above).
 
