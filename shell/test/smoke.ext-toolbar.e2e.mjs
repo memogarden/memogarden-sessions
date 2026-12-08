@@ -1,21 +1,26 @@
-// Extension toolbar smoke (M8 slice 3) via playwright's Electron driver.
-// Boots the shell with ALL fixtures (visit-marker, browser-ns-module,
-// action-popup) and asserts FUNCTIONALLY, in order (HANDOVER: assert
-// behavior, not targets):
+// Extension toolbar smoke (M8 slice 3 + popup-anchor slice) via playwright's
+// Electron driver. Boots the shell with ALL fixtures (visit-marker,
+// browser-ns-module, action-popup) and asserts FUNCTIONALLY, in order
+// (HANDOVER: assert behavior, not targets):
 //   1. the vendored <browser-action-list> landed in the chrome UI toolbar
 //      (before #session-pill, partition attribute set) with a shadow-root
 //      action node for action-popup — the only fixture with a manifest `action`
-//   2. clicking the action node opens the extension's action popup window
-//      (chrome-extension://<id>/popup.html, DOM sentinel present)
-//   3. the popup's RUNTIME badge ("3", setBadgeText from the popup FRAME —
+//   2. clicking the action node opens the popup as an IN-WINDOW overlay
+//      (Wayland popup-anchor slice: the library's detached PopupView can
+//      never be positioned/sized here — client window moves are dropped,
+//      pre- and post-map) — so: NO detached chrome-extension:// window,
+//      overlay bounds icon-anchored and clamped (not the 25×25
+//      preferred-size-less blip), DOM sentinel present
+//   3. popup <-> SW messaging verdict over the overlay (data-pong:
+//      'ok' = the engine routes chrome.runtime messaging across contexts;
+//      'fail'/'timeout' = engine-layer gap — an extension vault could not
+//      bootstrap in this shell)
+//   4. the popup's RUNTIME badge ("3", setBadgeText from the popup FRAME —
 //      Electron 45 SW chrome.action is a stub that never reaches the
 //      actionMap, see the fixture) paints on the toolbar node through the
 //      browserAction.update push loop
-//   4. closing the popup window programmatically drops it from windows()
-//      (focus choreography deliberately NOT asserted — KWin/live verify is
-//      a parent-side scratch session)
-//   5. dispatchCommand('_execute_action') re-opens the popup (activateClick
-//      end-to-end, incl. the toolbar anchor probe)
+//   5. icon re-click toggles the overlay closed; dispatchCommand
+//      ('_execute_action') re-opens it; Esc closes it (before-input-event)
 //   6. extension_popup_opened landed in events.jsonl
 import { _electron } from 'playwright';
 import http from 'node:http';
@@ -89,6 +94,12 @@ try {
   console.log('  registered ok:', act.name, act.id, '+ visit-marker');
 
   const popupUrlPrefix = 'chrome-extension://' + act.id + '/popup.html';
+  const overlayRef = () => app.evaluate(() => {
+    const o = (globalThis.__terrariumExtensions || {}).popupOverlay;
+    if (!o || !o.view) return null;
+    try { return { url: o.view.webContents.getURL(), bounds: o.view.getBounds(), ext: o.extensionId }; }
+    catch { return null; }
+  }).catch(() => null);
 
   // -- 1. toolbar element + shadow action node
   let toolbar = null;
@@ -112,54 +123,79 @@ try {
   assert.equal(toolbar.partition, 'persist:main', 'partition attribute pinned to the extensions session');
   console.log('  toolbar ok:', JSON.stringify(toolbar));
 
-  const findPopupPage = () => app.windows().find((w) => w.url().startsWith(popupUrlPrefix));
-
-  // -- 2. click opens the action popup (synthetic click is enough — the
-  //       component listens for 'click', not trusted-only activation)
+  // -- 2. click opens the popup as an IN-WINDOW overlay (synthetic click is
+  //       enough — the component listens for 'click')
   await win.evaluate((extId) => {
     document.getElementById('ext-actions').shadowRoot.querySelector('[id="' + extId + '"]').click();
   }, act.id);
-  let popup = null;
-  for (let i = 0; i < 50 && !popup; i++) {
-    popup = findPopupPage();
-    if (!popup) await sleep(300);
+  let overlay = null;
+  for (let i = 0; i < 50 && !overlay; i++) {
+    overlay = await overlayRef();
+    if (!overlay || !overlay.url.startsWith(popupUrlPrefix)) overlay = null; // pre-navigation url is ''
+    if (!overlay) await sleep(300);
   }
-  assert.ok(popup, 'popup window opened at ' + popupUrlPrefix);
-  await popup.waitForSelector('[data-ext-popup="loaded"]', { timeout: 10000 });
-  console.log('  popup ok:', popup.url());
+  assert.ok(overlay, 'popup overlay opened and loading ' + popupUrlPrefix);
+  assert.ok(overlay.url.startsWith(popupUrlPrefix), 'overlay loads the popup URL: ' + overlay.url);
+  // NO detached window: the library's PopupView is destroyed — no new
+  // BrowserWindow beyond the chrome UI + http tab pages.
+  const detached = await app.evaluate((e, prefix) => {
+    const { BrowserWindow } = e;
+    return BrowserWindow.getAllWindows().filter((w) => {
+      try { return w.webContents.getURL().startsWith(prefix); }
+      catch { return false; }
+    }).length;
+  }, popupUrlPrefix);
+  assert.equal(detached, 0, 'library detached popup window must be destroyed (Wayland: it cannot be positioned), found: ' + detached);
+  console.log('  overlay ok:', overlay.url, 'bounds', JSON.stringify(overlay.bounds), 'detached windows:', detached);
 
-  // -- 2b. the popup window must become VISIBLE (library 4.10.0's only
-  //        show() trigger is preferred-size-changed and load() never shows;
-  //        the app maps it when the library doesn't — the invisible-popup
-  //        class must never silently return)
-  let visible = false;
-  for (let i = 0; i < 40 && !visible; i++) {
-    visible = await app.evaluate(({ BrowserWindow }, prefix) => {
-      const w = BrowserWindow.getAllWindows().find((x) => {
-        try { return x.webContents.getURL().startsWith(prefix); }
-        catch { return false; }
-      });
-      return w ? w.isVisible() : false;
-    }, popupUrlPrefix).catch(() => false);
-    if (!visible) await sleep(300);
-  }
-  assert.ok(visible, 'popup BrowserWindow becomes VISIBLE (invisible-popup regression)');
-  console.log('  popup visible ok');
+  // -- 2b. overlay bounds icon-anchored + clamped (the positioning-class
+  //        regression guard): right-aligned under the action node
+  //        (library updatePosition parity, in content coords), size at the
+  //        overlay defaults — never 25×25.
+  const nodeRect = await win.evaluate((extId) => {
+    const l = document.getElementById('ext-actions');
+    const n = l && l.shadowRoot ? l.shadowRoot.querySelector('[id="' + extId + '"]') : null;
+    if (!n) return null;
+    const r = n.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  }, act.id);
+  assert.ok(nodeRect, 'action node rect readable from the chrome UI');
+  const winBounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('chrome/index.html')).getContentBounds());
+  const OVERLAY_W = 380, OVERLAY_H = 600, GAP = 5, MARGIN = 8;
+  const expX = Math.min(Math.max(nodeRect.x + nodeRect.width - OVERLAY_W, MARGIN), Math.max(MARGIN, winBounds.width - OVERLAY_W - MARGIN));
+  const expY = Math.min(Math.max(nodeRect.y + nodeRect.height + GAP, 76), Math.max(76, winBounds.height - OVERLAY_H - MARGIN));
+  assert.ok(Math.abs(overlay.bounds.x - expX) <= 2, 'overlay x icon-anchored: ' + overlay.bounds.x + ' vs expected ' + expX);
+  assert.ok(Math.abs(overlay.bounds.y - expY) <= 2, 'overlay y under the icon: ' + overlay.bounds.y + ' vs expected ' + expY);
+  assert.equal(overlay.bounds.width, Math.min(OVERLAY_W, winBounds.width - MARGIN * 2), 'overlay width at the clamped default');
+  assert.equal(overlay.bounds.height, Math.min(OVERLAY_H, winBounds.height - 76 - MARGIN * 2), 'overlay height at the clamped default');
+  console.log('  bounds ok:', JSON.stringify(overlay.bounds), 'expected x/y', expX + '/' + expY);
 
-  // -- 2c. popup <-> SW messaging verdict (diagnostic, not just pass/fail:
-  //        'ok' = the engine routes chrome.runtime messaging across
-  //        contexts; 'fail'/'timeout' = a split at the engine layer — an
-  //        extension vault could not bootstrap in this shell)
+  const overlayWc = () => app.evaluate(() => {
+    const o = (globalThis.__terrariumExtensions || {}).popupOverlay;
+    if (!o || !o.view) return null;
+    return !!o.view.webContents;
+  }).catch(() => false);
+
+  // -- 3. popup <-> SW messaging verdict over the overlay (diagnostic, not
+  //       just pass/fail: 'ok' = the engine routes chrome.runtime messaging
+  //       across contexts; 'fail'/'timeout' = engine-layer gap — an
+  //       extension vault could not bootstrap in this shell). The overlay
+  //       sits on persist:main, so the crx frame preloads must reach it.
   let pong = null;
   for (let i = 0; i < 40 && pong === null; i++) {
-    pong = await popup.evaluate(() => document.documentElement.getAttribute('data-pong')).catch(() => null);
+    pong = await app.evaluate(() => {
+      const o = (globalThis.__terrariumExtensions || {}).popupOverlay;
+      if (!o || !o.view) return null;
+      return o.view.webContents.executeJavaScript('document.documentElement.getAttribute("data-pong")').catch(() => null);
+    }).catch(() => null);
     if (pong === null) await sleep(300);
   }
   assert.ok(pong === 'ok', 'popup->SW chrome.runtime messaging verdict: ' + JSON.stringify(pong)
     + " ('ok' expected; 'fail' = response error or sync throw; 'timeout' = SW listener never answered — engine-layer messaging gap)");
   console.log('  pong ok:', pong);
+  assert.ok(await overlayWc(), 'overlay webContents alive after messaging');
 
-  // -- 3. the popup's runtime badge painted through the update push loop
+  // -- 4. the popup's runtime badge painted through the update push loop
   let badgeText = null;
   for (let i = 0; i < 40 && badgeText !== '3'; i++) {
     badgeText = await win.evaluate((extId) => {
@@ -172,36 +208,83 @@ try {
   assert.equal(badgeText, '3', 'runtime badge text painted through the update push');
   console.log('  badge ok:', badgeText);
 
-  // -- 4. programmatic close drops the popup from windows()
-  const found = await app.evaluate(({ BrowserWindow }, prefix) => {
-    const w = BrowserWindow.getAllWindows().find((x) => {
-      try { return x.webContents.getURL().startsWith(prefix); }
-      catch { return false; }
-    });
-    if (w) { w.close(); return true; }
-    return false;
-  }, popupUrlPrefix);
-  assert.ok(found, 'popup BrowserWindow reachable from main');
-  let closed = false;
-  for (let i = 0; i < 50 && !closed; i++) {
-    closed = !findPopupPage();
-    if (!closed) await sleep(300);
+  // -- 5a. icon re-click toggles the overlay closed (Chrome parity)
+  await win.evaluate((extId) => {
+    document.getElementById('ext-actions').shadowRoot.querySelector('[id="' + extId + '"]').click();
+  }, act.id);
+  let toggledClosed = false;
+  for (let i = 0; i < 40 && !toggledClosed; i++) {
+    toggledClosed = !(await overlayRef());
+    if (!toggledClosed) await sleep(300);
   }
-  assert.ok(closed, 'popup window closed and gone from windows()');
-  console.log('  popup close ok');
+  assert.ok(toggledClosed, 'icon re-click toggles the overlay closed');
+  console.log('  toggle close ok');
 
-  // -- 5. dispatchCommand('_execute_action') re-opens the popup — the
-  //       activateClick path end-to-end (anchor probe runs against the
-  //       real toolbar element; win=null → this.win fallback)
+  // -- 5b. dispatchCommand('_execute_action') re-opens the overlay — the
+  //        activateClick path end-to-end (anchor probe runs against the
+  //        real toolbar element; win=null → this.win fallback)
   await app.evaluate((e, id) => globalThis.__terrariumExtensions.dispatchCommand(id, '_execute_action', null), act.id);
-  let popup2 = null;
-  for (let i = 0; i < 50 && !popup2; i++) {
-    popup2 = findPopupPage();
-    if (!popup2) await sleep(300);
+  let overlay2 = null;
+  for (let i = 0; i < 50 && !overlay2; i++) {
+    overlay2 = await overlayRef();
+    if (!overlay2 || !overlay2.url.startsWith(popupUrlPrefix)) overlay2 = null;
+    if (!overlay2) await sleep(300);
   }
-  assert.ok(popup2, 'dispatchCommand re-opened the popup');
-  await popup2.waitForSelector('[data-ext-popup="loaded"]', { timeout: 10000 });
-  console.log('  dispatch ok:', popup2.url());
+  assert.ok(overlay2 && overlay2.url.startsWith(popupUrlPrefix), 'dispatchCommand re-opened the overlay');
+  console.log('  dispatch ok:', overlay2.url);
+
+  // -- 5c. window resize closes the overlay (Chrome parity: popups close on
+  //        move/resize — an open overlay would hold stale bounds). Also
+  //        asserts no detached window appeared in the shuffle.
+  const resized = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('chrome/index.html'));
+    if (!w) return false;
+    const [wd, ht] = w.getContentSize();
+    w.setSize(wd + 120, ht + 60);
+    return true;
+  });
+  assert.ok(resized, 'chrome window resized from main');
+  let resizeClosed = false;
+  for (let i = 0; i < 40 && !resizeClosed; i++) {
+    resizeClosed = !(await overlayRef());
+    if (!resizeClosed) await sleep(300);
+  }
+  assert.ok(resizeClosed, 'window resize closes the overlay (stale-bounds class)');
+  const detachedAfterResize = await app.evaluate((e, prefix) => {
+    const { BrowserWindow } = e;
+    return BrowserWindow.getAllWindows().filter((w) => {
+      try { return w.webContents.getURL().startsWith(prefix); }
+      catch { return false; }
+    }).length;
+  }, popupUrlPrefix);
+  assert.equal(detachedAfterResize, 0, 'no detached window after resize');
+  console.log('  resize close ok (detached:', detachedAfterResize + ')');
+
+  // -- 5d. re-open for the Esc test
+  await app.evaluate((e, id) => globalThis.__terrariumExtensions.dispatchCommand(id, '_execute_action', null), act.id);
+  let overlay3 = null;
+  for (let i = 0; i < 50 && !overlay3; i++) {
+    overlay3 = await overlayRef();
+    if (!overlay3 || !overlay3.url.startsWith(popupUrlPrefix)) overlay3 = null;
+    if (!overlay3) await sleep(300);
+  }
+  assert.ok(overlay3 && overlay3.url.startsWith(popupUrlPrefix), 'overlay re-opened after resize (dispatch)');
+  console.log('  re-open ok:', overlay3.url);
+
+  // -- 5e. Esc closes the overlay (before-input-event on the overlay
+  //        webContents; sendInputEvent rides the same input pipeline)
+  await app.evaluate(() => {
+    const o = (globalThis.__terrariumExtensions || {}).popupOverlay;
+    o.view.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    o.view.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  let escClosed = false;
+  for (let i = 0; i < 40 && !escClosed; i++) {
+    escClosed = !(await overlayRef());
+    if (!escClosed) await sleep(300);
+  }
+  assert.ok(escClosed, 'Escape closes the overlay (before-input-event)');
+  console.log('  esc close ok');
 
   // -- 6. popup opens are facts: extension_popup_opened in the event lane
   let opened = null;

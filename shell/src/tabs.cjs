@@ -58,7 +58,13 @@ class Tabs {
     this.onTabClosed = null;
     this.nextId = 1;
     this.activeId = null;
-    win.on('resize', () => this.layout());
+    win.on('resize', () => {
+      // Popup-anchor slice: an open action overlay would hold stale bounds
+      // after a resize — Chrome parity is close-on-move/resize (simpler and
+      // safer than re-anchoring). Best-effort, never throws into the event.
+      if (this.ext) { try { this.ext.closePopupOverlay(); } catch {} }
+      this.layout();
+    });
     this.chromeSend = (s) => { try { win.webContents.send('chrome:state', s); } catch {} };
 
     // Cross-origin subframe visibility (webNavigation-shape enrichment) rides

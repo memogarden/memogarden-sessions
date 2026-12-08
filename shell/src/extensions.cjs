@@ -14,6 +14,19 @@ const fs = require('fs');
 const path = require('path');
 const { parseManifestCommands, commandMenuLabel } = require('./extension-commands.cjs');
 
+// Popup overlay geometry (popup-anchor slice). The library's detached
+// PopupView can never be POSITIONED here: Wayland forbids client window
+// moves — pre-map setBounds is dropped too (probe 2026-12-08: request
+// 1400,500 → compositor placed 16,10; production popup landed dx=-875
+// from its icon) — and its only size trigger can leave it 25×25. The
+// overlay replaces the detached window as the visible surface, anchored
+// under the icon INSIDE our window. Clamps keep it sane and on-window.
+const OVERLAY_W = 380;
+const OVERLAY_H = 600;
+const OVERLAY_MARGIN = 8;
+const OVERLAY_GAP = 5; // library updatePosition's POSITION_PADDING
+const HEADER_H = 76; // tabstrip + toolbar (tabs.cjs/pane.cjs parity)
+
 class Extensions {
   constructor({ surface, win, log }) {
     this.surface = surface;
@@ -24,6 +37,7 @@ class Extensions {
     this.tabs = null; // wired by wireTabs() before init()
     this.loaded = []; // [{name, version, id}] — smoke/test surface
     this.onLoaded = null; // optional callback once the load loop settles (main.cjs menu rebuild)
+    this.popupOverlay = null; // {view, extensionId} while an overlay popup is open
     this._syncing = new WeakSet(); // re-entrancy guard for host <-> tabs callbacks
   }
 
@@ -40,6 +54,7 @@ class Extensions {
   }
 
   selectTab(wc) {
+    this._closePopupOverlay(); // Chrome parity: popups close on tab switch
     if (!this.host || !wc) return;
     this._syncing.add(wc);
     try { this.host.selectTab(wc); } finally { this._syncing.delete(wc); }
@@ -80,11 +95,14 @@ class Extensions {
       },
     });
 
-    // Popup opens are facts too (M8 slice 3). 'browser-action-popup-created'
-    // is the library's only popup hook (index.js:620; watchlist
-    // samuelmaddock/electron-browser-shell#181/#185 — re-check on bump).
-    // Everything best-effort: the popup URL rides the same event once
-    // whenReady resolves, and a hung or failed popup still logs.
+    // Popup opens are facts too (M8 slice 3 + popup-anchor slice).
+    // 'browser-action-popup-created' is the library's only popup hook
+    // (index.js:620; watchlist samuelmaddock/electron-browser-shell#181/#185
+    // — re-check on bump). The overlay replaces the library's detached
+    // window as the visible surface whenever it can be built; the library
+    // window stays as fallback (ensureVisible maps it — 4.10.0's only show
+    // trigger is preferred-size-changed, so it needs the help). Best-effort:
+    // a hung or failed popup still logs.
     try {
       this.host.on('browser-action-popup-created', (popup) => {
         try {
@@ -97,18 +115,19 @@ class Extensions {
               });
             } catch {}
           };
+          const overlayUrl = this._openPopupOverlay(popup);
+          if (overlayUrl === 'toggled') return; // click closed an open overlay — no event
+          if (overlayUrl) { emit(overlayUrl); return; }
+          // Fallback: library window (overlay impossible — no window or no
+          // popup URL). Visibility fix (library 4.10.0): PopupView's only
+          // show() trigger is preferred-size-changed — load()'s
+          // usingPreferredSize branch (the only branch on Electron >= 12)
+          // never shows — so map it here once the page settles if the
+          // library hasn't. Best-effort; never throws into the host.
           const resolvedUrl = () => {
             try { return popup.browserWindow ? popup.browserWindow.webContents.getURL() : null; }
             catch { return null; }
           };
-          // Visibility fix (library 4.10.0, found live 2026-12-08): PopupView's
-          // ONLY show() trigger is the preferred-size-changed event — load()'s
-          // usingPreferredSize branch (the only branch on Electron >= 12)
-          // never shows — so a popup whose page never reports preferred size
-          // (1Password's loading shell) stays hidden forever and the
-          // operator's click maps nothing. Chrome-equivalent UX: the click
-          // must map the popup — map it here once the page settles if the
-          // library hasn't. Best-effort; never throws into the host.
           const ensureVisible = () => {
             try {
               const w = popup.browserWindow;
@@ -263,6 +282,90 @@ class Extensions {
     }
     return out;
   }
+
+  /** Wayland popup-anchor slice: replace the library's detached PopupView
+   *  with an in-window overlay anchored under the icon. The detached window
+   *  can never be positioned here (Wayland forbids client moves — pre- and
+   *  post-map; probe 2026-12-08) and its size depends on preferred-size
+   *  events that may never fire (locked-vault popup stuck 25×25). The
+   *  overlay keeps the same URL + session (persist:main — frame preloads
+   *  ride, chrome.runtime messaging works: smoke pong ok), toggles on icon
+   *  re-click, and closes on tab switch / blur / Esc. Returns the overlay
+   *  URL when the overlay replaced the popup, 'toggled' when the click
+   *  only closed an already-open overlay, null to leave the library window
+   *  as fallback (overlay impossible — no window or no popup URL). */
+  _openPopupOverlay(popup) {
+    if (!popup || !popup.extensionId) return null;
+    // icon re-click on an open overlay = toggle close (Chrome parity)
+    if (this.popupOverlay && this.popupOverlay.extensionId === popup.extensionId) {
+      this._closePopupOverlay();
+      try { popup.destroy(); } catch {}
+      return 'toggled';
+    }
+    this._closePopupOverlay(); // another extension's overlay: replace it
+    let url = null;
+    try { url = this.host.api.browserAction.getPopupUrl(popup.extensionId, this.activeTabWcId()); } catch {}
+    if (!url) return null;
+    const win = this.win;
+    if (!win || win.isDestroyed()) return null;
+    try { popup.destroy(); } catch {} // the detached window never maps — replace it
+    // persist:main keeps the crx frame preloads: chrome.runtime etc. work
+    // in the overlay (smoke pong assertion is the regression guard).
+    const view = this.surface.view.create('persist:main', { backgroundThrottling: false });
+    view.setBackgroundColor('#ffffff');
+    this.popupOverlay = { view, extensionId: popup.extensionId, anchorRect: popup.anchorRect || null };
+    // Esc closes (before-input-event fires for real + synthesized input)
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape') {
+        event.preventDefault();
+        this._closePopupOverlay();
+      }
+    });
+    // any click that moves focus off the overlay closes it (Chrome parity)
+    view.webContents.on('blur', () => { this._closePopupOverlay(); });
+    view.webContents.loadURL(url);
+    win.contentView.addChildView(view); // appended → above the active page view
+    this._syncPopupOverlayBounds();
+    try { view.webContents.focus(); } catch {} // outside clicks then blur-close
+    return url;
+  }
+
+  /** Anchor-bounds: right-aligned under the icon (library updatePosition
+   *  math minus the window offset — the anchorRect is chrome-UI page
+   *  coordinates, which ARE window-content coordinates here), size
+   *  clamped (never the 25×25 preferred-size-less blip), position clamped
+   *  into the window content area. */
+  _syncPopupOverlayBounds() {
+    const o = this.popupOverlay;
+    if (!o || !this.win || this.win.isDestroyed()) return;
+    try {
+      const cb = this.win.getContentBounds();
+      const a = o.anchorRect || { x: cb.width - 40, y: 28, width: 28, height: 28 };
+      const width = Math.min(OVERLAY_W, Math.max(OVERLAY_MARGIN * 2, cb.width - OVERLAY_MARGIN * 2));
+      const height = Math.min(OVERLAY_H, Math.max(OVERLAY_MARGIN * 2, cb.height - HEADER_H - OVERLAY_MARGIN * 2));
+      const x = Math.min(Math.max(a.x + a.width - width, OVERLAY_MARGIN), Math.max(OVERLAY_MARGIN, cb.width - width - OVERLAY_MARGIN));
+      const y = Math.min(Math.max(a.y + a.height + OVERLAY_GAP, HEADER_H), Math.max(HEADER_H, cb.height - height - OVERLAY_MARGIN));
+      o.view.setBounds({ x, y, width, height });
+    } catch {}
+  }
+
+  /** Close + tear down the overlay popup (toggle, tab switch, blur, Esc,
+   *  replacement). Idempotent; never throws. */
+  _closePopupOverlay() {
+    const o = this.popupOverlay;
+    if (!o) return;
+    this.popupOverlay = null;
+    try {
+      if (this.win && !this.win.isDestroyed()) this.win.contentView.removeChildView(o.view);
+    } catch {}
+    try { o.view.webContents.close(); } catch {}
+  }
+
+  /** Public close for cross-module callers (tabs.cjs resize path): an open
+   *  overlay would hold stale bounds after a window resize — Chrome parity
+   *  is close-on-move/resize, simpler and safer than re-anchoring.
+   *  Best-effort, never throws. */
+  closePopupOverlay() { this._closePopupOverlay(); }
 }
 
 module.exports = Extensions;
