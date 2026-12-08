@@ -505,16 +505,26 @@ stack — handled as an isolated subsystem with its own gates:</p>
   into the extension store with re-entrancy guards — see
   <a href="extension-browser-namespace.md"><code>docs/extension-browser-namespace.md</code></a> for
   the full mechanism, trade-offs, and upstream retirement condition.</li>
-  <li><strong>Polyfill matrix:</strong> action popups (own window), context menus (app UI), commands
-  (accelerators), tabs (own management), even native messaging (app-side child_process) are
-  polyfillable; <span class="chip high">not polyfillable</span> — webRequest delivery to MV3 service
-  workers, declarativeNetRequest, chrome.identity, SW lifecycle itself.</li>
+  <li><strong>Polyfill matrix &amp; living API inventory:</strong> action popups (in-window overlay on
+  Wayland; detached window fallback), context menus (app UI — page handler still unwired), commands
+  (accelerators), tabs (own management), even native messaging (app-side <code>child_process</code> —
+  implemented in <code>electron-chrome-extensions@4.10.0</code>, untested in Terrarium) are
+  polyfillable; <span class="chip high">not polyfillable / absent</span> — webRequest delivery to MV3
+  service workers, declarativeNetRequest guarantees, <code>chrome.identity</code>,
+  <code>chrome.sidePanel</code>, <code>chrome.offscreen</code>, <code>chrome.userScripts</code>, and
+  SW lifecycle itself. See
+  <a href="https://github.com/memogarden/memogarden-sessions/issues/32"><code>memogarden-sessions#32</code></a>
+  for the full method/event-level API inventory, stubs, and Terrarium-specific architectural
+  constraints (per-session isolated <code>userData</code>/storage, unconditional loading into
+  <code>--mg-background</code> sessions, single-window model, custody/CDP boundaries).</li>
   <li><strong>Credentials:</strong> self-contained browser extensions (Bitwarden, and standalone
   1Password-in-the-browser once <code>globalThis.browser</code> is bridged — no per-extension harvest
-  patch required) run cleanly with caveats; 1Password-desktop-class tethering remains impossible by
-  construction (no Electron native messaging) — the agent lane stays the operator-gated credential
-  bridge (HACM-backed <code>window.mg.credentials</code>, §15 open design). Per §13.4, this is the
-  primary gate experiment (M8).</li>
+  patch required) run cleanly with caveats (verified live 2026-12-08); 1Password-desktop-class
+  tethering remains blocked in practice (Electron lacks native messaging; even with the library's
+  JS <code>NativeMessagingHost</code>, 1Password desktop verifies the calling browser binary
+  signature) — the agent lane stays the operator-gated credential bridge (HACM-backed
+  <code>window.mg.credentials</code>, §15 open design). Per §13.4, this is the primary gate experiment
+  (M8).</li>
 </ul>
 
 <h2 id="s12">12 · Upgrade discipline</h2>

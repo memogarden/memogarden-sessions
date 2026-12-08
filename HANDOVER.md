@@ -932,11 +932,32 @@ folded in once `whenReady` resolves).
   tethering / account fetch), NOT a shell messaging gap — the lane its
   vault bootstrap needs functions; post-sign-in behavior is plausible and
   gates on the operator's sign-in lookover.
-- **Remaining gaps (follow-up slices):** page context-menu integration
-  (`extensions.getContextMenuItems` exists but the shell has no page
-  context menu at all); `chrome.action.enable/disable` are library no-ops;
-  `setIcon` with imageData throws in the library (1P unaffected — it uses
-  paths); commands rebindable only by manifest.
+- **Remaining gaps & living API inventory (`memogarden-sessions#32`,
+  audited 2026-12-08 — further M8 slices deferred for now):**
+  [`memogarden/memogarden-sessions#32`](https://github.com/memogarden/memogarden-sessions/issues/32)
+  tracks the full method/event-level inventory across Electron 45.5,
+  `electron-chrome-extensions@4.10.0`, and Terrarium's shell. Key gaps:
+  no page context-menu handler (`extensions.getContextMenuItems` unwired);
+  `createWindow`/`removeWindow`/`assignTabDetails`/`requestPermissions`
+  omitted (`windows.create` throws, `permissions.request` auto-grants);
+  `chrome.action.enable/disable`, `chrome.downloads`, `chrome.privacy`,
+  `chrome.topSites` are no-op stubs; `setIcon({ imageData })` is warned
+  and stripped in MV3 (1P unaffected — uses paths); `ExtensionEvent`
+  `hasListener`/`hasListeners` throw; MV3 namespaces `sidePanel`,
+  `offscreen`, `identity`, `userScripts`, `bookmarks`, `history`,
+  `tabGroups`, `omnibox` are absent; commands read `suggested_key.default`
+  only with no rebinding UI. **Terrarium-specific challenges** tracked in
+  `#32`: per-session isolated `userData` (`chrome.storage.local` +
+  aliased `sync` do not carry across sessions; tabs/windows are
+  single-session); global `~/.local/share/memogarden/extensions/` loads
+  into `--mg-background` sessions too; fixed `380×600` Wayland overlay
+  + blur-close + missing `setWindowOpenHandler` on the overlay view;
+  `promoteOnscreen()` rotates `tabId`s; and `custody`/fencing/single-client
+  CDP contention. *Correction to 12-01 nativeMessaging note:*
+  `electron-chrome-extensions@4.10.0` does ship a JS `NativeMessagingHost`
+  (`index.js:1780-1998`), though untested/fragile over SW IPC (UTF-8
+  byte-length bug at `index.js:1938`) and 1Password desktop tethering
+  still fails caller binary verification.
 - **Verification:** unit 163/163 (adds `test/extension-toolbar.test.mjs`:
   parseManifestCommands, &-guard, vendored-block drift guard, seam scans —
   `handleCRXProtocol` present, no `registerSchemesAsPrivileged`, webRequest

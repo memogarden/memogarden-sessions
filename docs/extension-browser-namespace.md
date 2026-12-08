@@ -137,3 +137,7 @@ Because `Extensions`' `impl` hooks route back into `tabs.activate(id)` and `tabs
 
 - [`samuelmaddock/electron-browser-shell#181`](https://github.com/samuelmaddock/electron-browser-shell/pull/181) (open PR): `electron-chrome-extensions` replaces `chrome.runtime` with a shallow spread `{ ...base, ... }` rather than patching in place, which can affect native `onMessage`/`onConnect` identity.
 - [`samuelmaddock/electron-browser-shell#185`](https://github.com/samuelmaddock/electron-browser-shell/issues/185) (open issue): nested `chrome-extension://` `web_accessible_resource` iframes embedded inside HTTPS pages can lose their service-worker controller on Electron 41+ — relevant when exercising inline autofill popovers.
+
+### Living API inventory
+
+For the full method/event-level inventory of Chrome Extension APIs implemented, stubbed, or missing across Electron 45.5, `electron-chrome-extensions@4.10.0`, and Terrarium's shell architecture (including per-session isolation and Wayland overlay constraints), see [`memogarden/memogarden-sessions#32`](https://github.com/memogarden/memogarden-sessions/issues/32).
