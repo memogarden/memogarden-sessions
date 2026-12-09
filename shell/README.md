@@ -46,6 +46,7 @@ Root: `$MEMOGARDEN_SESSIONS_ROOT` or `~/.local/share/memogarden/sessions`
 | Ctrl+1 … Ctrl+8 | Switch to tab 1–8 |
 | Ctrl+9 | Switch to last tab |
 | Ctrl+L / F6 / Alt+D | Focus omnibox |
+| Ctrl+F | Find in page (toolbar find row; Enter next / Shift+Enter previous / Esc close — the match stays selected for copying) |
 | Ctrl+= / Ctrl+− / Ctrl+0 | Zoom in / out / actual size (Ctrl+wheel works too) |
 | F11 | Fullscreen |
 | Ctrl+P | Print page |
@@ -56,14 +57,13 @@ Root: `$MEMOGARDEN_SESSIONS_ROOT` or `~/.local/share/memogarden/sessions`
 | Ctrl+Enter (in omnibox) | Complete to www.<host>.com and go |
 
 Not wired (deliberate): Esc-as-stop (would steal Esc from pages — forms,
-dialogs), Ctrl+F find bar (next UI slice), bookmarks/downloads/history
-surfaces.
+dialogs), bookmarks/downloads/history surfaces.
 
 ### Rebinding — no rebuild required
 
 Shortcuts are data, not code: edit
 `~/.config/terrarium/keymap.json`, restart the session — done. Full
-reference (all 28 actions with shipped defaults, semantics, recipes,
+reference (all 29 actions with shipped defaults, semantics, recipes,
 overrides): **[docs/keymap.md](docs/keymap.md)**. Quick example:
 
 ```json

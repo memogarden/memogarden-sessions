@@ -174,6 +174,29 @@
     font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
     outline: none; background: #eaf4f0; color: var(--ink);
   }
+  /* Find in page (Ctrl+F): swaps into the omnibox slot (same 76px-chrome
+     constraint as grab-note/rename). Chromium floats this bar over the
+     page — this shell's layered views cover everything below 76px, so the
+     toolbar slot is the honest place. Buttons use .find-btn; mousedown is
+     prevented in the renderer so clicking them never blurs the input. */
+  #find-input {
+    flex: 1; height: 28px; padding: 0 12px;
+    border: 1px solid var(--accent);
+    border-radius: 14px;
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    outline: none; background: #fff; color: var(--ink);
+  }
+  #find-count {
+    flex: none; min-width: 48px; text-align: center;
+    font: 12px/28px ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--muted); user-select: none; white-space: nowrap;
+  }
+  #find-btn {
+    flex: none; border: 0; background: none; color: var(--muted);
+    width: 24px; height: 24px; border-radius: 6px; cursor: pointer;
+    font-size: 14px; padding: 0; line-height: 1;
+  }
+  #find-btn:hover { background: #eef1f4; color: var(--ink); }
 </style>
 </head>
 <body>

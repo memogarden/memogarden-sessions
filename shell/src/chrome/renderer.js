@@ -19,6 +19,9 @@ window.terrarium.state((s) => { state = s; render(); });
 window.terrarium.focusOmni(() => {
   if (grabNoteTarget != null) closeNote();
   if (renamingSession) closeRename();
+  if (findingOpen) hideFind(true); // free the omnibox slot first — omni is
+  // display:none while the find row holds it, so omni.focus() would no-op
+  // and Ctrl+L would look dead (found live 2026-12-09)
   omni.focus();
   try { omni.select(); } catch {}
 });
@@ -152,6 +155,7 @@ let grabNoteTarget = null;
 
 function openGrabNote(tabId) {
   if (renamingSession) closeRename();
+  if (findingOpen) hideFind(true); // the slot belongs to the note now
   grabNoteTarget = tabId;
   omni.style.display = 'none';
   noteLabel.style.display = '';
@@ -202,6 +206,7 @@ let renameOpenedAt = 0;
 
 function openRenameSession(currentLabel) {
   if (grabNoteTarget != null) closeNote();
+  if (findingOpen) hideFind(true); // the slot belongs to the rename now
   renamingSession = true;
   renameOpenedAt = Date.now();
   omni.style.display = 'none';
@@ -238,6 +243,124 @@ renameInput.addEventListener('keydown', (e) => {
 renameInput.addEventListener('blur', () => {
   // Guard against transient Wayland focus handoff right after native menu dismissal
   if (renamingSession && (Date.now() - renameOpenedAt) > 150) closeRename();
+});
+
+// ---- find-in-page row: swaps INTO the omnibox slot (same 76px-chrome
+// constraint as grab-note/rename — Chromium floats its find bar over the
+// page, which this shell's layered views cannot show). Chrome parity:
+// Enter = next, Shift+Enter = previous, Esc = close (match kept as a
+// selection), reopening keeps the query. Clicks into the page or the rest
+// of the toolbar close it — Chromium behavior for free via blur-close.
+const findInput = document.createElement('input');
+findInput.id = 'find-input';
+findInput.placeholder = 'Find in page';
+findInput.spellcheck = false;
+findInput.style.display = 'none';
+const findCount = document.createElement('span');
+findCount.id = 'find-count';
+findCount.style.display = 'none';
+const mkFindBtn = (id, glyph, title) => {
+  const b = document.createElement('button');
+  b.id = id;
+  b.className = 'find-btn';
+  b.textContent = glyph;
+  b.title = title;
+  b.style.display = 'none';
+  return b;
+};
+const findPrev = mkFindBtn('find-prev', '↑', 'Previous match (Shift+Enter)');
+const findNext = mkFindBtn('find-next', '↓', 'Next match (Enter)');
+const findClose = mkFindBtn('find-close', '×', 'Close find (Esc)');
+toolbarEl.insertBefore(findInput, omni);
+toolbarEl.insertBefore(findCount, omni);
+toolbarEl.insertBefore(findPrev, omni);
+toolbarEl.insertBefore(findNext, omni);
+toolbarEl.insertBefore(findClose, omni);
+let findingOpen = false;
+let findDebounce = null;
+
+// mousedown prevented → the buttons never take focus → clicking ↑/↓/×
+// neither blurs the input (blur-close) nor steals keystrokes from it.
+for (const b of [findPrev, findNext, findClose]) {
+  b.onmousedown = (e) => e.preventDefault();
+}
+findPrev.onclick = () => window.terrarium.invoke('find_next', { forward: false });
+findNext.onclick = () => window.terrarium.invoke('find_next', { forward: true });
+findClose.onclick = () => hideFind(true);
+
+function openFind() {
+  if (grabNoteTarget != null) closeNote();
+  if (renamingSession) closeRename();
+  findingOpen = true;
+  omni.style.display = 'none';
+  findInput.style.display = '';
+  findCount.style.display = '';
+  findPrev.style.display = '';
+  findNext.style.display = '';
+  findClose.style.display = '';
+  findInput.focus();
+  try { findInput.select(); } catch {} // Chrome parity: reopening selects the query
+  // re-assert shortly after — but FOCUS ONLY, never select(): a keystroke
+  // that arrives inside this window would be selected by a second
+  // select() and overwritten by the next key ('needle' → 'eedle', found
+  // live 2026-12-09). The guard skips a field already focused.
+  setTimeout(() => {
+    if (findingOpen && document.activeElement !== findInput) findInput.focus();
+  }, 50);
+  // Reopen re-runs the cached query so highlights + count come back
+  // without retyping (Chromium behavior).
+  scheduleFindQuery();
+}
+
+/** Hide the row. notifyMain=true → also invoke find_close (main stops the
+ *  search, keeps the match as a selection, and echoes chrome:find-hide —
+ *  harmless here since hideFind re-enters as a no-op). */
+function hideFind(notifyMain) {
+  if (!findingOpen) return;
+  findingOpen = false;
+  if (findDebounce) { clearTimeout(findDebounce); findDebounce = null; }
+  findInput.style.display = 'none';
+  findCount.style.display = 'none';
+  findPrev.style.display = 'none';
+  findNext.style.display = 'none';
+  findClose.style.display = 'none';
+  omni.style.display = '';
+  if (notifyMain) window.terrarium.invoke('find_close', {});
+}
+
+function scheduleFindQuery() {
+  if (!findingOpen) return;
+  if (findDebounce) clearTimeout(findDebounce);
+  findDebounce = setTimeout(() => {
+    findDebounce = null;
+    window.terrarium.invoke('find_query', { text: findInput.value });
+  }, 100);
+}
+
+findInput.addEventListener('input', scheduleFindQuery);
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    window.terrarium.invoke('find_next', { forward: !e.shiftKey });
+  } else if (e.key === 'Escape') {
+    hideFind(true);
+  }
+});
+// Clicks into the page (window blur) or elsewhere in the toolbar
+// (focusout with a relatedTarget outside the row) close the bar —
+// Chromium's close-on-page-click, via the same blur semantics as
+// grab-note. The buttons above never take focus, so they don't trigger it.
+const inFindRow = (el) => el === findInput || el === findCount
+  || el === findPrev || el === findNext || el === findClose;
+findInput.addEventListener('focusout', (e) => {
+  if (findingOpen && !inFindRow(e.relatedTarget)) hideFind(true);
+});
+window.addEventListener('blur', () => hideFind(true));
+
+window.terrarium.findOpen(() => openFind());
+window.terrarium.findHide(() => hideFind(false));
+window.terrarium.findResult((d) => {
+  findCount.textContent = (d && d.active) + '/' + ((d && d.matches) || 0);
 });
 
 pillEl.onclick = () => {

@@ -91,11 +91,17 @@ not deduplicated — the menu build order wins, so avoid collisions.
 | `focus_omnibox` | Ctrl+L, F6, Alt+D | Focus omnibox (Enter navigates;
   **Ctrl+Enter** completes to `www.<host>.com`; Ctrl+Enter on a search term
   is treated the same as plain Enter) |
+| `find` | Ctrl+F | Find in page over the ACTIVE tab (Chromium parity: the
+  find row swaps into the toolbar's omnibox slot; Enter = next,
+  Shift+Enter = previous, Esc = close with the match kept as a selection;
+  reopening restores the query and re-finds; clicking into the page or the
+  toolbar closes it; re-finds after navigation and tab switches. Inert on
+  an agent-held tab — the shield fence swallows the key; take over first) |
 
 ## 4. What the keymap cannot do
 
 - **Bind new functionality.** The config maps *actions that exist* to
-  keys. New verbs (e.g. a find bar, downloads listing) are code changes →
+  keys. New verbs (e.g. a downloads listing surface) are code changes →
   rebuild + `pacman -U`.
 - **Bind control-plane verbs.** Use/release live in the tab-UI buttons
   and the CLI/bridge verbs by design (the control hierarchy is not a

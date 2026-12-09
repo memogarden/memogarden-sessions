@@ -32,6 +32,7 @@ const DEFAULT_KEYMAP = {
   tab_8: ['CmdOrCtrl+8'],
   last_tab: ['CmdOrCtrl+9'],
   focus_omnibox: ['CmdOrCtrl+L', 'F6', 'Alt+D'],
+  find: ['CmdOrCtrl+F'],
   zoom_in: ['CmdOrCtrl+=', 'CmdOrCtrl+Plus'],
   zoom_out: ['CmdOrCtrl+-'],
   zoom_reset: ['CmdOrCtrl+0'],
@@ -60,7 +61,7 @@ const MENU_SECTIONS = [
   ['sep'],
   ['tab_1', 'tab_2', 'tab_3', 'tab_4', 'tab_5', 'tab_6', 'tab_7', 'tab_8', 'last_tab'],
   ['sep'],
-  ['focus_omnibox'],
+  ['focus_omnibox', 'find'],
   ['sep'],
   ['devtools', 'devtools_console', 'inspect_element'],
 ];
@@ -113,7 +114,7 @@ const LABELS = {
   print: 'Print page', save_page: 'Save page to custody', fullscreen: 'Fullscreen',
   new_session: 'Begin New Session', switch_session: 'Load / Switch Session', new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
   next_tab: 'Next tab', prev_tab: 'Previous tab',
-  focus_omnibox: 'Focus omnibox', devtools: 'Page DevTools',
+  focus_omnibox: 'Focus omnibox', find: 'Find in page…', devtools: 'Page DevTools',
   devtools_console: 'Page DevTools (console)', inspect_element: 'Inspect element',
   last_tab: 'Go to last tab',
 };

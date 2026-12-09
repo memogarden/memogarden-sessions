@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('terrarium', {
   grabNote: (cb) => ipcRenderer.on('chrome:grab-note', (_e, id) => cb(id)),
   renameSession: (cb) => ipcRenderer.on('chrome:rename-session', (_e, data) => cb(data)),
   downloads: (cb) => ipcRenderer.on('chrome:downloads', (_e, d) => cb(d)),
+  // Find in page (Ctrl+F): the main-process FindController pushes the open
+  // signal (accelerator runner), the found-in-page counters, and the hide
+  // signal (bar closed or the find tab switched away).
+  findOpen: (cb) => ipcRenderer.on('chrome:find-open', (_e, data) => cb(data)),
+  findResult: (cb) => ipcRenderer.on('chrome:find-result', (_e, d) => cb(d)),
+  findHide: (cb) => ipcRenderer.on('chrome:find-hide', () => cb()),
   invoke: (action, args) => ipcRenderer.invoke('chrome:invoke', action, args),
 });
 
