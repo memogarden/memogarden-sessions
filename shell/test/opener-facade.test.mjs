@@ -146,12 +146,23 @@ test('checkTargetOrigin: *, exact match, / same-origin marker, mismatch, junk', 
   assert.equal(Tabs.checkTargetOrigin('not a url', childOrigin, openerOrigin), false);
 });
 
-test('buildOpenerDeliverJs: evals to a real window.postMessage with payload + child origin', () => {
+test('buildOpenerDeliverJs: dispatches a MessageEvent carrying the payload + child origin', () => {
   const js = Tabs.buildOpenerDeliverJs(JSON.stringify({ code: 'C', n: 2 }), 'https://child.example');
-  const calls = [];
-  const fakeWindow = { postMessage: (m, o) => calls.push([m, o]) };
-  new Function('window', js)(fakeWindow);
-  assert.deepEqual(calls, [[{ code: 'C', n: 2 }, 'https://child.example']]);
+  const events = [];
+  const fakeWindow = { dispatchEvent: (ev) => events.push(ev) };
+  new Function('window', 'MessageEvent', js)(fakeWindow, class MessageEvent {
+    constructor(type, init) { Object.assign(this, init); this.type = type; }
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'message');
+  assert.deepEqual(events[0].data, { code: 'C', n: 2 });
+  assert.equal(events[0].origin, 'https://child.example', 'the CHILD origin is stamped, not the opener');
+});
+
+test('originOf: postMessage-style origin incl. the file:// literal', () => {
+  assert.equal(Tabs.originOf('https://child.example/relay?code=x'), 'https://child.example');
+  assert.equal(Tabs.originOf('file:///tmp/child.html'), 'file://', 'WHATWG would say "null"');
+  assert.equal(Tabs.originOf('not a url'), null);
 });
 
 test('handleOpenerRelay: refuses non-opener-born and unknown senders', async () => {
@@ -172,7 +183,7 @@ test('handleOpenerRelay post: delivers into the opener with the child origin', a
   assert.deepEqual(res, { ok: true, delivered: true });
   const openerWc = tabs.views.get(openerId).view.webContents;
   assert.equal(openerWc.scripts.length, 1);
-  assert.match(openerWc.scripts[0], /window\.postMessage/);
+  assert.match(openerWc.scripts[0], /window\.dispatchEvent\(new MessageEvent\('message'/);
   assert.match(openerWc.scripts[0], /JSON\.parse\("\{\\"code\\":\\"X\\"\}"\)/);
   assert.match(openerWc.scripts[0], /https:\/\/child\.example/);
   assert.equal(childId != null, true);

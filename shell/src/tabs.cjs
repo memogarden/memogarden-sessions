@@ -1391,6 +1391,17 @@ class Tabs {
     return { t, o: this.views.get(t.openerId) || null };
   }
 
+  /** PostMessage-style origin of a URL: WHATWG URL serializes file: origins
+   *  as the string 'null', but Chromium's MessageEvent.origin for file:
+   *  documents is the literal 'file://' — parity there too. null when
+   *  unparseable. */
+  static originOf(url) {
+    try {
+      const u = new URL(String(url));
+      return u.protocol === 'file:' ? 'file://' : u.origin;
+    } catch { return null; }
+  }
+
   /** Delivery-time targetOrigin enforcement (postMessage semantics: checked
    *  against the receiving document's CURRENT origin). '*' wildcards; '/'
    *  means "same origin as the calling script" (the child); anything else
@@ -1403,14 +1414,16 @@ class Tabs {
     return want != null && want === openerOrigin;
   }
 
-  /** The real window.postMessage into the opener's main world — the page's
-   *  message listener sees a native MessageEvent with the CHILD's origin in
-   *  event.origin. v1 fidelity limit: event.source is the opener's own
-   *  window, and payloads are JSON-transported (structured-clone-safe values
-   *  that JSON can't carry — Blob/ArrayBuffer — are rejected earlier).
+  /** Delivery into the opener's main world as a MessageEvent the page's
+   *  `message` listener sees with the CHILD's origin in event.origin.
+   *  (Native window.postMessage from a browser-process-injected script
+   *  would stamp the OPENER's own origin — live-verified — which real
+   *  relay pages reject; the synthetic event carries the true sender
+   *  origin instead. isTrusted=false and event.source=null are the v1
+   *  fidelity limits; payloads are JSON-transported.)
    *  Static so plain-node tests can eval the shape without a DOM. */
   static buildOpenerDeliverJs(messageJson, childOrigin) {
-    return `(() => { window.postMessage(JSON.parse(${JSON.stringify(String(messageJson))}), ${JSON.stringify(String(childOrigin))}); })()`;
+    return `(() => { window.dispatchEvent(new MessageEvent('message', { data: JSON.parse(${JSON.stringify(String(messageJson))}), origin: ${JSON.stringify(String(childOrigin))}, source: null })); })()`;
   }
 
   /** ipc entrypoint — main.cjs wires 'chrome:opener-relay' here with
@@ -1422,10 +1435,8 @@ class Tabs {
     if (!env || typeof env !== 'object') return { ok: false, refused: 'bad-envelope' };
     if (env.kind === 'post') {
       if (!o) return { ok: true, delivered: false, reason: 'opener-gone' };
-      let childOrigin = null;
-      let openerOrigin = null;
-      try { childOrigin = new URL(t.view.webContents.getURL() || '').origin; } catch {}
-      try { openerOrigin = new URL(o.view.webContents.getURL() || '').origin; } catch {}
+      const childOrigin = Tabs.originOf(t.view.webContents.getURL() || '');
+      const openerOrigin = Tabs.originOf(o.view.webContents.getURL() || '');
       if (!Tabs.checkTargetOrigin(env.targetOrigin, childOrigin, openerOrigin)) {
         return { ok: true, delivered: false, reason: 'target-origin' };
       }
