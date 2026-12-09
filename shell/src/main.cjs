@@ -260,6 +260,14 @@ async function main() {
   tabs.onTabActivated = (id) => find.onTabActivated(id);
   tabs.onPageLoaded = (tabId) => find.onPageLoaded(tabId);
 
+  // Opener facade relays (issue #33): window-open-born tabs postMessage /
+  // focus / navigate / close their opener through the facade preload. The
+  // sender's webContents is the identity — tabs.handleOpenerRelay refuses
+  // anything that isn't an opener-born tab, so only those pages reach this.
+  surface.ipc.on('chrome:opener-relay', (e, env) => {
+    try { tabs.handleOpenerRelay(e.sender, env); } catch {}
+  });
+
   custody.attach(
     surface.session.partition('persist:main'),
     path.join(sessionDir, 'downloads'),

@@ -45,6 +45,11 @@ module.exports = {
           partition,
           ...(opts.backgroundThrottling === false ? { backgroundThrottling: false } : {}),
           ...(opts.offscreen ? { offscreen: true } : {}),
+          // issue #33: opener-born tabs get the facade preload; the birth
+          // flag rides argv so the sandboxed preload needs no ipc probe
+          ...(opts.preload ? { preload: opts.preload } : {}),
+          ...(Array.isArray(opts.additionalArguments) && opts.additionalArguments.length
+            ? { additionalArguments: opts.additionalArguments } : {}),
         },
       });
       if (opts.offscreen && typeof v.webContents.setFrameRate === 'function') {
