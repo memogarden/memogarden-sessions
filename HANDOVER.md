@@ -1,5 +1,30 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Opener facade: window-open-born tabs get `window.opener` back (issue #33, 2026-12-09 — fb957ea + 17dba6c, merged 4dbe8cd, **INSTALLED AS 0.1.0-29 ~19:08 +08 via sudo-gate**; package files byte-verified vs main; live-verified on the installed build via a scratch session: fixture relay landed `GOT:{"code":"TESTCODE-123"} origin=file://`, child self-closed, opener active; reopen click re-ran the cycle with the mid-flight child observed)
+
+Found live on a bank form-builder flow: the deny+create window-open path
+(16b9f16) severed Chromium's `window.opener` — login relays (auth code
+postMessaged back to the opener, `opener.focus()`, `window.close()`)
+died in a blank tab. The fix: window-open-born tabs carry a per-view
+preload (`src/opener-facade.preload.cjs`, birth flag via
+`additionalArguments` — OFF switch if it loads anywhere else) that
+installs the facade into the page's MAIN world BEFORE page scripts:
+`opener.postMessage/closed/focus`, `opener.location` set-only,
+`window.close()` closing just the tab. Routing is main-side
+(`tabs.cjs` `handleOpenerRelay`, channel `chrome:opener-relay` wired in
+main.cjs; sender webContents = identity). Delivery is a SYNTHETIC
+MessageEvent — live finding: native `window.postMessage` from an
+injected script stamps the OPENER's own origin into `event.origin`,
+which real relay pages reject; `Tabs.originOf` keeps file: documents
+serializing as the literal `'file://'`. Seam gained `preload` +
+`additionalArguments` opts in `view.create`; `promoteOnscreen`
+preserves the link; `focus()` respects the never-map contract. v1
+limits: `window.open()` still returns null (returned-handle scripting
+is a separate gap), `event.source=null`, `isTrusted=false`, payloads
+JSON-transported. 190/190 units (16 new) + `npm run smoke:opener`
+(real electron, head-inline relay fixture). Open sessions need a
+close/reopen to pick up the new shell JS.
+
 ## Real-input dispatch: `click` gets a trusted pointer path (issue #28, 2026-12-01 — 6d7724e + the unmapped-window paint-holding fix 3fc30d4; **INSTALLED AS 0.1.0-15 ~08:46 +08 via sudo-gate** (pkgrel bump in sysadmin, makepkg re-clone, operator tap; package files byte-verified vs main + live-verified UNMAPPED on the installed build: `--real` click delivered+activated, ref click delivered, `press_key` Enter arrives trusted — the v3 hot-copy drift is resolved too); python client + daemon need nothing (daemon forwards params generically, untouched))
 
 The WhatsApp provider's five probe ticks (2026-12-01 night) proved
