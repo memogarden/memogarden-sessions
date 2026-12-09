@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- Issue #33 live-verification fixture: the OPENER side. Opens child.html
+     (window.open), receives the relayed message, renders the verdict into the
+     DOM so snapshot/content can assert it. file:// — open via the shell. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>opener-relay parent</title>
+<script>
+  window.addEventListener('message', (ev) => {
+    if (!ev.data || ev.data.__terrariumOpener) return; // shell envelope noise
+    const el = () => document.getElementById('result');
+    const render = (html) => { if (el()) el().innerHTML = html; };
+    render('GOT:' + JSON.stringify(ev.data) + ' origin=' + ev.origin);
+    window.__gotRelay = { data: ev.data, origin: ev.origin };
+  });
+</script>
+</head>
+<body>
+<h2>parent</h2>
+<div id="result">READY</div>
+<button onclick="openChild()">reopen</button>
+<script>
+  function openChild() {
+    const w = window.open('child.html', '_blank');
+    document.getElementById('result').textContent = w ? 'OPENED' : 'OPEN-RETURNED-NULL';
+  }
+  setTimeout(openChild, 400);
+</script>
+</body>
+</html>

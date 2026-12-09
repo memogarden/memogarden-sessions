@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- Issue #33 fixture: DEFERRED relay variant — relays on window load, not at
+     parse time. Contrast case for child.html (head-inline): this one succeeds
+     even if the facade lands late, so a green child.html is the real timing
+     proof. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>opener-relay child deferred</title>
+</head>
+<body>
+<h2>child-deferred</h2>
+<div id="verdict">pending</div>
+<script>
+  window.addEventListener('load', () => {
+    const v = document.getElementById('verdict');
+    try {
+      const opener = window.opener;
+      if (!opener) { v.textContent = 'no-opener'; return; }
+      opener.postMessage({ code: 'TESTCODE-DEFERRED' }, '*');
+      v.textContent = 'posted';
+      setTimeout(() => { try { window.close(); } catch (e) {} }, 400);
+    } catch (e) { v.textContent = 'failed:' + (e.name || e.message); }
+  });
+</script>
+</body>
+</html>

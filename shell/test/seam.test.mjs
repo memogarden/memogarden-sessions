@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Seam discipline (architecture §6): src/adapter/surface.cjs is the ONLY
-// main-process module that imports electron. chrome-preload.cjs is exempt
-// (renderer context: require('electron') IS the sanctioned API there).
+// main-process module that imports electron. chrome-preload.cjs and
+// opener-facade.preload.cjs are exempt (renderer context: require('electron')
+// IS the sanctioned API there).
 // items.cjs imports nothing electron — it runs in plain node via the CLI.
 
 test('adapter seam: no electron imports outside the sanctioned places', () => {
@@ -15,6 +16,7 @@ test('adapter seam: no electron imports outside the sanctioned places', () => {
   for (const f of fs.readdirSync(srcDir)) {
     if (!f.endsWith('.cjs') && !f.endsWith('.js')) continue;
     if (f === 'chrome-preload.cjs') continue; // renderer preload — sanctioned
+    if (f === 'opener-facade.preload.cjs') continue; // renderer preload — sanctioned (#33)
     const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
     if (/require\(\s*['"]electron['"]\s*\)|from\s+['"]electron['"]/.test(text)) {
       violations.push('src/' + f);

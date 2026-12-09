@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Issue #33 live-verification fixture: the RELAY (child) side. The relay
+     script is HEAD-INLINE on purpose — it runs at parse time, BEFORE
+     dom-ready, mirroring the real bank relay pages. If the facade is not
+     installed by then, the verdict renders NO-OPENER and the fix is racy. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>opener-relay child</title>
+<script>
+  window.__relay = { status: 'pending', errors: [] };
+  (function () {
+    let opener = null;
+    try {
+      opener = window.opener;
+    } catch (e) {
+      window.__relay.errors.push('read:' + e.name);
+      return;
+    }
+    if (!opener) { window.__relay.status = 'no-opener'; return; }
+    try {
+      opener.postMessage({ code: 'TESTCODE-123' }, '*');
+      window.__relay.status = 'posted';
+    } catch (e) {
+      window.__relay.status = 'post-failed';
+      window.__relay.errors.push('post:' + (e.name || e.message));
+      return;
+    }
+    try { opener.focus(); window.__relay.focus = 'ok'; }
+    catch (e) { window.__relay.errors.push('focus:' + (e.name || e.message)); }
+    try { if (opener.closed === false) window.__relay.closedProbe = 'ok'; }
+    catch (e) { window.__relay.errors.push('closed:' + (e.name || e.message)); }
+    setTimeout(() => { try { window.close(); } catch (e) {} }, 400);
+  })();
+</script>
+</head>
+<body>
+<h2>child</h2>
+<script>
+  document.body.insertAdjacentHTML('beforeend',
+    '<div id="verdict">' + window.__relay.status + '</div>' +
+    '<div id="detail">' + JSON.stringify(window.__relay) + '</div>');
+</script>
+</body>
+</html>

@@ -65,6 +65,7 @@ class Tabs {
     this.onPageLoaded = null;
     this.nextId = 1;
     this.activeId = null;
+    this._openerBornCount = 0; // #33: window-open-born tabs awaiting facade state pushes
     win.on('resize', () => {
       // Popup-anchor slice: an open action overlay would hold stale bounds
       // after a resize — Chrome parity is close-on-move/resize (simpler and
@@ -84,14 +85,24 @@ class Tabs {
     // 2026-12-01; electron-chrome-extensions README also forbids mixing them).
   }
 
-  create(url, restore, actor, forcedId) {
+  // openerId (#33): when set, this tab was born from window.open/target=_blank
+  // in tab `openerId` — Chromium's opener wiring was severed by the deny+create
+  // window-open path, so the facade preload restores the surface the page
+  // expects (window.opener + script-opened window.close()).
+  create(url, restore, actor, forcedId, openerId) {
     const id = forcedId != null ? forcedId : this.nextId++;
     const useOffscreen = this.backgroundOpen && !this._revealed;
+    const openerBorn = openerId != null;
     const view = this.surface.view.create('persist:main', {
       backgroundThrottling: !this.backgroundOpen,
       offscreen: useOffscreen,
+      ...(openerBorn ? {
+        preload: path.join(__dirname, 'opener-facade.preload.cjs'),
+        additionalArguments: ['terrarium-opener-born=1'],
+      } : {}),
     });
-    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen };
+    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen, openerId: openerBorn ? openerId : null };
+    if (openerBorn) this._openerBornCount++;
     this.views.set(id, t);
     const wc = view.webContents;
 
@@ -111,8 +122,12 @@ class Tabs {
     // BrowserWindow OUTSIDE the tab registry — off-shell chrome AND its
     // navigations never fire onNav, so those visits were never captured
     // as facts (found by the operator's Ctrl+click question, 2026-11-30).
+    // Issue #33: the deny also severs Chromium's window.opener wiring —
+    // every opener-relay flow (login handoffs that postMessage back, focus
+    // the opener, close themselves) was dead. Passing this tab's id marks
+    // the born tab opener-born; the facade preload rebuilds the surface.
     wc.setWindowOpenHandler(({ url: openUrl }) => {
-      try { this.create(openUrl || null); } catch {}
+      try { this.create(openUrl || null, null, null, null, id); } catch {}
       return { action: 'deny' };
     });
     wc.on('page-title-updated', (_e, title) => { t.title = title; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
@@ -309,6 +324,7 @@ class Tabs {
     this.resolveVisit(t);
     this.views.delete(id);
     this.controls.delete(id);
+    if (t.openerId != null && this._openerBornCount > 0) this._openerBornCount--;
     if (this.ext) { try { this.ext.removeTab(t.view.webContents); } catch {} } // extension tab tracking
     try { this.win.contentView.removeChildView(t.view); } catch {}
     try { t.view.webContents.close(); } catch {}
@@ -348,7 +364,8 @@ class Tabs {
       try { this.win.contentView.removeChildView(old.view); } catch {}
       try { old.view.webContents.close(); } catch {}
       this.views.delete(old.id);
-      this.create(fallbackUrl, restore, null, old.id);
+      if (old.openerId != null && this._openerBornCount > 0) this._openerBornCount--; // recreated below
+      this.create(fallbackUrl, restore, null, old.id, old.openerId);
     }
     if (prevActive != null && this.views.has(prevActive)) this.activate(prevActive);
   }
@@ -1343,6 +1360,100 @@ class Tabs {
       pillTooltip: formatPillTooltip(meta),
       scopeColor: scopeColor(this.sessionMeta.scope),
     });
+    if (this._openerBornCount > 0) this.syncOpenerState();
+  }
+
+  /** #33: push opener liveness + current URL to every window-open-born tab's
+   *  facade, so `opener.closed` and `opener.location.toString()` answer from
+   *  the latest state (async, best-effort — same honesty as page titles). */
+  syncOpenerState() {
+    for (const t of this.views.values()) {
+      if (t.openerId == null) continue;
+      const o = this.views.get(t.openerId);
+      let url = null;
+      if (o) { try { url = o.view.webContents.getURL() || null; } catch {} }
+      try { t.view.webContents.send('chrome:opener-state', { closed: !o, url }); } catch {}
+    }
+  }
+
+  // ---- opener facade routing (issue #33) ----
+  // window.open-born tabs relay to their opener through the facade preload's
+  // envelopes; the sender's IDENTITY is the webContents — envelope claims
+  // carry no authority, and only opener-born tabs route at all.
+
+  /** Routing pair for a relay sender: {t: the born tab, o: its opener or
+   *  null} — null when the sender isn't an opener-born tab. */
+  openerRouteFor(senderWc) {
+    const id = this.idOfWc(senderWc);
+    if (id == null) return null;
+    const t = this.views.get(id);
+    if (!t || t.openerId == null) return null;
+    return { t, o: this.views.get(t.openerId) || null };
+  }
+
+  /** Delivery-time targetOrigin enforcement (postMessage semantics: checked
+   *  against the receiving document's CURRENT origin). '*' wildcards; '/'
+   *  means "same origin as the calling script" (the child); anything else
+   *  must parse to an origin equal to the opener's. */
+  static checkTargetOrigin(targetOrigin, childOrigin, openerOrigin) {
+    if (targetOrigin === '*') return true;
+    let want = null;
+    if (targetOrigin === '/') want = childOrigin;
+    else { try { want = new URL(String(targetOrigin)).origin; } catch {} }
+    return want != null && want === openerOrigin;
+  }
+
+  /** The real window.postMessage into the opener's main world — the page's
+   *  message listener sees a native MessageEvent with the CHILD's origin in
+   *  event.origin. v1 fidelity limit: event.source is the opener's own
+   *  window, and payloads are JSON-transported (structured-clone-safe values
+   *  that JSON can't carry — Blob/ArrayBuffer — are rejected earlier).
+   *  Static so plain-node tests can eval the shape without a DOM. */
+  static buildOpenerDeliverJs(messageJson, childOrigin) {
+    return `(() => { window.postMessage(JSON.parse(${JSON.stringify(String(messageJson))}), ${JSON.stringify(String(childOrigin))}); })()`;
+  }
+
+  /** ipc entrypoint — main.cjs wires 'chrome:opener-relay' here with
+   *  event.sender. Never throws into the ipc layer; results are facts. */
+  async handleOpenerRelay(senderWc, env) {
+    const route = this.openerRouteFor(senderWc);
+    if (!route) return { ok: false, refused: 'not-opener-born' };
+    const { t, o } = route;
+    if (!env || typeof env !== 'object') return { ok: false, refused: 'bad-envelope' };
+    if (env.kind === 'post') {
+      if (!o) return { ok: true, delivered: false, reason: 'opener-gone' };
+      let childOrigin = null;
+      let openerOrigin = null;
+      try { childOrigin = new URL(t.view.webContents.getURL() || '').origin; } catch {}
+      try { openerOrigin = new URL(o.view.webContents.getURL() || '').origin; } catch {}
+      if (!Tabs.checkTargetOrigin(env.targetOrigin, childOrigin, openerOrigin)) {
+        return { ok: true, delivered: false, reason: 'target-origin' };
+      }
+      let json;
+      try { json = JSON.stringify(env.message); } catch { return { ok: true, delivered: false, reason: 'non-json' }; }
+      try { await o.view.webContents.executeJavaScript(Tabs.buildOpenerDeliverJs(json, childOrigin)); } catch {}
+      return { ok: true, delivered: true };
+    }
+    if (env.kind === 'location') {
+      if (!o) return { ok: false, refused: 'opener-gone' };
+      const url = toURL(String(env.url || ''));
+      if (!url) return { ok: false, refused: 'bad-url' };
+      o.view.webContents.loadURL(url).catch(() => {}); // did-fail-load owns the event
+      return { ok: true, navigated: true, url };
+    }
+    if (env.kind === 'focus') {
+      if (!o) return { ok: false, refused: 'opener-gone' };
+      this.activate(o.id); // tab switch; window raising below respects the never-map contract
+      if (!this.backgroundOpen || this._revealed) { try { this.win.focus(); } catch {} }
+      return { ok: true, focused: true };
+    }
+    if (env.kind === 'close') {
+      // Chrome parity: script-opened windows close on window.close(). This
+      // is the ONLY page-reachable close — regular tabs are untouched.
+      this.close(t.id);
+      return { ok: true, closed: true };
+    }
+    return { ok: false, refused: 'unknown-kind' };
   }
 
   syncTitle() {
