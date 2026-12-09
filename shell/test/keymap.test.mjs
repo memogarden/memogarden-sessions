@@ -73,3 +73,12 @@ test('buildMenuSpec: ordered items with ids, separators preserved, unbound actio
   assert.match(first.id, /^back#Alt\+Left$/);
   assert.ok(spec.some((i) => i.type === 'separator'), 'separators preserved');
 });
+
+test('find (Ctrl+F): shipped binding + menu item (the find-in-page slice)', () => {
+  assert.deepEqual(DEFAULT_KEYMAP.find, ['CmdOrCtrl+F']);
+  const spec = buildMenuSpec(DEFAULT_KEYMAP, MENU_SECTIONS);
+  const items = spec.filter((i) => i.action === 'find');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].label, 'Find in page…');
+  assert.deepEqual(items[0].accelerators, ['CmdOrCtrl+F']);
+});

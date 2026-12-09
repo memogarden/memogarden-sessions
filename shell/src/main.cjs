@@ -17,6 +17,7 @@ const { createTracker } = require('./downloads.cjs');
 const { DownloadPane } = require('./pane.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
+const { FindController } = require('./find.cjs');
 const { Bridge } = require('./bridge.cjs');
 const { notify } = require('./notify.cjs');
 const keymap = require('./keymap.cjs');
@@ -227,6 +228,13 @@ async function main() {
   globalThis.__terrariumWin = win;   // second-instance focus target
   globalThis.__terrariumExtensions = extensions; // test hook (extension smoke)
 
+  // Find in page (Ctrl+F, the README-promised slice): Chromium-style
+  // search over the ACTIVE tab. The bar lives in the chrome UI's toolbar
+  // row (76px-chrome constraint — same swap-into-the-omnibox-slot pattern
+  // as grab-note/rename); this controller owns the search state machine.
+  const find = new FindController({ tabs, win });
+  globalThis.__terrariumFind = find; // test hook (playwright find smoke)
+
   // Slice 3a control plane: the daemon connects here for dispatch + fact
   // emission (0600 unix socket, fs-perms auth — §4 spirit). Daemon-less
   // operation is unaffected: nobody connects, nothing changes.
@@ -241,7 +249,16 @@ async function main() {
   // the mirror entry and a queued agent use resolves ("tab closed before
   // the handover") instead of hanging until bridge loss. The daemon's
   // handler existed since slice 3a — this is its missing emitter (#1).
-  tabs.onTabClosed = (id) => bridge.broadcast({ type: 'event', event: 'tab_closed', tab: id });
+  tabs.onTabClosed = (id) => {
+    bridge.broadcast({ type: 'event', event: 'tab_closed', tab: id });
+    find.onTabClosed(id); // the find target died — forget it (next activation retargets)
+  };
+
+  // Find in page (Ctrl+F): hooks feed the controller the tab-model events
+  // it needs; the bar itself lives in the chrome UI's find row (renderer).
+  tabs.onFoundInPage = (tabId, result) => find.onFound(tabId, result);
+  tabs.onTabActivated = (id) => find.onTabActivated(id);
+  tabs.onPageLoaded = (tabId) => find.onPageLoaded(tabId);
 
   custody.attach(
     surface.session.partition('persist:main'),
@@ -549,6 +566,11 @@ async function main() {
     if (action === 'use_note') {
       return bridge.noteReason(args.id, String(args.reason || '').trim());
     }
+    // Find-in-page actions (chrome renderer find row): query / next /
+    // prev / close. Routed before the tabs.handle fallthrough.
+    if (action === 'find_query' || action === 'find_next' || action === 'find_close') {
+      return find.handle(action, args || {});
+    }
     if (action === 'new_tab' && !(args && args.url)) {
       // Operator-initiated BLANK new tab (+ button / ipc path): focus the
       // omnibox with everything selected, Chromium-style — typing replaces
@@ -590,6 +612,14 @@ async function main() {
     next_tab: () => tabs.cycle(1),
     prev_tab: () => tabs.cycle(-1),
     focus_omnibox: () => focusOmni(),
+    find: () => {
+      // Ctrl+F: the chrome view must hold VIEW focus for the find input to
+      // take keystrokes (same handoff as focusOmni — after page activity
+      // focus sits in the page's WebContentsView and the hotkey field
+      // would look dead), then the renderer opens the row.
+      focusChromeView();
+      find.open();
+    },
     devtools: () => tabs.devTools(),
     devtools_console: () => tabs.devTools(), // detached — console reachable from there
     inspect_element: () => tabs.inspectElement(),

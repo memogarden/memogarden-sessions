@@ -56,6 +56,13 @@ class Tabs {
     // daemon as tab_closed events (arbiter mirror entry dropped, queued
     // agent uses resolve) — see bridge.cjs close_tab + main.cjs wiring.
     this.onTabClosed = null;
+    // Optional hooks for the find-in-page controller (main wires them to
+    // FindController): found-in-page results, active-tab switches (re-run
+    // the search on the new tab), main-frame load settles (navigation
+    // clears highlights — re-run keeps the counter honest).
+    this.onFoundInPage = null;
+    this.onTabActivated = null;
+    this.onPageLoaded = null;
     this.nextId = 1;
     this.activeId = null;
     win.on('resize', () => {
@@ -97,6 +104,7 @@ class Tabs {
     wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) this.onFail(t, code, desc, url); });
     wc.on('did-frame-finish-load', (_e, isMainFrame) => { if (!isMainFrame) this.captureSubframes(t); });
+    wc.on('found-in-page', (_e, result) => { if (this.onFoundInPage) { try { this.onFoundInPage(t.id, result); } catch {} } });
     if (this.ext) { try { this.ext.addTab(wc, this.win); } catch {} } // extension tab tracking
     // target=_blank / Ctrl+click / window.open → a NEW TAB IN-SESSION, not
     // a native popup: without this handler Electron spawns a chrome-less
@@ -123,6 +131,7 @@ class Tabs {
       try { const wt = wc.getTitle(); if (wt) t.title = wt; } catch {}
       this.captureSubframes(t);
       this.scheduleResolve(t, FRAME_SETTLE_MS);
+      if (this.onPageLoaded) { try { this.onPageLoaded(t.id); } catch {} } // find: re-run post-navigation
       this.push();
       this.syncTitle();
     });
@@ -276,6 +285,7 @@ class Tabs {
     try { this.win.contentView.addChildView(t.view); } catch {}
     this.activeId = id;
     if (this.ext) { try { this.ext.selectTab(t.view.webContents); } catch {} } // extension active-tab state
+    if (this.onTabActivated) { try { this.onTabActivated(id); } catch {} } // find: retarget + re-run
     this.layout();
     this.push();
     this.syncTitle();
