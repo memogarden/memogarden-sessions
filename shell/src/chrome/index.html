@@ -21,13 +21,42 @@
     background: var(--bar);
     border-bottom: 1px solid var(--line);
   }
+  /* The strip scrolls horizontally once tabs exceed it (renderer.js converts
+     plain wheel to horizontal; Chromium only maps Shift+wheel natively). The
+     fades hint tabs beyond either edge; pointer-events none so clicks pass
+     through to the tabs underneath. */
+  #tabwrap {
+    position: relative; /* anchors the edge fades */
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  #tabs {
+    display: flex;
+    gap: 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none; /* no scrollbar in a 38px strip — wheel is the gesture */
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  #fade-l, #fade-r {
+    position: absolute;
+    top: 0; bottom: 0; width: 20px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+  #fade-l { left: 0; background: linear-gradient(to right, var(--bar) 35%, transparent); }
+  #fade-r { right: 0; background: linear-gradient(to left, var(--bar) 35%, transparent); }
+  #fade-l.on, #fade-r.on { opacity: 1; }
   .tab {
     display: flex;
     align-items: center;
     gap: 6px;
     flex: 0 1 auto;
     max-width: 220px;
-    min-width: 40px; /* shrinks under strip pressure so the + stays reachable */
+    min-width: 64px; /* at rest = favicon + close fit; the title may collapse */
     height: 30px;
     padding: 0 8px;
     border-radius: 8px 8px 0 0;
@@ -43,6 +72,11 @@
   @keyframes mg-blink { from { background: #fdf3e0; } to { background: #fbeccb; } }
   .tab.op-held span { color: #3a4d8f; font-weight: 600; }
   .tab.op-held { background: #eaeefb; box-shadow: 0 -1px 0 #8a9fd6 inset; }
+  /* Control-bearing states reserve room for ctl + close + favicon at min
+     width: the negotiation buttons (⬅ grab / ⮕ release) are a pending
+     custody conversation and must never be squeezed out, and the active
+     tab is where the pin stays visible. Title still collapses first. */
+  .tab.active, .tab.agent-held, .tab.op-held, .tab.queued-ask { min-width: 96px; }
   .tab img { width: 16px; height: 16px; flex: none; }
   .tab span { overflow: hidden; text-overflow: ellipsis; flex: 1; }
   .tab .x {
@@ -150,6 +184,15 @@
   .tab .ctl.use:hover, .tab .ctl.release:hover { background: #eaeefb; }
   .tab.queued-ask .ctl.release { color: #1f6b3a; border-color: #7fae82; font-weight: 700; }
   .tab.queued-ask .ctl.release:hover { background: #e9f4ea; }
+  /* Custody pin (📌 use) is an at-rest luxury: hidden on inactive tabs,
+     hover-revealed there (the tab grows to 96px so the button has a real
+     hit target — safe since the strip scrolls now). The active tab keeps
+     it visible: you pin what you're looking at, and the feature stays
+     discoverable in a crowded strip. ⬅ grab / ⮕ release / × close never
+     hide — pending states and closing are always actionable. */
+  .tab:not(.active) .ctl.use { display: none; }
+  .tab:not(.active):hover { min-width: 96px; }
+  .tab:not(.active):hover .ctl.use { display: flex; }
   #reason-label {
     flex: none; font-size: 12px; font-weight: 600; color: #9a6b16;
     background: #fdf3e0; border: 1px solid #d9b26a; border-right: 0;
@@ -201,7 +244,11 @@
 </head>
 <body>
   <div id="tabstrip">
-    <div id="tabs" style="display:flex; gap:2px; overflow:hidden; flex:0 1 auto; min-width:0"></div>
+    <div id="tabwrap">
+      <div id="tabs"></div>
+      <div id="fade-l"></div>
+      <div id="fade-r"></div>
+    </div>
     <button id="newtab" title="New tab (Ctrl+T)">+</button>
   </div>
   <div id="toolbar">

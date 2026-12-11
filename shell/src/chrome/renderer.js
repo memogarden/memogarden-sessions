@@ -31,6 +31,29 @@ window.terrarium.focusOmni(() => {
 window.terrarium.grabNote((id) => openGrabNote(id));
 window.terrarium.renameSession((data) => openRenameSession(data && data.label));
 
+// ---- tab strip scrolling + edge fades (many-tabs slice, 2026-12-11) ----
+// #tabs scrolls horizontally once tabs exceed the strip (scrollbar hidden —
+// wheel is the gesture). Chromium maps only Shift+wheel to horizontal
+// natively, so plain wheel is converted here. Fades signal tabs beyond
+// either edge; render() and the scroll/resize events refresh them.
+const fadeL = document.getElementById('fade-l');
+const fadeR = document.getElementById('fade-r');
+function updateFades() {
+  const max = tabsEl.scrollWidth - tabsEl.clientWidth;
+  fadeL.classList.toggle('on', tabsEl.scrollLeft > 1);
+  fadeR.classList.toggle('on', tabsEl.scrollLeft < max - 1);
+}
+tabsEl.addEventListener('scroll', updateFades, { passive: true });
+window.addEventListener('resize', updateFades);
+tabsEl.addEventListener('wheel', (e) => {
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // already horizontal
+  if (tabsEl.scrollWidth <= tabsEl.clientWidth) return; // nothing to scroll
+  e.preventDefault();
+  tabsEl.scrollLeft += e.deltaY;
+}, { passive: false });
+
+let lastActiveId = null; // reveal-on-switch guard, see render()
+
 function render() {
   tabsEl.textContent = '';
   for (const t of state.tabs) {
@@ -128,6 +151,17 @@ function render() {
   pillEl.title = state.pillTooltip || state.session || 'Terrarium';
   pillEl.style.setProperty('--pill-color', state.scopeColor || '#6b7280');
   pillEl.classList.toggle('is-kept', !!state.keep);
+
+  // Strip now scrolls: reveal the tab you switched TO (minimal nudge, only
+  // on an actual switch — re-centering on every state push would yank the
+  // strip while you're reading an inactive tab), then refresh the fades for
+  // the new widths (tab count / hover growth change scrollWidth).
+  if (active && active.id !== lastActiveId) {
+    lastActiveId = active.id;
+    const activeEl = tabsEl.querySelector('.tab.active');
+    if (activeEl) activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  updateFades();
 }
 
 // ---- grab-note input: swaps INTO the omnibox slot ----
