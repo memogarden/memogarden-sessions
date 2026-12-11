@@ -1,5 +1,49 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; pkgrel 0.1.0-30 pending install)
+
+Operator ruling (12-11, from the many-tabs screenshot): the custody pin
+drowned the tab grip at min width, and the strip CLIPPED overflow with no
+recovery (tabs past the edge were unreachable by mouse). Landed, per ruling:
+
+- **Scrollable strip**: `#tabs` is `overflow-x:auto` with
+  `scrollbar-width:none` (no scrollbar in a 38px strip), wrapped in a new
+  `#tabwrap` (position:relative) carrying two pointer-events-none edge
+  fades (`#fade-l`/`#fade-r`, opacity via `.on`) — renderer `updateFades()`
+  toggles them on scroll/resize/render. Plain wheel converts to horizontal
+  (Chromium maps only Shift+wheel natively); no-op when nothing overflows.
+- **Reveal-on-switch**: render() scrollIntoView({block/inline:'nearest'})
+  the active tab, ONLY when the active id changes (`lastActiveId` guard —
+  re-centering on every state push would yank the strip mid-read).
+- **Pin (📌 use) hover-reveal**: `.tab:not(.active) .ctl.use {display:none}`;
+  hover reveals AND grows the tab to a 96px min-width so the revealed
+  button keeps a real hit target — safe now that the strip scrolls (the
+  growth just extends scrollWidth; the old `overflow:hidden` would have
+  clipped it). The ACTIVE tab keeps the pin visible (you pin what you're
+  looking at; the feature stays discoverable in a crowded strip).
+  ⬅ grab / ⮕ release / × close NEVER hide — they are a pending custody
+  conversation; test/tabstrip.test.mjs scans every `display:none` CSS rule
+  and forbids targeting them (comments stripped first — the pin rule's own
+  doc-comment names the buttons it must not hide).
+- **State-scoped min-widths** (40→64/96px): rest 64px = favicon + close at
+  rest (title collapses first); active/agent-held/op-held/queued-ask 96px =
+  ctl + close + favicon room.
+- Tests: 197/197 units (7 new tabstrip.test.mjs source-scan pins) + NEW
+  `npm run smoke:tabstrip` (overflow/fades/wheel/reveal/pin/min-widths on a
+  real mapped scratch window, trusted CDP wheel input) + all 8 existing
+  smokes green.
+- Smoke gotchas: (1) `terrarium.state()` is push-only with NO replay — a
+  Promise awaiting the next push hangs when nothing changes; capture the
+  latest snapshot into `window.__smokeState` right after boot instead.
+  (2) `__terrariumTabs.create()` activates each new tab → reveal-on-switch
+  auto-scrolls the strip to the END during creation (fades read
+  left-on/right-off right after a create storm — not the fresh-boot
+  scrollLeft=0 state). (3) getBoundingClientRect is sub-pixel (95.994
+  against min-width 96) — assert widths with 0.5px tolerance.
+
+Open sessions pick the new shell up on their next natural
+dehydrate/rehydrate (never restarted casually).
+
 ## Opener facade: window-open-born tabs get `window.opener` back (issue #33, 2026-12-09 — fb957ea + 17dba6c, merged 4dbe8cd, **INSTALLED AS 0.1.0-29 ~19:08 +08 via sudo-gate**; package files byte-verified vs main; live-verified on the installed build via a scratch session: fixture relay landed `GOT:{"code":"TESTCODE-123"} origin=file://`, child self-closed, opener active; reopen click re-ran the cycle with the mid-flight child observed)
 
 Found live on a bank form-builder flow: the deny+create window-open path
