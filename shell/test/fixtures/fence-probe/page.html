@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- F1 fence-smoke fixture: tall page with a below-fold click target so a
+     synthetic click exercises the scrollIntoView-under-fence confounder. -->
+<html>
+<head><meta charset="utf-8"><style>body{margin:0;font-family:system-ui}
+.spacer{height:1800px;background:repeating-linear-gradient(180deg,#e8f5e9 0,#e8f5e9 40px,#c8e6c9 40px,#c8e6c9 80px)}</style></head>
+<body>
+  <h1>F1 fence probe</h1>
+  <div class="spacer"></div>
+  <button id="deep-target" style="font-size:20px;padding:12px">below the fold</button>
+  <div class="spacer"></div>
+</body>
+</html>

@@ -115,8 +115,11 @@ function uniqueTarget(dir, name) {
  *  capture completion to the bridge daemon (it schedules the near-instant
  *  drain trigger); hooks.on* (onStart/onProgress/onDone/onFailed), when
  *  given, feed the download pane's tracker (UI only — the events.jsonl
- *  contract is unchanged). */
-function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hooks) {
+ *  contract is unchanged); transient = {eligible(tabId, webContents),
+ *  close(tabId)}, when given, auto-closes download-born transient tabs at
+ *  the detach point (F2, Chrome parity — guard in tabs.cjs
+ *  isTransientDownloadTab). */
+function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hooks, transient) {
   fs.mkdirSync(downloadsDir, { recursive: true });
   sweepStaleParts(downloadsDir);
   partitionSession.on('will-download', (event, item, webContents) => {
@@ -161,6 +164,26 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hook
     const id = crypto.randomUUID();
     if (hooks && typeof hooks.onStart === 'function') {
       try { hooks.onStart({ id, filename: suggested, url, annotations: annotations || undefined }); } catch {}
+    }
+    // F2 auto-close (Chrome parity, ruled 2026-12-11): a window.open-born
+    // tab whose FIRST navigation converted to this download auto-closes —
+    // Chrome tears the transient tab down when the download detaches, and
+    // will-download IS the detach point (capture continues on the
+    // session-owned DownloadItem). Guard + close ride injected callbacks
+    // (custody never imports tabs — same seam direction as resolveCtx);
+    // the close is deferred off this event dispatch: destroying the
+    // emitting webContents synchronously inside will-download is
+    // undefined. Forward-compat (#33): if the deny-path WindowProxy ever
+    // becomes scriptable, tabs.close for this path must ALSO set that
+    // facade's closed flag.
+    if (transient && typeof transient.eligible === 'function'
+        && typeof transient.close === 'function') {
+      let doomed = false;
+      try { doomed = !!transient.eligible(tab, webContents); } catch {}
+      if (doomed) {
+        log.emit('download_tab_autoclosed', { tab: tab ?? undefined, filename: suggested, url });
+        setTimeout(() => { try { transient.close(tab); } catch {} }, 0);
+      }
     }
     // Pane progress: 'updated' fires on every chunk; throttle to ~5 Hz.
     if (typeof item.on === 'function') {

@@ -226,3 +226,89 @@ test('pre-arm annotation: validation rejects junk', () => {
   assert.equal(custody.setPendingAnnotation(4, [1, 2]), false);
   assert.equal(custody.setPendingAnnotation(4, {}), true);
 });
+
+// ---- F2 transient-download-tab seam (ruled 2026-12-11): custody asks the
+// injected guard and defers the injected close at the detach point. ----
+
+test('transient seam: eligible tab auto-closes; capture still completes', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  const closes = [];
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 2 }), null, null, {
+    eligible: (tabId) => tabId === 2,
+    close: (tabId) => closes.push(tabId),
+  });
+
+  const item = new FakeItem('t.pdf');
+  item.getURL = () => 'https://x/t.pdf'; // the event's url field (FakeItem has none by default)
+  sess.willDownload(item, { getURL: () => 'https://x/t.pdf', getTitle: () => '' });
+
+  const auto = log.events.find((e) => e.event === 'download_tab_autoclosed');
+  assert.ok(auto, 'download_tab_autoclosed emitted at the detach point');
+  assert.equal(auto.fields.tab, 2);
+  assert.equal(auto.fields.filename, 't.pdf');
+  assert.equal(auto.fields.url, 'https://x/t.pdf');
+
+  await new Promise((r) => setTimeout(r, 20)); // the close is deferred off the dispatch
+  assert.deepEqual(closes, [2], 'close called once with the downloading tab');
+
+  await item.done('completed'); // capture AFTER the tab close — the survival contract
+  const cap = log.events.find((e) => e.event === 'download_captured');
+  assert.ok(cap, 'download_captured still emitted');
+  assert.equal(cap.fields.filename, 't.pdf');
+});
+
+test('transient seam: document-bearing tab (eligible=false) stays open', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  const closes = [];
+  attach(sess, dir, log, () => ({ actor: 'operator', tab: 1 }), null, null, {
+    eligible: () => false,
+    close: (tabId) => closes.push(tabId),
+  });
+
+  const item = new FakeItem('page.pdf');
+  sess.willDownload(item, { getURL: () => 'https://x/page.pdf', getTitle: () => '' });
+  await new Promise((r) => setTimeout(r, 20));
+  await item.done('completed');
+
+  assert.equal(closes.length, 0, 'no close for a document-bearing tab');
+  assert.equal(log.events.find((e) => e.event === 'download_tab_autoclosed'), undefined);
+  assert.ok(log.events.find((e) => e.event === 'download_captured'), 'capture unaffected');
+});
+
+test('transient seam: a throwing guard never disturbs capture', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  const closes = [];
+  attach(sess, dir, log, () => ({ actor: 'operator', tab: 3 }), null, null, {
+    eligible: () => { throw new Error('boom'); },
+    close: (tabId) => closes.push(tabId),
+  });
+
+  const item = new FakeItem('safe.pdf');
+  sess.willDownload(item, { getURL: () => 'https://x/safe.pdf', getTitle: () => '' });
+  await new Promise((r) => setTimeout(r, 20));
+  await item.done('completed');
+
+  assert.equal(closes.length, 0, 'throwing guard degrades to no-close');
+  assert.ok(log.events.find((e) => e.event === 'download_captured'), 'capture unaffected');
+});
+
+test('transient seam: absent seam = legacy behavior (no event, no close)', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  attach(sess, dir, log, () => ({ actor: 'operator', tab: 4 }), null);
+
+  const item = new FakeItem('plain.pdf');
+  sess.willDownload(item, { getURL: () => 'https://x/plain.pdf', getTitle: () => '' });
+  await new Promise((r) => setTimeout(r, 20));
+  await item.done('completed');
+
+  assert.equal(log.events.find((e) => e.event === 'download_tab_autoclosed'), undefined);
+  assert.ok(log.events.find((e) => e.event === 'download_captured'), 'capture unaffected');
+});

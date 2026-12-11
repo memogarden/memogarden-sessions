@@ -302,6 +302,21 @@ async function main() {
       onProgress: (e) => tracker.progress(e),
       onDone: (e) => tracker.done(e),
       onFailed: (e) => tracker.failed(e),
+    },
+    // F2 (Chrome parity, ruled 2026-12-11): window.open-born tabs whose
+    // first navigation converts to a download auto-close — Chrome tears
+    // the transient tab down when the download detaches; the deny-and-
+    // tabify path made it a persistent strip tab (63 empty tabs in the
+    // HRP payroll batch, operator UX review). The guard lives in Tabs
+    // (isTransientDownloadTab — opener-born + zero committed document);
+    // custody asks and closes through these injected callbacks, same
+    // seam direction as resolveCtx.
+    {
+      eligible: (tabId) => {
+        const t = tabId != null ? tabs.views.get(tabId) : null;
+        return Tabs.isTransientDownloadTab(t);
+      },
+      close: (tabId) => { try { tabs.close(tabId); } catch {} },
     }
   );
 

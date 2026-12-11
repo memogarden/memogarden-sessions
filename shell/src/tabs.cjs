@@ -291,6 +291,22 @@ class Tabs {
     return out;
   }
 
+  /** F2 auto-close guard (Chrome transient-download-tab parity, ruled
+   *  2026-12-11): a window.open-born tab whose first navigation converts
+   *  to a download never commits a document — the tab exists only to
+   *  carry the download into custody, so it auto-closes at the detach
+   *  point (custody will-download, via the injected seam in main.cjs).
+   *  The conditions are STRUCTURAL: opener-born (the window.open path
+   *  only) AND zero committed document — a tab with a page in it is
+   *  never closed, so same-tab downloads (<a download>, form POST, blob:
+   *  exports) are excluded categorically, and the PDF-render path
+   *  (which never fires will-download) self-limits the guard. Static so
+   *  plain-node tests can pin the truth table without a DOM. */
+  static isTransientDownloadTab(t) {
+    if (!t || t.openerId == null) return false;
+    try { return !t.view.webContents.getURL(); } catch { return false; }
+  }
+
   activate(id) {
     if (!this.views.has(id)) return;
     for (const [tid, t] of this.views) {
@@ -488,6 +504,12 @@ class Tabs {
       }
       try { this.win.contentView.removeChildView(this.shield); } catch {}
       try { this.win.contentView.addChildView(this.shield); } catch {} // re-add = topmost
+      // Bound ON MOUNT (F1, 12-11 UX review): a shield created by setControl
+      // (daemon `use` on the already-active tab) never rode a layout() — it
+      // sat 0×0 until the next activate/resize, and pointer/wheel hit-tests
+      // fell through the unbounded view straight into the held page. Mount-
+      // time bounds close that window; layout() keeps tracking it after.
+      try { this.shield.setBounds(Tabs.pageBoundsFor(this.win.getContentBounds())); } catch {}
       try { this.shield.webContents.focus(); } catch {}
     } else if (this.shield) {
       try { this.win.contentView.removeChildView(this.shield); } catch {}
@@ -514,6 +536,12 @@ class Tabs {
         controlReason: meta.reason,
         useQueued: meta.useQueued,
         handback: meta.handback,
+        // F1 introspection (12-11 UX review): agent-visible fence state —
+        // true when the fencing shield covers THIS tab (the ACTIVE
+        // agent-held tab only; syncShield mounts it exactly then). The
+        // 12-11 wheel leak was invisible from the agent side because
+        // shield state existed nowhere in the verb output.
+        fenced: !!(this.shield && t.id === this.activeId && this.controlOf(t.id) === 'agent'),
       });
     }
     return { tabs, activeId: this.activeId, session: this.sessionName };
@@ -1304,11 +1332,19 @@ class Tabs {
     if (t) try { t.view.webContents.openDevTools({ mode: 'detach' }); } catch {}
   }
 
+  /** Page-area rect inside the window content (the 76px chrome strip
+   *  excluded) — single-sourced for layout() and the shield mount so the
+   *  fence can never carry stale bounds (F1, 12-11). Static so plain-node
+   *  tests can pin the arithmetic. */
+  static pageBoundsFor(contentBounds) {
+    const b = contentBounds || {};
+    return { x: 0, y: HEADER_H, width: b.width || 0, height: Math.max(0, (b.height || 0) - HEADER_H) };
+  }
+
   layout() {
     const t = this.active();
     if (!t) return;
-    const b = this.win.getContentBounds();
-    const pageBounds = { x: 0, y: HEADER_H, width: b.width, height: Math.max(0, b.height - HEADER_H) };
+    const pageBounds = Tabs.pageBoundsFor(this.win.getContentBounds());
     t.view.setBounds(pageBounds);
     if (this.shield) this.shield.setBounds(pageBounds); // track the page under it
     if (this.onLayout) { try { this.onLayout(pageBounds); } catch {} } // overlays (download pane)
