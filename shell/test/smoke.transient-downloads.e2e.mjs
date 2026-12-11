@@ -87,12 +87,12 @@ const readEvents = () => {
   } catch { return []; }
 };
 
-const clickInParent = (app, sel) => app.evaluate((sel) => {
+const clickInParent = (app, sel) => app.evaluate(`(() => {
   const t = globalThis.__terrariumTabs;
   const parent = [...t.views.values()].find((v) => v.openerId == null);
   return parent.view.webContents.executeJavaScript(
-    'document.getElementById("' + sel + '").click(); true');
-}, sel);
+    'document.getElementById(' + ${JSON.stringify(JSON.stringify(sel))} + ').click(); true');
+})()`);
 
 let app = null;
 let ok = false;
@@ -105,7 +105,7 @@ try {
   // actually commits.
   const parentUrl = base + '/parent';
   let win = null;
-  for (let attempt = 1; attempt <= 3 && !win; attempt++) {
+  for (let attempt = 1; attempt <= 5 && !win; attempt++) {
     const r = spawnSync(process.execPath, [
       'bin/terrarium.js', 'begin', '--name', NAME, '--no-open', '--root', root,
     ], { cwd: shellDir, encoding: 'utf8' });
@@ -133,7 +133,7 @@ try {
       try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
     }
   }
-  assert.ok(win, 'fixture session launched + parent committed within 3 attempts');
+  assert.ok(win, 'fixture session launched + parent committed within 5 attempts');
 
   // ---- case 1: window.open(attachment) → transient tab auto-closes ----
   // Poll the whole lifecycle: birth → will-download → auto-close → capture.
@@ -147,7 +147,7 @@ try {
     const evs = readEvents();
     const auto = evs.find((e) => e.event === 'download_tab_autoclosed');
     const cap = evs.find((e) => e.event === 'download_captured'
-      && e.fields && e.fields.filename === 'transient-smoke.pdf');
+      && e.filename === 'transient-smoke.pdf'); // EventLog lines are FLAT ({event, ...fields})
     if (auto && cap && fs.existsSync(path.join(downloadsDir, 'transient-smoke.pdf'))) {
       const settleDeadline = Date.now() + 8000;
       while (Date.now() < settleDeadline) {
@@ -164,11 +164,11 @@ try {
   assert.ok(captured, 'transient tab closed + download captured (state: '
     + JSON.stringify(st) + '; events: ' + JSON.stringify(readEvents().map((e) => e.event)) + '; downloads: '
     + (() => { try { return JSON.stringify(fs.readdirSync(downloadsDir)); } catch (e) { return String(e); } })()
-    + '; capFields: ' + JSON.stringify((readEvents().find((e) => e.event === 'download_captured') || {}).fields) + ')');
+    + ')');
   const auto = readEvents().find((e) => e.event === 'download_tab_autoclosed');
   const cap = readEvents().find((e) => e.event === 'download_captured'
-    && e.fields.filename === 'transient-smoke.pdf');
-  assert.equal(cap.fields.tab, auto.fields.tab, 'capture correlates with the auto-closed born tab');
+    && e.filename === 'transient-smoke.pdf');
+  assert.equal(cap.tab, auto.tab, 'capture correlates with the auto-closed born tab');
   assert.equal(st.activeId, st.tabs[0].id, 'opener is active again after the transient closes');
   assert.equal(fs.readFileSync(path.join(downloadsDir, 'transient-smoke.pdf'), 'utf8'), BODY,
     'file COMPLETE post-close — the DownloadItem survived its webContents');

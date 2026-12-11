@@ -54,31 +54,40 @@ try {
   const win = await chromeWindow(app);
   await win.waitForSelector('.tab.active', { timeout: 20000 });
   // wait for the fixture page to commit (file:// commits fast, but the box
-  // may be loaded — poll the committed URL)
+  // may be loaded — poll the committed URL with generous headroom)
   let tabId = null;
-  const cDeadline = Date.now() + 20000;
+  let lastTabs = [];
+  const cDeadline = Date.now() + 45000;
   while (Date.now() < cDeadline && tabId == null) {
-    tabId = await app.evaluate((pageUrl) => {
+    lastTabs = await app.evaluate(() => {
       const t = globalThis.__terrariumTabs;
+      const out = [];
       for (const [id, v] of t.views) {
-        if (v.view.webContents.getURL() === pageUrl) return id;
+        let url = null;
+        try { url = v.view.webContents.getURL(); } catch {}
+        out.push({ id, url, loading: v.loading });
       }
-      return null;
-    }, pageUrl);
-    if (tabId == null) await sleep(400);
+      return out;
+    }).catch((e) => { console.log('  poll error: ' + e.message); return []; });
+    tabId = lastTabs.find((x) => x.url === pageUrl);
+    if (tabId) tabId = tabId.id;
+    if (tabId == null) await sleep(500);
   }
-  assert.ok(tabId != null, 'fixture page committed');
+  assert.ok(tabId != null, 'fixture page committed (saw: ' + JSON.stringify(lastTabs) + ')');
 
   // ---- 1+2: fence mounts WITH bounds; fenced telemetry flips ----
-  const mounted = await app.evaluate((tabId) => {
+  // (args are embedded into the expression source — this playwright's
+  // ElectronApplication.evaluate arg-passing arrived as an opaque object)
+  const mounted = await app.evaluate(`((tabId) => {
     const t = globalThis.__terrariumTabs;
+    const before = t.list().tabs.map((x) => ({ id: x.id, control: x.control }));
     t.setControl(tabId, { control: 'agent', useQueued: false, handback: false, reason: 'fence smoke' });
     const listed = t.list().tabs.find((x) => x.id === tabId);
     const bounds = t.shield ? t.shield.getBounds() : null;
     const content = t.win.getContentBounds();
-    return { bounds, content, fenced: listed ? listed.fenced : null, control: listed ? listed.control : null };
-  }, tabId);
-  assert.equal(mounted.control, 'agent', 'tab is agent-held');
+    return { before, bounds, content, fenced: listed ? listed.fenced : null, control: listed ? listed.control : null };
+  })(${JSON.stringify(tabId)})`);
+  assert.equal(mounted.control, 'agent', 'tab is agent-held (mounted: ' + JSON.stringify(mounted) + ', tabId: ' + tabId + ')');
   assert.ok(mounted.fenced, 'list() fenced=true while the shield covers the held tab');
   assert.ok(mounted.bounds, 'shield view exists after setControl (no layout() needed)');
   assert.ok(mounted.bounds.width > 0 && mounted.bounds.height > 0,
@@ -88,36 +97,39 @@ try {
   console.log('  mount ok: shield bounds ' + JSON.stringify(mounted.bounds) + ' at setControl time, fenced=' + mounted.fenced);
 
   // ---- 3: banner live in the shield renderer ----
-  const banner = await app.evaluate(() => {
+  const banner = await app.evaluate(`(() => {
     const t = globalThis.__terrariumTabs;
     return t.shield.webContents.executeJavaScript(
       'document.getElementById("bar") ? document.getElementById("bar").textContent : ""');
-  });
+  })()`);
   assert.match(String(banner), /Agent is using this tab/, 'held banner rendered in the shield');
   console.log('  banner ok');
 
   // ---- 4: synthetic click on a below-fold element scrolls the held page ----
-  const scroll = await app.evaluate((tabId) => {
+  const scroll = await app.evaluate(`((tabId) => {
     const t = globalThis.__terrariumTabs;
     const v = t.views.get(tabId);
     return v.view.webContents.executeJavaScript('window.scrollY')
       .then((before) => t.click(tabId, '#deep-target')
         .then((res) => v.view.webContents.executeJavaScript('window.scrollY')
           .then((after) => ({ before, after, mode: res && res.mode }))));
-  }, tabId);
+  })(${JSON.stringify(tabId)})`);
   assert.ok(scroll.after > scroll.before + 100,
     'below-fold click scrolled the page while held (before=' + scroll.before + ' after=' + scroll.after + ')');
   console.log('  scrollIntoView ok: page moved ' + scroll.before + '→' + scroll.after + ' under the fence (mode ' + scroll.mode + ')');
 
   // ---- release: fence lifts, telemetry flips back ----
-  const released = await app.evaluate((tabId) => {
+  // (syncShield KEEPS the shield view object for remount — the behavioral
+  // truth is whether it is still stacked in the content view)
+  const released = await app.evaluate(`((tabId) => {
     const t = globalThis.__terrariumTabs;
     t.setControl(tabId, { control: 'open', useQueued: false, handback: false, reason: null });
     const listed = t.list().tabs.find((x) => x.id === tabId);
-    return { fenced: listed.fenced, shieldUp: !!t.shield };
-  }, tabId);
+    const stacked = t.win.contentView.children.includes(t.shield);
+    return { fenced: listed.fenced, stacked };
+  })(${JSON.stringify(tabId)})`);
   assert.equal(released.fenced, false, 'fenced=false after release');
-  assert.equal(released.shieldUp, false, 'shield unmounted after release');
+  assert.equal(released.stacked, false, 'shield unstacked from the content view after release');
 
   ok = true;
 } finally {
