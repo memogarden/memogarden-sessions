@@ -1,5 +1,81 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; merge + pkgrel pending quiet-host smokes)
+
+From the 12-11 HRP payroll batch UX review (63 pay advices, operator
+findings F1/F3 + ruling F2):
+
+- **F2 (RULED 12-11, Chrome parity): download-born transient tabs
+  auto-close.** SAP downloads go `window.open(pdf-url)` → the deny-and-
+  tabify path materialized a PERSISTENT empty strip tab per download
+  (63 in one batch). Guard is structural (`Tabs.isTransientDownloadTab`):
+  opener-born AND zero committed document (`getURL()` empty — a tab with
+  a page in it is never closed, so same-tab `<a download>`/form-POST/
+  blob: downloads are excluded categorically and the PDF-render path
+  (no will-download) self-limits). Wiring rides a new `transient` seam
+  on `custody.attach` — `{eligible(tabId, wc), close(tabId)}` injected
+  callbacks in main.cjs (custody never imports tabs, same direction as
+  resolveCtx); the close is DEFERRED off the will-download dispatch
+  (destroying the emitting wc synchronously is undefined) and emits
+  `download_tab_autoclosed {tab, filename, url}` for observability.
+  Chrome closes at the detach point; will-download IS the detach point —
+  capture continues on the session-owned DownloadItem (survival pinned
+  by unit + smoke; if an Electron bump ever cancels downloads on source
+  wc close, the fallback is close-on-done via the existing hooks.onDone
+  lane). Forward-compat (#33): if the deny-path WindowProxy ever becomes
+  scriptable, auto-close must ALSO set the facade's `closed` flag.
+  Visibility stays the Download pane (indicator idea DROPPED 12-11).
+- **F1a (code-proven fence hole, fixed): the shield was 0×0 until the
+  next activate/resize.** `syncShield` mounted the shield but never
+  bounded it — a daemon `use` on the ALREADY-ACTIVE tab (setControl →
+  syncShield, no layout) left the fully-transparent view without bounds,
+  and wheel/pointer hit-tests fell through it into the held page. The
+  Download pane (same transparent recipe, bounded via syncBounds) proves
+  transparent views DO take input when bounded — the alpha hit-test
+  hypothesis is thereby WEAKENED; bounds were the leak. Fix: `syncShield`
+  sets bounds at mount; the page-rect math is single-sourced as
+  `Tabs.pageBoundsFor(contentBounds)` (static, unit-pinned).
+- **F1b (confounder, documented): synthetic clicks scroll the held
+  page.** The batch recipe's `click #id` (raw selector → synthetic path)
+  runs `scrollIntoView({block:'center'})` per click — 63 visible page
+  scrolls during custody with the shield fully up. "The operator scrolled
+  the page" is fully explainable by this WITHOUT any wheel leak; whether
+  the operator ALSO physically wheeled a held tab is the open question.
+  If a real wheel leak reproduces against the bounds fix, next candidate
+  is the alpha experiment (`setBackgroundColor('#01000000')` — 1/255,
+  visually identical, defeats any fully-transparent hit-test exclusion).
+- **F1c (introspection, landed): the `tabs` verb output carries per-tab
+  `fenced`** (true when the shield covers that tab) — fence state was
+  previously invisible to agents, which is why the 12-11 leak could not
+  be seen from the agent side.
+- **F3 (diagnosed from the CLI, live wrapper test pending): the notify
+  pipeline is healthy.** notify-send 0.8.9 present; works from the bus-
+  bearing env AND the bus-less fallback (`$XDG_RUNTIME_DIR/bus` exists);
+  the bridge_daemon's env carries both vars (shell inherits); plasmashell
+  alive, service answers GetCapabilities with `persistence` +
+  `inhibitions`. Two test pings accepted. Remaining suspects: (a) Plasma
+  display policy at the time — fullscreen inhibition withholds popups to
+  history-only, plausible during an operator's watch; (b) the branch not
+  reached at runtime. Definitive split = Plasma notification history
+  (operator GUI) + the `TERRARIUM_NOTIFY_BIN` logging wrapper in a
+  scratch session. The `notify_dispatched`/`notify_failed` custody-event
+  proposal stays UNRATIFIED (§12.1-adjacent, needs an operator call).
+
+Tests: 211/211 units (guard truth table, transient seam incl. throwing
+guard + absent seam, pageBoundsFor, mount-bounds source-scan pin, fenced
+telemetry truth table) + NEW `npm run smoke:fence` (mount bounds at
+setControl time, banner liveness, fenced flip, scrollIntoView confounder)
++ NEW `npm run smoke:transient-downloads` (window.open attachment →
+auto-close + completed capture + opener active + pane flash; negatives:
+normal window.open persists, same-tab download persists; re-spawn retry
+for the known spawn-wedge env quirk). Both smokes were written and the
+fence smoke exercised under host load; the merge gate (all smokes green
+on a quiet host + a scratch live check) remains OPEN — the mg#29 backfill
+drain was saturating the box (load 30, docling ~1 PDF/min).
+
+Open sessions pick the shell up at their next natural
+dehydrate/rehydrate; operator lookover rides the usual UI gate.
+
 ## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; pkgrel 0.1.0-30 pending install)
 
 Operator ruling (12-11, from the many-tabs screenshot): the custody pin
