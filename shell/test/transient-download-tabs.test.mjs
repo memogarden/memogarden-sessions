@@ -3,7 +3,7 @@
 // visible fence state on the tabs verb output (list() `fenced`, F1
 // introspection). Plain node, no electron — the DOM/DownloadItem execution
 // itself is covered by smoke:transient-downloads + the live scratch check.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,14 +51,20 @@ test('guard: null/undefined tab record', () => {
 
 // ---- list() fence state (F1 introspection, 12-11 UX review) ----
 
+// The stub's mkdtemp downloadsDir is swept at suite exit (no /tmp litter).
+const tmpDirs = [];
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 function stubTabs() {
+  const downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fence-test-'));
+  tmpDirs.push(downloadsDir);
   const tabs = new Tabs({
     win: { on() {} },
     surface: {},
     log: { emit() {}, pageVisited() {} },
     sessionName: 'scratch',
     machine: 'test',
-    downloadsDir: fs.mkdtempSync(path.join(os.tmpdir(), 'fence-test-')),
+    downloadsDir,
   });
   tabs.views.set(1, { id: 1, view: { webContents: { getURL: () => 'https://x/1' } }, title: 'one', loading: false });
   tabs.views.set(2, { id: 2, view: { webContents: { getURL: () => 'https://x/2' } }, title: 'two', loading: false });

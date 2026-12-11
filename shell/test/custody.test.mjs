@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,9 +8,14 @@ const require = createRequire(import.meta.url);
 const custody = require('../src/custody.cjs');
 const { attach, safeName, uniqueTarget, sweepStaleParts } = custody;
 
+// Every suite run used to leak its mkdtemp dir into /tmp (492 swept 12-12).
+const tmpDirs = [];
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'custody-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'custody-test-'));
+  tmpDirs.push(dir);
+  return dir;
 }
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 /** Fake DownloadItem: setSavePath lands at `path`; done(state) completes. */
 class FakeItem {
