@@ -1,5 +1,40 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Ctrl/middle-click opens background tabs (issue #34) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
+
+Operator ask: ctrl+click kept switching to the newly opened tab. The
+deny-and-tabify window-open handler (#33's) ignored Chromium's
+`disposition` — EVERY born tab (ctrl+click, middle-click, window.open)
+took the active slot.
+
+- The handler now destructures `disposition` and passes
+  `disposition === 'background-tab'` as `create()`'s 6th param
+  (`background`): the born tab skips `activate()` — a full strip citizen
+  (push() → strip entry, trajectory wiring, downloads custody,
+  serialize/restore, close/reopen-stack all work off-active) that lands
+  active when clicked in the strip. Every other disposition
+  (window.open/target=_blank 'foreground-tab', shift+click 'new-window',
+  popups) activates as before; a legacy no-disposition payload stays
+  foreground (the #33 suite calls handlers that way — back-compat held,
+  opener-born facade is disposition-agnostic).
+- Verified: 217/217 units (6 new `background-open.test.mjs` pins — the
+  disposition truth table asserted by BEHAVIOR on the one registered
+  handler, never by string-matching src) + NEW `smoke:background-open`
+  (Playwright drives a REAL trusted ctrl+click onto the WebContentsView
+  page — first smoke to click into the page view; birth captured at a
+  create()-seam patch so the smoke asserts the OBSERVED disposition and
+  fails loudly if Chromium's mapping ever changes: confirmed
+  'background-tab' on Electron 45.5.0) + opener-facade (17) +
+  transient-download-tabs (10) back-compat green.
+- Installed as 0.1.0-32 (pkgrel bump in sysadmin `bbd05eb`, sudo-gate —
+  first tap missed, second landed); packaged tabs.cjs byte-verified vs
+  main; installed build live-verified in a scratch session (a /tmp
+  driver mirroring the smoke against /usr/lib/terrarium): ctrl+click
+  births background:true with the opener keeping the slot, window.open
+  still foregrounds. Driver deleted after the run.
+- Open sessions pick the new shell up at their next natural
+  dehydrate/rehydrate (shell JS loads at process start).
+
 ## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; merge + pkgrel pending quiet-host smokes)
 
 From the 12-11 HRP payroll batch UX review (63 pay advices, operator
