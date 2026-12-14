@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- Issue #34 smoke fixture: the OPENER page. The plain link is the
+     ctrl+click target (Chromium computes disposition 'background-tab');
+     the button is the window.open path ('foreground-tab' parity). Relative
+     same-dir targets only — no external URLs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bg-open index</title>
+</head>
+<body>
+<h2>background-open fixture</h2>
+<p><a id="lnk" href="second.html">open second (ctrl+click me)</a></p>
+<p><button id="btn" onclick="window.open('second.html', '_blank')">window.open second</button></p>
+</body>
+</html>
