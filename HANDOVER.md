@@ -32,6 +32,8 @@ took the active slot.
   driver mirroring the smoke against /usr/lib/terrarium): ctrl+click
   births background:true with the opener keeping the slot, window.open
   still foregrounds. Driver deleted after the run.
+  **OPERATOR VERIFIED ON PROD 12-14** (rehydrated the live session;
+  ctrl+click opens background — lookover gate closed).
 - Open sessions pick the new shell up at their next natural
   dehydrate/rehydrate (shell JS loads at process start).
 
