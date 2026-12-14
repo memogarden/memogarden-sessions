@@ -89,7 +89,13 @@ class Tabs {
   // in tab `openerId` — Chromium's opener wiring was severed by the deny+create
   // window-open path, so the facade preload restores the surface the page
   // expects (window.opener + script-opened window.close()).
-  create(url, restore, actor, forcedId, openerId) {
+  // background (issue #34): Chromium hands the window-open handler a
+  // `disposition` — ctrl/middle-click rides 'background-tab' — and Chrome
+  // keeps the CURRENT tab active in that case. Skipping activate() is that
+  // parity: the born tab loads off-active (still a full tab: strip entry via
+  // push(), trajectory wiring, downloads custody), and lands active the
+  // moment the operator clicks it in the strip.
+  create(url, restore, actor, forcedId, openerId, background) {
     const id = forcedId != null ? forcedId : this.nextId++;
     const useOffscreen = this.backgroundOpen && !this._revealed;
     const openerBorn = openerId != null;
@@ -122,12 +128,15 @@ class Tabs {
     // BrowserWindow OUTSIDE the tab registry — off-shell chrome AND its
     // navigations never fire onNav, so those visits were never captured
     // as facts (found by the operator's Ctrl+click question, 2026-11-30).
-    // Issue #33: the deny also severs Chromium's window.opener wiring —
-    // every opener-relay flow (login handoffs that postMessage back, focus
-    // the opener, close themselves) was dead. Passing this tab's id marks
-    // the born tab opener-born; the facade preload rebuilds the surface.
-    wc.setWindowOpenHandler(({ url: openUrl }) => {
-      try { this.create(openUrl || null, null, null, null, id); } catch {}
+    // Issue #34: Chromium's disposition rides in the handler payload —
+    // ctrl/middle-click = 'background-tab' (born tab must NOT take the
+    // active slot; Chrome parity), plain window.open / target=_blank =
+    // 'foreground-tab' (Chrome switches — keep activating), shift+click
+    // 'new-window' and 'new-popup' also foreground. Only 'background-tab'
+    // births inactive. The opener id still rides (#33): the born tab is
+    // opener-born either way — the facade preload is disposition-agnostic.
+    wc.setWindowOpenHandler(({ url: openUrl, disposition }) => {
+      try { this.create(openUrl || null, null, null, null, id, disposition === 'background-tab'); } catch {}
       return { action: 'deny' };
     });
     wc.on('page-title-updated', (_e, title) => { t.title = title; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
@@ -151,7 +160,10 @@ class Tabs {
       this.syncTitle();
     });
 
-    this.activate(id);
+    // background birth (issue #34) skips activate — the born tab stays
+    // off-active (a strip entry only) until clicked; everything below
+    // (restore/load, push) still runs. All other births stay active.
+    if (!background) this.activate(id);
     // Culled sessions restore as flat {url, title} tabs — a URL list, no
     // history entries. Treat those as fresh navigations, not restores.
     const flatUrl = (restore && restore.url && !Array.isArray(restore.entries)) ? restore.url : url;
