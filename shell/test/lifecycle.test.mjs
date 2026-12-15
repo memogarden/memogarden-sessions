@@ -479,3 +479,161 @@ test('begin --pick-scope + explicit --scope: explicit wins, picker never runs', 
     assert.equal(JSON.parse(r.stdout).scope, 'Work');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// ---- the reserved 'default' session ----
+// The desktop entry (packaging/terrarium.desktop Exec) hands EVERY external
+// link click to `terrarium open default %u` — the name is reserved
+// case-insensitively: create/begin refuse minting it, open normalizes
+// case-variants onto the standing session, cull needs --force, and
+// cull --expired skips it outright.
+
+// open() always spawns the electron shell; the TERRARIUM_SHELL_BIN hook
+// (mirrors TERRARIUM_PICKER_BIN) points that spawn at the headless stub so
+// these tests assert the argv contract without booting a real shell.
+function spawnOpen(args, root, env) {
+  const { spawnSync } = require('node:child_process');
+  return spawnSync(process.execPath, ['bin/terrarium.js', ...args, '--root', root], {
+    cwd: shellDir, encoding: 'utf8',
+    env: { ...process.env, TERRARIUM_SHELL_BIN: path.join(shellDir, 'test', 'shell-stub.cjs'), ...env },
+  });
+}
+
+// open()'s electron spawn is detached + unref'd, so the CLI can exit before
+// the (stub) child writes its argv dump — poll briefly for it.
+function waitForDumpArgs(file, ms = 2000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* child not done yet */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  return null;
+}
+
+// The standing-session fixture is hand-written: `create default` refuses by
+// contract now, and create()-shaped manifests are what the other fixtures
+// write anyway.
+function mintReserved(root, extra = {}) {
+  const d = path.join(root, 'default');
+  for (const sub of ['profile', 'downloads', 'screenshots']) {
+    fs.mkdirSync(path.join(d, sub), { recursive: true });
+  }
+  fs.writeFileSync(path.join(d, 'session.json'), JSON.stringify({
+    name: 'default',
+    created_at: '2026-12-01T00:00:00+00:00',
+    machine: os.hostname(),
+    state: 'dehydrated',
+    shell: 'terrarium/0.1.0',
+    seq: 0,
+    pid: null,
+    label: 'Operator Console',
+    tabs: [],
+    scope: null,
+    task: null,
+    keep: true,
+    ...extra,
+  }, null, 2));
+  return d;
+}
+
+test('create refuses the reserved name in any case', () => {
+  const root = fixture();
+  try {
+    for (const bad of ['default', 'Default', 'DEFAULT']) {
+      const r = spawnCli(['create', bad], root);
+      assert.equal(r.status, 1, bad + ' exit code');
+      assert.match(r.stderr, /reserved/, bad + ' stderr names the reservation');
+      assert.equal(fs.existsSync(path.join(root, bad)), false, bad + ': no dir minted');
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('begin --name refuses the reserved name in any case', () => {
+  const root = fixture();
+  try {
+    for (const bad of ['default', 'Default']) {
+      const r = spawnCli(['begin', '--name', bad, '--no-open'], root);
+      assert.equal(r.status, 1, bad + ' exit code');
+      assert.match(r.stderr, /reserved/, bad + ' stderr names the reservation');
+      assert.equal(fs.existsSync(path.join(root, bad)), false, bad + ': no half-made session');
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('open Default normalizes onto the reserved link-handoff session', () => {
+  const root = fixture();
+  try {
+    mintReserved(root);
+    const dump = path.join(root, 'shell-argv.json');
+    const r = spawnOpen(['open', 'Default', 'https://example.org/incoming'], root,
+      { STUB_SHELL_DUMP_ARGS: dump });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /Default is reserved case-insensitively/, 'normalization noted on stderr');
+    assert.match(r.stderr, /link-handoff session default/);
+    assert.equal(fs.existsSync(path.join(root, 'Default')), false, 'no uppercase-shadow dir');
+    const argv = waitForDumpArgs(dump);
+    assert.ok(argv, 'stub shell captured argv');
+    assert.equal(argv[argv.indexOf('--mg-session') + 1], 'default', 'link handed to the reserved session');
+    assert.equal(argv[argv.indexOf('--mg-url') + 1], 'https://example.org/incoming');
+    assert.equal(readManifest(root, 'default').state, 'dehydrated', 'no real shell ran');
+
+    // exact-lowercase control: same root, no normalization note
+    const dump2 = path.join(root, 'shell-argv-2.json');
+    const r2 = spawnOpen(['open', 'default', 'https://example.org/ctl'], root,
+      { STUB_SHELL_DUMP_ARGS: dump2 });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.doesNotMatch(r2.stderr, /case-insensitively/, 'exact lowercase: no normalization note');
+    const argv2 = waitForDumpArgs(dump2);
+    assert.equal(argv2[argv2.indexOf('--mg-session') + 1], 'default');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('open auto-create mints the reserved session with keep: true', () => {
+  const root = fixture(); // empty root — the link handoff must self-provision
+  try {
+    const dump = path.join(root, 'shell-argv.json');
+    const r = spawnOpen(['open', 'default', 'https://example.org/first'], root,
+      { STUB_SHELL_DUMP_ARGS: dump });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /auto-creating session default/);
+    const m = readManifest(root, 'default');
+    assert.equal(m.name, 'default');
+    assert.equal(m.keep, true, 'auto-minted link-handoff session survives cull --expired');
+    const argv = waitForDumpArgs(dump);
+    assert.ok(argv, 'stub shell captured argv');
+    assert.equal(argv[argv.indexOf('--mg-session') + 1], 'default');
+    assert.equal(argv[argv.indexOf('--mg-url') + 1], 'https://example.org/first');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('cull refuses the reserved session without --force; --force escapes', () => {
+  const root = fixture();
+  try {
+    mintReserved(root);
+    let r = spawnCli(['cull', 'default', '--yes'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /reserved/);
+    assert.match(r.stderr, /--force/, 'refusal names the escape hatch');
+    assert.equal(readManifest(root, 'default').state, 'dehydrated', 'guarded cull wrote nothing');
+
+    r = spawnCli(['cull', 'default', '--yes', '--force'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readManifest(root, 'default').state, 'culled');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('cull --expired skips the reserved session even aged + keep-less', () => {
+  const root = fixture();
+  try {
+    const old = '2026-01-01T00:00:00+00:00';
+    // keep-LESS on purpose: the manifest keep check would already spare a
+    // kept session — only the reservation skip proves out here
+    mintReserved(root, { keep: null, last_closed_at: old });
+    parkWithTabs(root, 'stalectl', [], { last_closed_at: old });
+
+    const r = spawnCli(['cull', '--expired', '30', '--yes'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /culled 1 session\(s\)/);
+    assert.equal(readManifest(root, 'default').state, 'dehydrated', 'reserved session survives the sweep');
+    assert.equal(readManifest(root, 'stalectl').state, 'culled', 'aged non-reserved control is swept');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

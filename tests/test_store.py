@@ -28,6 +28,20 @@ def test_invalid_name(tmp_path):
         Session(tmp_path, "Upper")
 
 
+def test_create_refuses_reserved_default(tmp_path):
+    # the desktop entry hands every external link click to 'default' -
+    # minting another session by that name would split the contract
+    with pytest.raises(SessionError, match="is reserved for the link-handoff session"):
+        Session.create(tmp_path, "default")
+    assert not (tmp_path / "default").exists(), "refusal left no directory behind"
+
+
+def test_reserved_name_blocked_only_at_creation(tmp_path):
+    # one control case: creating and addressing any other name is unaffected
+    Session.create(tmp_path, "link-handoff")
+    assert Session(tmp_path, "link-handoff").exists()
+
+
 def test_stale_open_recovery(tmp_path):
     s = Session.create(tmp_path, "stale")
     m = s.read_manifest()
