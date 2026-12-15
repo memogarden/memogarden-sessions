@@ -43,16 +43,24 @@ The reservation is now formalized:
   (mirrors TERRARIUM_PICKER_BIN — the open-spawn was otherwise unstubable);
   `test/shell-stub.cjs` records the spawned argv headlessly.
 - Verified: 227/227 JS units (6 reservation + 4 rename lifecycle pins) +
-  71/71 python (2 new store pins) from the worktree. NOT yet
-  live-verified: a real desktop link click against the installed build
-  (parent session does that at merge, per the usual gate).
-- PENDING LIVE SWAP (parent, after merge + install — the reason rename
-  exists): close the open console session (`default`), then
-  `terrarium rename default operator-console` → `terrarium rename
-  s-20261210232538 default` → reopen the console session. NO Core-side
-  surgery: per the operator's accepted trade-off the old Core Session
-  entities keep their names; the renamed sessions' future drains resolve
-  by the new names.
+  71/71 python (2 new store pins) from the worktree.
+- LIVE SWAP DONE 2026-12-15 (installed as 0.1.0-33 via sudo-gate, then on
+  the operator's root): close `default` (console) → `rename default
+  operator-console` → `rename s-20261210232538 default` → reopen console.
+  Post-swap state: `default` = the link lane (label "Default", keep,
+  dehydrated), `operator-console` = the console (label "Operator Console",
+  open). NO Core-side surgery: per the operator's accepted trade-off the
+  old Core Session entities keep their names; future drains resolve by the
+  new names (the `default` Core entity now aggregates console-past +
+  lane-future).
+- Lane verification found a SEPARATE defect: a background boot (`--mg-url`
+  + `--background`) with a non-empty restore set creates the incoming-URL
+  tab but its loadURL dies silently — link swallowed (repro matrix +
+  scratch-verified determinism; foreground boots deliver fine, so operator
+  desktop clicks are UNAFFECTED — this only hits agent `--background`
+  rehydrates). Filed as memogarden-sessions#34 with the full matrix; fix
+  is a follow-up slice. (The lane-verification test tab was stripped from
+  the lane manifest after close — the operator's 5 curated tabs intact.)
 
 ## Ctrl/middle-click opens background tabs (issue #34) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
 
