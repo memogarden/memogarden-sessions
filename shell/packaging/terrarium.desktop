@@ -4,6 +4,7 @@ Version=1.0
 Name=Terrarium
 GenericName=Web Browser
 Comment=memogarden-sessions — structured browsing with custody and trajectory facts
+# 'default' is the RESERVED link-handoff session: create/begin refuse the name; cull needs --force
 Exec=/usr/bin/terrarium open default %u
 TryExec=/usr/bin/terrarium
 Icon=terrarium

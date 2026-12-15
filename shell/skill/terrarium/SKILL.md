@@ -125,6 +125,9 @@ terrarium cull <name> --yes         # destroy profile/custody, keep open-tab URL
 terrarium cull --expired <days> --yes
 ```
 
+- `default` is RESERVED (external link handoff — the desktop entry targets
+  it): begin/create refuse it in any case variant, so don't task it; open
+  normalizes case-variants onto it and cull needs `--force`.
 - `begin` prints a JSON summary carrying the session's **natural key**
   (`{source: 'memogarden-sessions', session, machine}`) — that's what you
   feed the linkage step.

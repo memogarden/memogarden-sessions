@@ -33,6 +33,26 @@ npm run smoke                      # playwright _electron end-to-end (flashes a 
 Root: `$MEMOGARDEN_SESSIONS_ROOT` or `~/.local/share/memogarden/sessions`
 (same root as the Python daemon — layouts are compatible by design).
 
+## Reserved default session
+
+The name `default` is reserved, case-insensitively: the desktop entry
+(`packaging/terrarium.desktop`) hands every external link click to
+`terrarium open default <url>`, so that session is the link-handoff
+contract, not a user-choosable label.
+
+- `create default` / `begin --name default` (any case variant) are refused —
+  pick another name.
+- `open Default <url>` normalizes onto the standing `default` session (a
+  stderr note says so); it never mints an uppercase-shadow session.
+- If `default` doesn't exist yet, a link click auto-creates it with
+  `keep: true` — `cull --expired` can never sweep it.
+- `cull default` refuses without `--force` (culling breaks external link
+  opens until the next click auto-recreates the session);
+  `cull --expired` skips it regardless of age.
+- Addressing it (`open`/`close`/`label`/`scope`/`items default`) works as
+  for any session. The Python store refuses creating it too (its name
+  charset is lowercase-only anyway).
+
 ## Keyboard shortcuts (Chromium-standard set)
 
 | Keys | Action |

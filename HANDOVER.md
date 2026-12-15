@@ -1,5 +1,42 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; merge/push/pkgrel pending in parent)
+
+Every external link click targets `terrarium open default %u` (the desktop
+Exec), but nothing in the code treated that name as special: a future
+create/begin could mint case-variant shadows (JS names are case-sensitive —
+a `Default` dir is one the Python store's NAME_RE then rejects:
+inconsistent halves), open's auto-create minted it WITHOUT keep
+(sweep-eligible), and cull would destroy the operator's standing session.
+The reservation is now formalized:
+
+- `default` is reserved CASE-INSENSITIVELY: create/begin refuse minting any
+  case variant (`'default' is reserved for the link-handoff session
+  (terrarium open default <url>) — pick another name`); addressing
+  (open/close/label/scope/items) untouched — the guard lives in the
+  creation verbs, NOT sdir.
+- `open Default <url>` normalizes onto the standing session (stderr note);
+  exact-lowercase behavior unchanged.
+- open's auto-create mints the standing session with `keep: true` —
+  `cull --expired` can never sweep the link-handoff target out from under
+  the desktop entry.
+- cullOne refuses `default` without `--force` (message explains the broken
+  link opens + names the escape); cullExpired skips the reserved name
+  outright — a belt for keep-less legacy copies (the skip fires before the
+  keep check, pinned by a keep-less fixture test).
+- Python parity: `Session.create` raises SessionError on the reserved name
+  (its NAME_RE was already lowercase-only); addressing unaffected.
+- Desktop Exec line UNCHANGED (it already targets `default`); a comment
+  documents the contract. Docs: shell/README.md "Reserved default session"
+  section + SKILL.md lifecycle bullet.
+- New test hook: `TERRARIUM_SHELL_BIN` overrides open()'s electron path
+  (mirrors TERRARIUM_PICKER_BIN — the open-spawn was otherwise unstubable);
+  `test/shell-stub.cjs` records the spawned argv headlessly.
+- Verified: 223/223 JS units (6 new lifecycle pins) + 71/71 python (2 new
+  store pins) from the worktree. NOT yet live-verified: a real desktop
+  link click against the installed build (parent session does that at
+  merge, per the usual gate).
+
 ## Ctrl/middle-click opens background tabs (issue #34) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
 
 Operator ask: ctrl+click kept switching to the newly opened tab. The
