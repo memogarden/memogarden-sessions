@@ -637,3 +637,97 @@ test('cull --expired skips the reserved session even aged + keep-less', () => {
     assert.equal(readManifest(root, 'stalectl').state, 'culled', 'aged non-reserved control is swept');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// ---- rename (the paired-rename lane move; addendum 2026-12-15) ----
+
+test('rename round-trips a parked session: dir + manifest name swap, fields ride along', () => {
+  const root = fixture();
+  try {
+    parkWithTabs(root, 'lanesrc', [], { scope: 'Finances', keep: true, label: 'Lane A' });
+    fs.writeFileSync(path.join(root, 'lanesrc', 'downloads', 'd.pdf'), 'PDF');
+    const r = spawnCli(['rename', 'lanesrc', 'lanedst'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /renamed lanesrc -> lanedst/);
+    assert.match(r.stdout, /Core Session entity under lanesrc persists/, 'natural-key note');
+    assert.match(r.stdout, /future drains resolve under lanedst/);
+    assert.equal(fs.existsSync(path.join(root, 'lanesrc')), false, 'old dir gone');
+    assert.ok(fs.existsSync(path.join(root, 'lanedst', 'downloads', 'd.pdf')), 'dir contents moved wholesale');
+    const m = readManifest(root, 'lanedst');
+    assert.equal(m.name, 'lanedst', 'manifest name updated');
+    assert.equal(m.label, 'Lane A');
+    assert.equal(m.scope, 'Finances');
+    assert.equal(m.keep, true, 'keep rides along');
+    assert.equal(m.state, 'dehydrated');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rename refusals: missing old, existing new, old === new, old open', () => {
+  const root = fixture();
+  try {
+    spawnCli(['create', 'a1'], root);
+    spawnCli(['create', 'b1'], root);
+
+    let r = spawnCli(['rename', 'ghost', 'x9'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no such session: ghost/);
+
+    r = spawnCli(['rename', 'a1', 'b1'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /session exists: b1/);
+
+    r = spawnCli(['rename', 'a1', 'a1'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /session exists: a1|different names/);
+
+    parkWithTabs(root, 'live', [], { state: 'open', pid: process.pid });
+    r = spawnCli(['rename', 'live', 'x9'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /dehydrate first/, 'open sessions refuse (the shell owns the manifest)');
+    assert.ok(fs.existsSync(path.join(root, 'live')), 'refused rename moved nothing');
+    assert.equal(fs.existsSync(path.join(root, 'x9')), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rename bypasses the reservation BOTH ways: claim s-x -> default, release default -> s-y', () => {
+  const root = fixture();
+  try {
+    // claim: the kept lane session becomes literally 'default'
+    parkWithTabs(root, 's-x', [], { keep: true, label: 'Default' });
+    let r = spawnCli(['rename', 's-x', 'default'], root);
+    assert.equal(r.status, 0, r.stderr);
+    let m = readManifest(root, 'default');
+    assert.equal(m.name, 'default');
+    assert.equal(m.keep, true, 'keep rides into the reserved name');
+    assert.equal(fs.existsSync(path.join(root, 's-x')), false);
+
+    // the cull guard rides the reserved NAME, not the session history
+    r = spawnCli(['cull', 'default', '--yes'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /reserved/);
+
+    // release: the claimed default renames away
+    r = spawnCli(['rename', 'default', 's-y'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readManifest(root, 's-y').name, 's-y');
+    assert.equal(fs.existsSync(path.join(root, 'default')), false, 'reserved name released');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('create/begin still refuse default after a rename released the name', () => {
+  const root = fixture();
+  try {
+    mintReserved(root);
+    let r = spawnCli(['rename', 'default', 's-y'], root);
+    assert.equal(r.status, 0, r.stderr);
+
+    // the name is now FREE on disk — the mint guard bites anyway
+    r = spawnCli(['create', 'default'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /reserved/);
+
+    r = spawnCli(['begin', '--name', 'default', '--no-open'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /reserved/);
+    assert.equal(fs.existsSync(path.join(root, 'default')), false, 'still never minted');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
