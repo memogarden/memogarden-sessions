@@ -26,6 +26,11 @@ from pathlib import Path
 MANIFEST = "session.json"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
+# 'default' is the reserved link-handoff session (the Terrarium desktop
+# entry hands every external link click to it) - refused at creation only;
+# addressing an existing 'default' session keeps working
+RESERVED_DEFAULT = "default"
+
 # cache directories purged on dehydration (relative to the profile);
 # cache != state - cookies, Local Storage and Sessions/ restore files stay
 CACHE_DIRS = (
@@ -108,6 +113,10 @@ class Session:
 
     @classmethod
     def create(cls, root, name):
+        if name.lower() == RESERVED_DEFAULT:
+            raise SessionError(
+                "%r is reserved for the link-handoff session "
+                "(terrarium open default <url>) - pick another name" % name)
         s = cls(root, name)
         if s.exists():
             raise SessionError("session %r already exists" % name)

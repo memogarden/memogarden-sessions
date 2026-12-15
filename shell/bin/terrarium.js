@@ -208,6 +208,16 @@ function cullOne(sessionName, flags, sweepNote) {
   const d = sdir(sessionName);
   const m = readManifest(d);
   if (!m) die('no such session: ' + sessionName);
+  // The reserved link-handoff session outlives explicit culls: culling it
+  // breaks external link opens until the next click auto-recreates it
+  // (--force is the escape; sweep callers never reach this — cullExpired
+  // skips the reserved name first).
+  if (isReservedDefault(sessionName) && !flags.force) {
+    die("'" + RESERVED_DEFAULT + "' is the reserved link-handoff session (the"
+      + ' desktop entry hands every external link click to it) — culling it'
+      + ' breaks external link opens until the next click auto-recreates it;'
+      + ' pass --force to cull anyway');
+  }
   if (m.state === 'open' && pidReallyAlive(m.pid)) die('session is open — dehydrate first');
   if (m.state === 'culled') {
     if (sweepNote) return false;
@@ -268,6 +278,8 @@ function cullExpired(flags) {
   let n = 0;
   for (const name of fs.readdirSync(ROOT).sort()) {
     try { if (!fs.statSync(path.join(ROOT, name)).isDirectory()) continue; } catch { continue; }
+    if (isReservedDefault(name)) continue; // reserved link-handoff session never sweeps
+                                           // (belt for keep-less legacy copies of it)
     const m = readManifest(path.join(ROOT, name));
     if (!m || m.state !== 'dehydrated') continue; // open/culled never sweep
     if (m.keep) continue; // keep-flagged sessions never sweep (RFC-016 §5 —
@@ -278,6 +290,23 @@ function cullExpired(flags) {
     if (cullOne(name, flags, true)) n++;
   }
   console.log('culled ' + n + ' session(s) idle >= ' + days + 'd');
+}
+
+// The reserved link-handoff session. The desktop entry
+// (packaging/terrarium.desktop) Exec hands EVERY external link click to
+// `terrarium open default %u` — that name is system interface, not a
+// user-choosable label. Case-insensitive: JS names are case-sensitive, so
+// an unguarded `Default` would mint a shadow dir the Python store's NAME_RE
+// then rejects (inconsistent halves). Guards: create/begin refuse minting
+// it, open normalizes case-variants onto it, cullOne refuses it without
+// --force, cullExpired skips it.
+const RESERVED_DEFAULT = 'default';
+function isReservedDefault(name) {
+  return String(name).toLowerCase() === RESERVED_DEFAULT;
+}
+function dieReserved() {
+  die("'" + RESERVED_DEFAULT + "' is reserved for the link-handoff session"
+    + ' (terrarium open ' + RESERVED_DEFAULT + ' <url>) — pick another name');
 }
 
 function sdir(name) {
@@ -328,6 +357,10 @@ async function daemonVerb(verb, params, fmt) {
 const cmds = {
   create(name, opts) {
     if (!name) return usage();
+    // Minting the reserved name is refused everywhere EXCEPT open's
+    // auto-create (allowReserved) — the one sanctioned minter.
+    if (isReservedDefault(name)
+      && !(opts && !Array.isArray(opts) && opts.allowReserved)) dieReserved();
     const d = sdir(name);
     if (fs.existsSync(d)) die('session exists: ' + name);
     // --keep: the session opts out of `cull --expired` sweeps (RFC-016 §5 —
@@ -376,6 +409,9 @@ const cmds = {
       sessionName = base;
       for (let n = 2; fs.existsSync(sdir(sessionName)); n++) sessionName = base + '-' + n;
     }
+    // Reserved-name refusal — auto-names can't hit it ('s-…' never equals
+    // 'default'), so only the explicit path checks.
+    if (isReservedDefault(sessionName)) dieReserved();
     const d = sdir(sessionName);
     if (fs.existsSync(d)) {
       die('session exists: ' + sessionName + ' — pass --name <new-name>');
@@ -512,12 +548,23 @@ const cmds = {
     if (!name) return usage();
     const quiet = opts && opts.quiet;
     const say = quiet ? console.error : console.log;
-    const d = sdir(name);
+    // Case-variants of the reserved name normalize onto the reserved
+    // session (`open Default <url>` hands the link to standing 'default'),
+    // never an uppercase-shadow dir. Exact-lowercase behaves unchanged.
+    let sessionName = name;
+    if (isReservedDefault(name) && name !== RESERVED_DEFAULT) {
+      sessionName = RESERVED_DEFAULT;
+      console.error('note: ' + name + ' is reserved case-insensitively'
+        + ' — opening the link-handoff session ' + RESERVED_DEFAULT);
+    }
+    const d = sdir(sessionName);
     let m = readManifest(d);
     if (!m) {
-      // Browser convenience: link-opening must never demand a prior create
-      console.error('auto-creating session ' + name);
-      cmds.create(name, { quiet: true });
+      // Browser convenience: link-opening must never demand a prior create.
+      // The standing session mints keep:true — cull --expired can never
+      // sweep the link-handoff target out from under the desktop entry.
+      console.error('auto-creating session ' + sessionName);
+      cmds.create(sessionName, { quiet: true, allowReserved: true, keep: true });
       m = readManifest(d);
     }
     let forwarding = false;
@@ -533,9 +580,10 @@ const cmds = {
     // dev: the electron npm package exports the binary path; packaged
     // (/usr/lib/terrarium, no node_modules): the pacman-installed dist,
     // binary renamed so WM_CLASS / Wayland app_id derive as "terrarium".
-    const electronPath = (() => {
-      try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; }
-    })();
+    // TERRARIUM_SHELL_BIN overrides it (test hook — mirrors
+    // TERRARIUM_PICKER_BIN; the open-spawn is otherwise unstubable).
+    const electronPath = process.env.TERRARIUM_SHELL_BIN
+      || (() => { try { return require('electron'); } catch { return '/opt/terrarium/electron/terrarium'; } })();
     // --background (issue #3): agent-driven opens must not steal the
     // operator's focus — the shell shows the window without taking focus
     // (showInactive; presence stays signaled via the compositor).
@@ -551,7 +599,7 @@ const cmds = {
     // sessions, while foreground operator opens stay `terrarium` and raise
     // cleanly into the foreground.
     const wmClass = background ? 'terrarium-bg' : 'terrarium';
-    const args = [path.join(__dirname, '..'), '--mg-session', name, '--mg-root', ROOT, '--class=' + wmClass];
+    const args = [path.join(__dirname, '..'), '--mg-session', sessionName, '--mg-root', ROOT, '--class=' + wmClass];
     if (background) args.push('--mg-background');
     if (restArr[0]) args.push('--mg-url', restArr[0]);
     const child = spawn(electronPath, args, {
@@ -560,7 +608,7 @@ const cmds = {
       env: electronGuiEnv(),
     });
     child.unref();
-    say((forwarding ? 'forwarded to ' : 'opening ') + name
+    say((forwarding ? 'forwarded to ' : 'opening ') + sessionName
       + (forwarding ? '' : ' (pid ' + child.pid + ')'));
   },
 
