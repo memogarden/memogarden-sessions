@@ -54,6 +54,12 @@ function usage() {
                            in the window, or dehydrate first)
   scope <name> [SCOPE]     set (or clear with --clear) the session scope;
                            refuses while open (the shell owns the manifest)
+  rename <old> <new>       rename a parked session (dir + manifest name
+                           move together; refuses while open). The Core
+                           natural key is the session NAME: the Core
+                           entity keeps its old name; future drains
+                           resolve under the new one. Claims/releases of
+                           the reserved 'default' are legal here.
   cull <name> --yes        destroy profile/custody/events, keep only the
                            open-tab URL list (--force overrides the
                            undrained-downloads and recent-events guards)
@@ -524,6 +530,37 @@ const cmds = {
     console.log('scope for ' + name + ': ' + s);
   },
 
+  // RENAME — move a parked session to a new name: the directory and the
+  // manifest name field move together (fs.renameSync, then the manifest
+  // via the atomic writeManifest); label/scope/task/keep/tabs/events ride
+  // along untouched. Session names are the Core natural key
+  // ({source, session, machine}), so this is a deliberate, guarded
+  // operation: the Core Session entity keeps its old name, future drains
+  // resolve under the new one. The reservation on 'default' guards MINTING
+  // (create/begin) only — rename legally claims AND releases the reserved
+  // name (the operator's paired-rename lane swap); the cull guards on the
+  // reserved NAME still apply afterwards.
+  rename(old, rest) {
+    const name = rest[0];
+    if (!old || !name) return usage();
+    const dOld = sdir(old);
+    const mOld = readManifest(dOld);
+    if (!mOld) die('no such session: ' + old);
+    const dNew = sdir(name);
+    if (fs.existsSync(dNew)) die('session exists: ' + name);
+    if (old === name) die('rename needs two different names');
+    // neither half may be open: the shell owns the manifest while open and
+    // bakes paths into the running process
+    if (mOld.state === 'open' && pidReallyAlive(mOld.pid)) die('session is open — dehydrate first');
+    fs.renameSync(dOld, dNew);
+    const m = readManifest(dNew);
+    m.name = name;
+    writeManifest(dNew, m);
+    console.log('renamed ' + old + ' -> ' + name);
+    console.log('note: the Core Session entity under ' + old + ' persists;'
+      + ' future drains resolve under ' + name);
+  },
+
   // CULL — destroy profile/custody/events, keep only the open-tab URL
   // list (state='culled'). Post-drain cull is lossless (artifacts live in
   // the AttachmentStore, facts are committed); the undrained-downloads
@@ -788,7 +825,7 @@ if (!cmd) { usage(); console.error('\nterrarium: unknown verb: ' + pos[0]); proc
 // shared guard across the name-taking verbs; begin/cull parse their own
 // flags (--name N / --expired) and keep their own guards.
 const NAME_FIRST = new Set([
-  'create', 'open', 'close', 'dehydrate', 'rehydrate', 'label', 'scope', 'items',
+  'create', 'open', 'close', 'dehydrate', 'rehydrate', 'label', 'scope', 'rename', 'items',
   'tabs', 'use', 'release', 'snapshot', 'content', 'fill', 'click',
   'navigate', 'press_key', 'set_files',
 ]);
