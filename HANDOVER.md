@@ -62,7 +62,7 @@ The reservation is now formalized:
   is a follow-up slice. (The lane-verification test tab was stripped from
   the lane manifest after close — the operator's 5 curated tabs intact.)
 
-## Ctrl/middle-click opens background tabs (issue #34) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
+## Ctrl/middle-click opens background tabs (tracked 2026-12-14 as "issue #34" — a local reference; the number was never filed on GitHub) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
 
 Operator ask: ctrl+click kept switching to the newly opened tab. The
 deny-and-tabify window-open handler (#33's) ignored Chromium's
