@@ -121,13 +121,16 @@ terrarium begin --pick-scope        # GUI scope chooser first (cancel = no sessi
 terrarium dehydrate <name>          # = close: tabs + profile parked, caches purged
 terrarium rehydrate <name> [url]    # = open: tab set restored, incoming URL wins
 terrarium scope <name> [SCOPE]      # set/clear the scope stamp (dehydrated only)
+terrarium rename <old> <new>        # move a parked session to a new name (Core keeps the old entity name)
 terrarium cull <name> --yes         # destroy profile/custody, keep open-tab URLs
 terrarium cull --expired <days> --yes
 ```
 
 - `default` is RESERVED (external link handoff — the desktop entry targets
   it): begin/create refuse it in any case variant, so don't task it; open
-  normalizes case-variants onto it and cull needs `--force`.
+  normalizes case-variants onto it and cull needs `--force`. `rename <old>
+  <new>` legally claims/releases it (both sessions parked) — the Core
+  Session entity keeps its old name; future drains resolve under the new.
 - `begin` prints a JSON summary carrying the session's **natural key**
   (`{source: 'memogarden-sessions', session, machine}`) — that's what you
   feed the linkage step.

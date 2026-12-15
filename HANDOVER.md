@@ -26,16 +26,33 @@ The reservation is now formalized:
   keep check, pinned by a keep-less fixture test).
 - Python parity: `Session.create` raises SessionError on the reserved name
   (its NAME_RE was already lowercase-only); addressing unaffected.
+- ADDENDUM (same day, operator ruling — paired-rename lane swap): new
+  `terrarium rename <old> <new>` verb. Guarded (old exists, new free,
+  old ≠ new, NEITHER open — "dehydrate first"; the shell owns the manifest
+  and bakes paths into the running process); `fs.renameSync` + manifest
+  name update via the atomic writeManifest (label/scope/task/keep/tabs/
+  events ride along); output carries the natural-key note (the Core
+  Session entity keeps its old name; future drains resolve under the new).
+  The reservation is a MINTING guard (create/begin) only — rename legally
+  claims AND releases `default`; the cull guards ride the reserved NAME
+  afterwards (pinned by tests both ways).
 - Desktop Exec line UNCHANGED (it already targets `default`); a comment
   documents the contract. Docs: shell/README.md "Reserved default session"
-  section + SKILL.md lifecycle bullet.
+  section + SKILL.md lifecycle bullet (rename line + caveat).
 - New test hook: `TERRARIUM_SHELL_BIN` overrides open()'s electron path
   (mirrors TERRARIUM_PICKER_BIN — the open-spawn was otherwise unstubable);
   `test/shell-stub.cjs` records the spawned argv headlessly.
-- Verified: 223/223 JS units (6 new lifecycle pins) + 71/71 python (2 new
-  store pins) from the worktree. NOT yet live-verified: a real desktop
-  link click against the installed build (parent session does that at
-  merge, per the usual gate).
+- Verified: 227/227 JS units (6 reservation + 4 rename lifecycle pins) +
+  71/71 python (2 new store pins) from the worktree. NOT yet
+  live-verified: a real desktop link click against the installed build
+  (parent session does that at merge, per the usual gate).
+- PENDING LIVE SWAP (parent, after merge + install — the reason rename
+  exists): close the open console session (`default`), then
+  `terrarium rename default operator-console` → `terrarium rename
+  s-20261210232538 default` → reopen the console session. NO Core-side
+  surgery: per the operator's accepted trade-off the old Core Session
+  entities keep their names; the renamed sessions' future drains resolve
+  by the new names.
 
 ## Ctrl/middle-click opens background tabs (issue #34) (2026-12-14, fix/ctrl-click-background-tab — tabs.cjs; INSTALLED AS 0.1.0-32 via sudo-gate, main 0742345)
 

@@ -49,6 +49,10 @@ contract, not a user-choosable label.
 - `cull default` refuses without `--force` (culling breaks external link
   opens until the next click auto-recreates the session);
   `cull --expired` skips it regardless of age.
+- `terrarium rename <old> <new>` legally claims or releases the reserved
+  name (the paired-rename lane swap): rename is guarded (both sessions
+  parked), and the Core Session entity keeps its old name — future drains
+  resolve under the new one.
 - Addressing it (`open`/`close`/`label`/`scope`/`items default`) works as
   for any session. The Python store refuses creating it too (its name
   charset is lowercase-only anyway).
