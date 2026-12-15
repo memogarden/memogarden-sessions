@@ -172,6 +172,60 @@ would happily destroy it. This slice formalizes the reservation.
 - No repo version bump here (the pkgrel bump rides the sysadmin
   PKGBUILD after merge).
 
+## Addendum (2026-12-15, operator ruling): `rename` verb
+
+Operator ruling: the link lane moves by PAIRED RENAME — the kept session
+`s-20261210232538` (label "Default") becomes literally named `default`,
+and the current `default` session (label "Operator Console") is renamed
+away. Session names are the Core natural key
+(`{source: 'memogarden-sessions', session, machine}`), so rename is a
+deliberate, guarded operation. The swap itself is run by the parent on
+the operator's live root — the subagent implements the verb + tests
+only.
+
+### `terrarium rename <old> <new>` (JS CLI)
+
+1. Guards, in order: `old` exists (`die('no such session: ' + old)`);
+   `new` does not (`die('session exists: ' + new)`); `old !== new`;
+   both pass `sdir`; NEITHER session may be open — refuse with the
+   existing "session is open — dehydrate first" wording when
+   `state === 'open' && pidReallyAlive(pid)` (the shell owns the
+   manifest and bakes paths into the running process).
+2. Reservation interplay: rename BYPASSES `isReservedDefault` in both
+   directions — claiming `default` (the operator's swap target) and
+   releasing it are legitimate. The reservation guards MINTING
+   (create/begin) only; say so in a one-line comment. The cull guards
+   on the reserved name still apply afterwards.
+3. Mechanics: `fs.renameSync` the directory, then update the manifest
+   `name` field to the new name (atomic write via existing
+   `writeManifest`). Everything else (label, scope, task, keep, tabs,
+   events.jsonl, shell-argv.log) rides along untouched.
+4. Output: `renamed <old> -> <new>` plus a one-line natural-key note:
+   the Core Session entity under the old name persists; future drains
+   resolve under the new name.
+5. Tests (spawn-based, `lifecycle.test.mjs` patterns; no electron
+   spawn involved):
+   - round-trip on dehydrated fixtures: dir + manifest name swapped,
+     old dir gone, other manifest fields unchanged;
+   - refusals: old missing, new exists, old === new, either open (use
+     the same open-fixture pattern the cull tests use);
+   - reservation bypass both ways: `rename s-x default` and
+     `rename default s-y` both succeed on fixtures;
+   - `create`/`begin` still refuse `default` after a rename released
+     the name (guard is on minting, not on the name's existence).
+6. Docs: one line in the README "Reserved default session" section
+   (rename claims/releases the reserved name; natural-key caveat);
+   SKILL.md lifecycle bullet gets `rename <old> <new>` with the same
+   caveat; HANDOVER entry extended.
+
+Parent-side follow-ups (NOT for the subagent): merge, pkgrel bump,
+install, then the live swap — close the open console session
+(`default`), `rename default operator-console`, `rename
+s-20261210232538 default`, reopen the console session. No Core-side
+surgery: per the operator's accepted trade-off, the old Core Session
+entity keeps its name and the renamed sessions' future drains resolve
+by the new names.
+
 ## Shell discipline (mandatory — hooks do not cover subagents)
 
 - Run kill/pkill in their OWN invocation — nothing after them in the
