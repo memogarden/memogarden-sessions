@@ -331,6 +331,11 @@ function writeManifest(d, m) {
 // zombie-aware liveness — shared with the shell via src/persist.cjs
 const { pidReallyAlive } = require('../src/persist.cjs');
 const { normalizeLabel, MAX_LABEL_LEN } = require('../src/session-meta.cjs');
+// omnibox semantics for the incoming URL — bare local paths (`/x`, `~/x`,
+// how KIO hands a desktop Exec its %u) become file:// here, at the single
+// CLI spawn seam, so the shell never sees a raw path (its argv extraction
+// is scheme-shaped-only by design).
+const { toURL } = require('../src/urlnorm.cjs');
 
 // ---- control-plane client (daemon.sock, one-shot JSON) ----
 function daemonCall(verb, params) {
@@ -638,7 +643,7 @@ const cmds = {
     const wmClass = background ? 'terrarium-bg' : 'terrarium';
     const args = [path.join(__dirname, '..'), '--mg-session', sessionName, '--mg-root', ROOT, '--class=' + wmClass];
     if (background) args.push('--mg-background');
-    if (restArr[0]) args.push('--mg-url', restArr[0]);
+    if (restArr[0]) args.push('--mg-url', toURL(restArr[0]));
     const child = spawn(electronPath, args, {
       detached: true,
       stdio: 'ignore',
