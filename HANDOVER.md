@@ -1,5 +1,51 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; merge/push/pkgrel pending in parent)
+
+`terrarium open <name> <local-path>` died silently when a desktop launcher
+drove it: Dolphin → KIO `kde-open` → `terrarium.desktop` Exec
+`terrarium open default %u` passes a **bare filesystem path** (`/home/…/f.html`),
+not a `file://` URI. Root cause, verified live (journal: `Started Terrarium -
+Web Browser` → `forwarded to default` — the MIME/desktop hop was NEVER the
+failure):
+
+- The CLI passed the path raw as `--mg-url /path` → second-instance forward →
+  the primary's `extractForwardedUrl` (main.cjs) only accepts scheme-shaped
+  argv (URL_SHAPE) → no URL found → `reveal()` only. Silent no-op, exit 0.
+  Repro: `terrarium open default /path` while open = no tab (vs a `file://`
+  URL = tab).
+- Independent second trap: `toURL()` (shell/src/urlnorm.cjs) mangled bare
+  paths into `https://home/…` (ERR_NAME_NOT_RESOLVED) — hit by the agent
+  bridge (bridge.cjs `new_tab`), the omnibox, and boot if extraction ever
+  let a path through.
+- Boot with closed sessions: `startUrl` extraction (main.cjs) is also
+  scheme-shaped-only, so a path would have been dropped there too.
+
+The fix normalizes at the single seam where bare paths can enter:
+
+- `toURL()` gains a leading-path rule, evaluated before the scheme/search
+  fallbacks: input starting with `/` or `~/` (PATH_SHAPE) is a local path →
+  `~/` expands via `os.homedir()`, then `pathToFileURL(abs).href`
+  (percent-encodes spaces/`#`/`%`). `~` alone and `~user/x` do NOT convert;
+  relative paths (`./x`, `x.html`) keep the existing search/https fallbacks
+  (cwd-dependent = ambiguous). Everything else unchanged; `pathToFileURL`
+  failure → null (same no-URL contract as empty input).
+- `bin/terrarium.js` open pushes `toURL(restArr[0])` at the `--mg-url` spawn
+  seam (empty-input guard preserved exactly — null never reaches the push).
+  This covers ALL CLI URL entries: desktop `open default %u`, `begin --url`
+  (routes to open), `rehydrate` (= open alias).
+- Deliberately OUT of scope: main.cjs `startUrl`/`extractForwardedUrl` stay
+  scheme-only — every real bare-path entry arrives through the CLI seam
+  (only the CLI spawns the shell), so CLI-side normalization covers 100% of
+  entry paths.
+- Tests: urlnorm.test.mjs "bare local paths" pins (absolute → file://,
+  space percent-encoding, `~/` expansion, `~user`/relative stay, regression
+  guards for file:///example.com/localhost/search/null) + a source-scan pin
+  on the seam (electron-env.test.mjs discipline). SKILL.md `new_tab`/
+  `navigate` rows now state that absolute paths resolve to `file://`.
+- Verified: full unit suite green from this worktree (counts in the slice
+  report); no smokes/electron (parent owns live verification).
+
 ## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; merge/push/pkgrel pending in parent)
 
 Every external link click targets `terrarium open default %u` (the desktop
