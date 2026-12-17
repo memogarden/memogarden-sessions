@@ -299,6 +299,22 @@ test('unique-target pre-pick: occupied name → (1) target; resources enumerate 
     'the (1) suffix is part of the bundle stem');
 });
 
+test('extensionless name → ensureExt at the entry (Chromium appends the type ext to an extensionless savePage target — P5.3 live find)', async () => {
+  const dir = tmpDir();
+  const log = fakeLog();
+  const tabs = newTabs(dir, log);
+  const { calls, impl } = stubSavePage({});
+  stubTab(tabs, { save: impl });
+
+  const res = await tabs.savePage({ name: 'Verb Bundled', mode: 'html' });
+
+  assert.equal(path.basename(calls[0].target), 'Verb Bundled.html',
+    'the target handed to savePage carries the mode extension');
+  assert.equal(res.filename, 'Verb Bundled.html');
+  assert.equal(log.caps()[0].filename, 'Verb Bundled.html',
+    'event filename == the staged basename (drain match key)');
+});
+
 // ---- no-name fallback: planner.planName from the tab title/url ----
 
 test('no name given: planned from title-or-host + stamp + mode extension', async () => {

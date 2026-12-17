@@ -348,6 +348,13 @@ async function main() {
   // the pane; syncBounds rides the same onLayout hook (window geometry
   // changes re-center the dialog; the close contract handles dismissal).
   const saveModal = new SaveModal({ surface, win, log });
+  // Test hook (playwright save-page smoke) — the ≡ menu item / Ctrl+S open
+  // the modal from closures OS input can't reach, so the smoke drives
+  // show()/hide() here and the real confirm IPC over the chrome page (the
+  // way the find smoke drives the RUNNERS body). MUST sit after creation —
+  // a TDZ reference here half-boots the shell (cli-close "seq persisted"
+  // regression, found live in P5.3).
+  globalThis.__terrariumSaveModal = saveModal;
   tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); };
   // Save-modal close contract (R2): window-resize and tab switch close it,
   // the way the ext popup overlay closes on resize (tabs.cjs hook) and tab

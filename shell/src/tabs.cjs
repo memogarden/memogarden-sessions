@@ -1337,7 +1337,17 @@ class Tabs {
     if (!t) throw new Error('no such tab ' + tabId);
     let url = null;
     try { url = t.view.webContents.getURL(); } catch {}
-    const name = opts.name || planner.planName(t.title, url, opts.mode);
+    // The name is made mode-correct HERE — the single seam for both entry
+    // paths (the modal handler pre-ensures too; idempotent). ensureExt is
+    // NOT cosmetic: Chromium APPENDS the type's extension to an
+    // extensionless savePage target (found live, P5.3: a verb
+    // --name "Verb Bundled" landed on disk as "Verb Bundled.html"), so an
+    // un-ensured name would make the event's filename differ from the
+    // staged basename — the drain would mint an event-less main fact (no
+    // url/sha/capture/mode) and the bundle join would misfire.
+    const name = opts.name
+      ? planner.ensureExt(opts.name, opts.mode)
+      : planner.planName(t.title, url, opts.mode);
     // R3: pre-pick the unique target BEFORE savePage; the resources-dir
     // glob stem derives from the PICKED target (the ` (i)` suffix is part
     // of the bundle stem).
