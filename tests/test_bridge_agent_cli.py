@@ -141,3 +141,119 @@ def test_click_real_without_target_is_usage_not_a_traceback():
     assert r.returncode == 1
     assert "missing arguments" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+# ---- save_page (save-page slice R5): the parse errors below exit before
+# any daemon connection (the client connects lazily)
+
+def test_save_page_missing_args_is_usage_not_a_traceback():
+    r = run_cli("save_page", "default")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "usage: bridge_agent" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_save_page_unknown_flag_is_usage():
+    r = run_cli("save_page", "default", "1", "--frob")
+    assert r.returncode == 1
+    assert "unknown flag: --frob" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_save_page_value_flag_without_value_is_usage():
+    r = run_cli("save_page", "default", "1", "--mode")
+    assert r.returncode == 1
+    assert "--mode needs a value" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_save_page_annotation_bad_json_is_usage():
+    r = run_cli("save_page", "default", "1", "--annotation", "{not json")
+    assert r.returncode == 1
+    assert "annotation is not valid JSON" in r.stderr
+    assert "usage: bridge_agent" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_save_page_bad_tab_int_is_usage_not_a_traceback():
+    r = run_cli("save_page", "default", "xx")
+    assert r.returncode == 1
+    assert "bad argument" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_save_page_flags_and_defaults_reach_the_daemon(tmp_path):
+    """Full CLI chain against a fake daemon.sock: --mode/--name/--annotation
+    parse and ride the request (actor stays client-stamped 'agent' from
+    _call); defaults are mode=mhtml with NO name/annotation keys; the verb
+    result is printed as JSON on stdout."""
+    import asyncio
+    import json as _json
+    import threading
+
+    root = tmp_path / "root"
+    root.mkdir()
+    sock_path = str(root / "daemon.sock")
+    requests: list[dict] = []
+    ready = threading.Event()
+
+    def serve():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        async def run():
+            async def client(reader, writer):
+                line = await reader.readline()
+                requests.append(_json.loads(line))
+                result = {"ok": True, "mode": "mhtml", "filename": "x.mhtml",
+                          "filenames": ["x.mhtml"], "resources": 0}
+                writer.write((_json.dumps({"ok": True, "result": result}) + "\n").encode())
+                await writer.drain()
+                writer.close()
+            server = await asyncio.start_unix_server(client, sock_path)
+            ready.set()
+            async with server:
+                await server.serve_forever()
+
+        loop.run_until_complete(run())
+
+    threading.Thread(target=serve, daemon=True).start()
+    assert ready.wait(timeout=5), "fake daemon did not start"
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    env["MEMOGARDEN_SESSIONS_ROOT"] = str(root)
+
+    def cli(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "memogarden_sessions.bridge_agent", *args],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    # explicit flags: everything rides the request
+    r = cli("save_page", "s", "2", "--mode", "html", "--name", "Doc",
+            "--annotation", '{"wa_chat_jid": "4915111@c.us"}')
+    assert r.returncode == 0, r.stderr
+    assert len(requests) == 1
+    req = requests[0]
+    assert req["verb"] == "save_page"
+    p = req["params"]
+    assert p["actor"] == "agent"  # client-asserted actor (_call stamps it)
+    assert p["session"] == "s" and p["tab"] == 2
+    assert p["mode"] == "html"
+    assert p["name"] == "Doc"
+    assert p["annotation"] == {"wa_chat_jid": "4915111@c.us"}
+    # the verb result is the printed JSON
+    out = _json.loads(r.stdout)
+    assert out == {"ok": True, "mode": "mhtml", "filename": "x.mhtml",
+                   "filenames": ["x.mhtml"], "resources": 0}
+
+    # defaults: mode=mhtml; name/annotation keys ABSENT (no nulls)
+    r2 = cli("save_page", "s", "2")
+    assert r2.returncode == 0, r2.stderr
+    p2 = requests[1]["params"]
+    assert p2["mode"] == "mhtml"
+    assert "name" not in p2
+    assert "annotation" not in p2
+    assert _json.loads(r2.stdout)["ok"] is True

@@ -237,6 +237,13 @@ class FakeShell:
                         res["result"] = {"tab": 7, "control": "agent"}
                     elif frame["verb"] == "close_tab":
                         res["result"] = {"ok": True}
+                    elif frame["verb"] == "save_page":
+                        # the real shell echoes the EFFECTIVE mode in the result
+                        res["result"] = {"ok": True,
+                                         "mode": frame["params"].get("mode") or "mhtml",
+                                         "filename": "Page.html",
+                                         "filenames": ["Page.html"],
+                                         "resources": 0}
                     writer.write(encode_frame(res))
                     await writer.drain()
             writer.close()
@@ -419,6 +426,75 @@ def test_close_tab_agent_held_only(tmp_path):
                and r["params"]["event"] == "dispatch_refused"
                and r["params"]["fields"]["verb"] == "close_tab"]
     assert len(refused) == 2, "both daemon-layer refusals emitted the fact"
+
+
+def test_save_page_dispatch_gate_and_passthrough(tmp_path):
+    """save_page (save-page slice R5) rides the DISPATCH_VERBS gate as-is:
+    OPEN and agent-held tabs pass through with verb+params intact; an
+    OPERATOR-held tab refuses with the dispatch_refused fact (emit-fact to
+    the shell — the custody log) and the request never reaches it."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+    facts: list[tuple[str, str, dict]] = []
+
+    async def emit(session, event, fields):
+        facts.append((session, event, fields))
+
+    async def main():
+        d.arbiter.bind(emit)
+        await fake.start()
+        try:
+            # generous per-verb budget (page serialization + resource
+            # enumeration): navigate's 30s class and then some
+            assert BridgeConnection.VERB_TIMEOUTS["save_page"] == 60.0
+
+            # OPEN tab → passthrough (light, non-exclusive input parity)
+            res = await d.handle({"verb": "save_page", "params": {
+                "session": "x", "tab": 1, "mode": "html", "name": "Doc",
+                "annotation": {"k": "v"}, "actor": "agent"}})
+            assert res == {"ok": True, "mode": "html", "filename": "Page.html",
+                           "filenames": ["Page.html"], "resources": 0}
+            sent = [r for r in fake.requests if r["verb"] == "save_page"]
+            assert len(sent) == 1
+            assert sent[0]["params"]["tab"] == 1
+            assert sent[0]["params"]["mode"] == "html"
+            assert sent[0]["params"]["name"] == "Doc"
+
+            # OPERATOR holds → refused (holder-shaped) + dispatch_refused fact
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await d.handle({"verb": "save_page", "params": {
+                    "session": "x", "tab": 1, "actor": "agent"}})
+                raise AssertionError("operator-held save_page should refuse")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+                assert "held by the operator" in str(e)
+
+            # the agent queues, the operator's release hands over →
+            # AGENT-held → passthrough again (params intact)
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 0}})
+            await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            res = await d.handle({"verb": "save_page", "params": {
+                "session": "x", "tab": 1, "mode": "html+assets", "actor": "agent"}})
+            assert res["mode"] == "html+assets"
+        finally:
+            await conn.close()  # first: fake.stop() waits for connections to drain
+            await fake.stop()
+
+    asyncio.run(main())
+    # the daemon emits the refusal fact via emit-fact (shell = single writer)
+    refused = [r for r in fake.requests if r["verb"] == "emit-fact"
+               and r["params"]["event"] == "dispatch_refused"
+               and r["params"]["fields"]["verb"] == "save_page"]
+    assert len(refused) == 1, "the operator-held refusal emitted the fact"
+    assert refused[0]["params"]["fields"]["actor"] == "agent"
+    # exactly two passthrough frames (open + agent-held): the refused
+    # attempt never reached the shell
+    frames = [r for r in fake.requests if r["verb"] == "save_page"]
+    assert len(frames) == 2
+    assert [f["params"]["mode"] for f in frames] == ["html", "html+assets"]
 
 
 def test_note_routes_to_shell(tmp_path):

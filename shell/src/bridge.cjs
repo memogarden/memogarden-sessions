@@ -26,6 +26,7 @@ const VERB_TIMEOUT_MS = {
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
   press_key: 5000, set_files: 20000, screenshot: 20000, // CDP round-trips per file
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
+  save_page: 60000, // page serialization + resource enumeration — navigate's class and then some
 };
 // wait_for's budget IS the caller's --timeout (≤60s) — the bridge pads it
 // so the in-page deadline fires first and the structured {ok:false,
@@ -247,6 +248,26 @@ class Bridge {
           throw new Error('annotate_next_download needs an integer tab and a JSON-object annotations payload');
         }
         return { ok: true, tab: params.tab };
+      }
+      case 'save_page': {
+        // Save-page custody capture as an agent verb (R5): the same
+        // three-mode orchestration the operator modal drives, gated like
+        // input verbs (defense in depth — the daemon arbiter already
+        // refused operator-held tabs). Mode validation is the planner's
+        // modeFor throw inside tabs.savePage, surfaced as the verb error
+        // by the handleReq catch (the non-refused error shape). Annotations
+        // ride the verb arg directly — annotate_next_download's slot is
+        // consumed on will-download, which savePage never fires. Actor is
+        // NEVER a verb param: tabs.savePage resolves it from tab control
+        // state at capture time (R4, issue #31 — one resolver, no
+        // hardcoded second path).
+        this.gate(params.tab);
+        return withTimeout(this.tabs.savePage({
+          tab: params.tab,
+          name: params.name || undefined,
+          mode: params.mode || 'mhtml',
+          annotations: params.annotation,
+        }), VERB_TIMEOUT_MS.save_page, 'save_page');
       }
       case 'emit-fact': {
         const { event, fields = {} } = params;

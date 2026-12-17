@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { applyVerb, canDispatch, holderName, initialMeta, USE_TABLE, RELEASE_TABLE, OPEN, OPERATOR, AGENT } = require('../src/control.cjs');
 const { Bridge, encodeFrame, createFrameSplitter, FACT_WHITELIST } = require('../src/bridge.cjs');
 const { EventLog } = require('../src/events.cjs');
+const planner = require('../src/save-planner.cjs');
 
 // ---- the two-verb machine (use/release, operator-over-agent) ----
 
@@ -115,6 +116,14 @@ function fakeTabs(controls) {
     content: async () => 'hello',
     fill: async (tab, target, value) => { calls.push(['fill', tab, target, value]); return { ok: true, len: value.length }; },
     click: async (tab, target) => { calls.push(['click', tab, target]); return { ok: true }; },
+    // save_page's delegatee: the REAL planner validation throw (the
+    // orchestration's first line is modeFor), then record + canned result
+    // shaped like tabs.savePage's resolution.
+    savePage: async (opts) => {
+      planner.modeFor(opts.mode);
+      calls.push(['savePage', opts]);
+      return { ok: true, mode: opts.mode, filename: 'Doc.html', filenames: ['Doc.html'], resources: 0 };
+    },
   };
 }
 
@@ -291,6 +300,64 @@ test('bridge: new_tab — tab born agent-held + tab_opened fact; bad URL fails l
   assert.deepEqual(bare.result, { tab: 9, control: 'agent' });
   assert.deepEqual(b.tabs.calls[1], ['create', null]);
   assert.equal(controls.get(9).control, 'agent');
+
+  sock.destroy();
+  b.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('bridge: save_page — gated like input verbs, delegates {tab,name,mode,annotations}, bad mode errors plainly', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-savepg-'));
+  const controls = new Map();
+  const log = new EventLog(tmp, 0, 's', 'm');
+  const b = startBridge(tmp, controls, log);
+  await new Promise((r) => setTimeout(r, 120));
+  const sock = net.connect(path.join(tmp, 'shell.sock'));
+  await new Promise((r) => setTimeout(r, 120));
+  const saves = () => b.tabs.calls.filter((c) => c[0] === 'savePage');
+
+  // OPEN tab: allowed (dispatch parity) — the delegation carries the verb
+  // opts (annotation rides `annotation` → `annotations`) and the result
+  // passes through with the captured filenames + mode
+  const r1 = await req(sock, 'save_page', { tab: 1, mode: 'html', name: 'Doc', annotation: { k: 'v' }, actor: 'agent' });
+  assert.equal(r1.ok, true);
+  assert.deepEqual(r1.result, { ok: true, mode: 'html', filename: 'Doc.html', filenames: ['Doc.html'], resources: 0 });
+  assert.deepEqual(saves()[0][1], { tab: 1, name: 'Doc', mode: 'html', annotations: { k: 'v' } });
+
+  // defaults: mode → mhtml; absent name/annotation stay undefined (the
+  // orchestration plans the name itself)
+  const r2 = await req(sock, 'save_page', { tab: 1, actor: 'agent' });
+  assert.equal(r2.ok, true);
+  assert.deepEqual(saves()[1][1], { tab: 1, name: undefined, mode: 'mhtml', annotations: undefined });
+
+  // bad mode: the planner's modeFor throw surfaces as the PLAIN verb
+  // error (not a refusal — no dispatch_refused fact for it)
+  const r3 = await req(sock, 'save_page', { tab: 1, mode: 'pdf', actor: 'agent' });
+  assert.equal(r3.ok, false);
+  assert.match(r3.error, /unknown save mode/);
+
+  // operator holds the tab → refused (holder-shaped dispatch_refused);
+  // the refused attempt never reached tabs.savePage
+  await req(sock, 'control', { tab: 1, verb: 'use', actor: 'operator' });
+  const r4 = await req(sock, 'save_page', { tab: 1, actor: 'agent' });
+  assert.equal(r4.ok, false);
+  assert.match(r4.error, /dispatch_refused: tab 1 is held by the operator/);
+  assert.equal(saves().length, 2, 'refusal precedes delegation');
+
+  // agent holds again (queue + release handover) → allowed
+  await req(sock, 'control', { tab: 1, verb: 'use', actor: 'agent', reason: 'export' });
+  await req(sock, 'control', { tab: 1, verb: 'release', actor: 'operator' });
+  const r5 = await req(sock, 'save_page', { tab: 1, mode: 'html+assets', actor: 'agent' });
+  assert.equal(r5.ok, true);
+  assert.equal(saves()[2][1].mode, 'html+assets');
+
+  // exactly one dispatch_refused fact for save_page landed in the custody log
+  const lines = fs.readFileSync(path.join(tmp, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const refused = lines.filter((r) => r.event === 'dispatch_refused' && r.verb === 'save_page');
+  assert.equal(refused.length, 1, 'the operator-held refusal emitted the fact');
+  assert.equal(refused[0].actor, 'agent');
+  assert.equal(refused[0].session, 's');
+  assert.equal(refused[0].machine, 'm');
 
   sock.destroy();
   b.close();
