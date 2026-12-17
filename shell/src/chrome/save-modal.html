@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Save modal (save-page slice P0). Contents per spec R2 EXACTLY: title
+     "Save page"; editable name field pre-filled from the planner; radio
+     "Bundle into single HTML" DEFAULT SELECTED (→ mhtml); radio "Save
+     HTML" (exact copy accepted — never "HTML only") + sub-checkbox
+     "include page assets" default UNCHECKED, enabled only while Save HTML
+     is selected; Save / Cancel. Palette mirrors chrome/index.html and the
+     downloads pane so the dialog reads as part of the shell. -->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+    background: #fff; color: #22272e; user-select: none;
+    border: 1px solid #d3d8df; border-radius: 10px;
+    box-shadow: 0 4px 16px rgba(34, 39, 46, 0.18);
+  }
+  header {
+    padding: 9px 14px; background: #eceff3;
+    border-bottom: 1px solid #d3d8df; border-radius: 9px 9px 0 0;
+  }
+  header b { font-size: 13px; color: #22272e; }
+  #form {
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    flex: 1;
+  }
+  label.field { font-size: 11.5px; color: #6b7280; }
+  #save-name {
+    width: 100%; height: 28px; margin-top: 3px; padding: 0 10px;
+    border: 1px solid #d3d8df; border-radius: 6px; background: #f6f7f9;
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif; color: #22272e;
+    outline: none; user-select: text;
+  }
+  #save-name:focus { background: #fff; border-color: #4a7dbe; }
+  .radio-row, .sub-row {
+    display: flex; align-items: center; gap: 7px; font-size: 12.5px;
+    color: #22272e;
+  }
+  .sub-row { margin-left: 24px; color: #6b7280; }
+  .sub-row.disabled { opacity: 0.45; }
+  footer {
+    padding: 10px 14px; display: flex; justify-content: flex-end; gap: 8px;
+    background: #eceff3; border-top: 1px solid #d3d8df;
+    border-radius: 0 0 9px 9px;
+  }
+  button {
+    border: 1px solid #d3d8df; border-radius: 6px; cursor: pointer;
+    background: #fff; color: #22272e; padding: 5px 14px;
+    font: 12.5px -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  button:hover { background: #f6f7f9; }
+  button.primary { background: #2b6e5a; border-color: #2b6e5a; color: #fff; }
+  button.primary:hover { background: #245c4b; }
+</style>
+</head>
+<body>
+  <header><b>Save page</b></header>
+  <form id="form">
+    <div>
+      <label class="field" for="save-name">Name</label>
+      <input id="save-name" type="text" autocomplete="off" spellcheck="false">
+    </div>
+    <label class="radio-row"><input type="radio" name="mode" id="mode-mhtml" checked> Bundle into single HTML</label>
+    <label class="radio-row"><input type="radio" name="mode" id="mode-html"> Save HTML</label>
+    <label class="sub-row disabled" id="assets-row"><input type="checkbox" id="mode-assets" disabled> include page assets</label>
+  </form>
+  <footer>
+    <button type="button" id="cancel">Cancel</button>
+    <button type="button" id="save" class="primary">Save</button>
+  </footer>
+  <script>
+    const nameEl = document.getElementById('save-name');
+    const bundleEl = document.getElementById('mode-mhtml');
+    const htmlEl = document.getElementById('mode-html');
+    const assetsEl = document.getElementById('mode-assets');
+    const assetsRow = document.getElementById('assets-row');
+    // R2: the assets sub-checkbox is enabled only while "Save HTML" is
+    // selected; leaving that radio resets it (default unchecked).
+    function syncAssetsRow() {
+      const htmlSelected = htmlEl.checked;
+      assetsEl.disabled = !htmlSelected;
+      assetsRow.classList.toggle('disabled', !htmlSelected);
+      if (!htmlSelected) assetsEl.checked = false;
+    }
+    bundleEl.addEventListener('change', syncAssetsRow);
+    htmlEl.addEventListener('change', syncAssetsRow);
+    // Prefill rides in after show(); did-finish-load resends make the race
+    // harmless (same payload, idempotent). Raw radio state goes back — the
+    // mode decision is computed main-side (SaveModal.modeFor, one truth).
+    window.terrariumSaveModal.init((data) => {
+      nameEl.value = (data && data.name) || '';
+      nameEl.focus();
+      nameEl.select();
+    });
+    function submit() {
+      window.terrariumSaveModal.confirm({
+        name: nameEl.value,
+        bundle: bundleEl.checked,
+        assets: htmlEl.checked && assetsEl.checked,
+      });
+    }
+    document.getElementById('save').onclick = submit;
+    document.getElementById('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submit();
+    });
+    document.getElementById('cancel').onclick = () => window.terrariumSaveModal.cancel();
+    syncAssetsRow();
+  </script>
+</body>
+</html>

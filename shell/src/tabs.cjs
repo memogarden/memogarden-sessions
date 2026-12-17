@@ -8,6 +8,7 @@
 const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso, nowEpoch } = require('./events.cjs');
 const { sha256File } = require('./custody.cjs');
+const { planTarget } = require('./save-planner.cjs');
 const {
   formatWindowTitle, formatPillText, formatPillTooltip, scopeColor, normalizeLabel,
 } = require('./session-meta.cjs');
@@ -63,6 +64,10 @@ class Tabs {
     this.onFoundInPage = null;
     this.onTabActivated = null;
     this.onPageLoaded = null;
+    // Optional hook (main wires it to the save modal): a window resize
+    // closes the save modal (R2 close contract — same close-on-resize
+    // parity as the ext popup overlay below), best-effort, never throws.
+    this.onWindowResize = null;
     this.nextId = 1;
     this.activeId = null;
     this._openerBornCount = 0; // #33: window-open-born tabs awaiting facade state pushes
@@ -71,6 +76,9 @@ class Tabs {
       // after a resize — Chrome parity is close-on-move/resize (simpler and
       // safer than re-anchoring). Best-effort, never throws into the event.
       if (this.ext) { try { this.ext.closePopupOverlay(); } catch {} }
+      // Save-modal close contract (R2): resize closes the save modal the
+      // same way — main wires this to saveModal.hide (idempotent).
+      if (this.onWindowResize) { try { this.onWindowResize(); } catch {} }
       this.layout();
     });
     this.chromeSend = (s) => { try { win.webContents.send('chrome:state', s); } catch {} };
@@ -1280,19 +1288,31 @@ class Tabs {
     } catch {}
   }
 
-  savePage() {
-    // Save-as-custody: the saved page lands in downloads/ and emits
-    // download_captured, so it drains as an Attachment fact like any other
-    // capture — nothing scattered to a user-visible Downloads dir.
+  savePage(opts = {}) {
+    // Save-page slice (P0 scaffold): Ctrl+S / ≡ open the save modal now —
+    // this is called ONLY from the modal's Save, as the temporary instant-
+    // save body (today's HTMLComplete capture) until P1 replaces it with
+    // the three-mode custody orchestration. The {tab?, name, mode,
+    // annotations?} signature is the P1 contract; P0 honors a modal-provided
+    // name through the planner's unique-target pre-pick (R3: pick BEFORE
+    // savePage so Chromium's ` (1)` suffixing can never collide) and leaves
+    // mode/annotations to P1.
     const t = this.active();
     if (!t) return;
     let url = null;
     try { url = t.view.webContents.getURL(); } catch {}
-    const hostish = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return 'page'; } })();
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
-    const name = ((t.title || hostish).replace(/[^A-Za-z0-9._ -]/g, '').trim().slice(0, 60) || hostish || 'page')
-      + '-' + stamp + '.html';
-    const target = path.join(this.downloadsDir, name);
+    let name;
+    let target;
+    if (opts.name) {
+      target = planTarget(this.downloadsDir, opts.name).target;
+      name = path.basename(target);
+    } else {
+      const hostish = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return 'page'; } })();
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+      name = ((t.title || hostish).replace(/[^A-Za-z0-9._ -]/g, '').trim().slice(0, 60) || hostish || 'page')
+        + '-' + stamp + '.html';
+      target = path.join(this.downloadsDir, name);
+    }
     t.view.webContents.savePage(target, 'HTMLComplete').then(async () => {
       let size = null, sha = null;
       try { size = fs.statSync(target).size; sha = await sha256File(target); } catch {}

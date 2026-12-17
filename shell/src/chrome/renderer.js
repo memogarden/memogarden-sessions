@@ -405,6 +405,17 @@ pillEl.onclick = () => {
   });
 };
 
+// ≡ page menu (save-page slice): opens the native page menu anchored at the
+// button — same rect pattern as the session pill (pill onclick precedent).
+const pageMenuEl = document.getElementById('page-menu');
+pageMenuEl.onclick = () => {
+  const rect = pageMenuEl.getBoundingClientRect();
+  window.terrarium.invoke('open_page_menu', {
+    x: Math.round(rect.left),
+    y: Math.round(rect.bottom + 2),
+  });
+};
+
 document.getElementById('newtab').onclick = () => window.terrarium.invoke('new_tab', {});
 document.getElementById('back').onclick = () => window.terrarium.invoke('back', {});
 document.getElementById('fwd').onclick = () => window.terrarium.invoke('forward', {});

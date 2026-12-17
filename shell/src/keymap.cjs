@@ -111,7 +111,7 @@ const LABELS = {
   back: 'Back', forward: 'Forward',
   reload: 'Reload', hard_reload: 'Hard reload',
   zoom_in: 'Zoom in', zoom_out: 'Zoom out', zoom_reset: 'Actual size',
-  print: 'Print page', save_page: 'Save page to custody', fullscreen: 'Fullscreen',
+  print: 'Print page', save_page: 'Save page…', fullscreen: 'Fullscreen',
   new_session: 'Begin New Session', switch_session: 'Load / Switch Session', new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
   next_tab: 'Next tab', prev_tab: 'Previous tab',
   focus_omnibox: 'Focus omnibox', find: 'Find in page…', devtools: 'Page DevTools',
@@ -143,4 +143,20 @@ function buildMenuSpec(keymap, sections) {
   return items;
 }
 
-module.exports = { DEFAULT_KEYMAP, MENU_SECTIONS, LABELS, configPath, loadKeymap, buildMenuSpec, labelFor };
+/**
+ * Pure descriptor for the native ≡ page menu (save-page slice): the
+ * session-pill-menu shape — descriptor list, main.cjs binds `click` by id
+ * before Menu.popup. Exactly ONE item ships today; the list structure
+ * admits future page actions. The accelerator shown is the EFFECTIVE
+ * save_page binding from the LOADED keymap (a user rebind shows on the
+ * item the way menu items show shortcuts); unbound ([]) shows none — the
+ * item stays clickable.
+ */
+function buildPageMenuSpec(accelerators) {
+  const acc = Array.isArray(accelerators) && accelerators.length ? String(accelerators[0]) : null;
+  const item = { id: 'save_page', label: labelFor('save_page') };
+  if (acc) item.accelerator = acc;
+  return [item];
+}
+
+module.exports = { DEFAULT_KEYMAP, MENU_SECTIONS, LABELS, configPath, loadKeymap, buildMenuSpec, buildPageMenuSpec, labelFor };
