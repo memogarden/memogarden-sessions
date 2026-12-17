@@ -74,7 +74,7 @@ contract, not a user-choosable label.
 | Ctrl+= / Ctrl+− / Ctrl+0 | Zoom in / out / actual size (Ctrl+wheel works too) |
 | F11 | Fullscreen |
 | Ctrl+P | Print page |
-| **Ctrl+S** | Save page to custody → drains as an Attachment fact |
+| **Ctrl+S** | Save page… (opens the save modal; also the ≡ toolbar menu) → drains as an Attachment fact |
 | F12 / Ctrl+Shift+I | Page DevTools (detached) |
 | Ctrl+Shift+J | Page DevTools (console) |
 | Ctrl+Shift+C | Inspect element (view center) |

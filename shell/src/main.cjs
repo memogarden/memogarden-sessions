@@ -15,6 +15,8 @@ const custody = require('./custody.cjs');
 const persist = require('./persist.cjs');
 const { createTracker } = require('./downloads.cjs');
 const { DownloadPane } = require('./pane.cjs');
+const { SaveModal } = require('./savemodal.cjs');
+const planner = require('./save-planner.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
 const { FindController } = require('./find.cjs');
@@ -330,7 +332,39 @@ async function main() {
     onChanged: () => pushDownloads(),
   });
   const pane = new DownloadPane({ surface, win, log });
-  tabs.onLayout = () => pane.syncBounds();
+  // Save-page pane parity + drain trigger (P1): every save capture feeds
+  // the tracker (instant rows — no begin/progress; dup marking rides the
+  // tracker's capturedShas automatically) and mirrors the custody.cjs
+  // broadcast frame so the near-instant drain trigger fires for saves too
+  // (bridge_daemon handles download_captured unchanged). The save path has
+  // NO pane auto-open (provisional ruling 2026-12-17): auto-open stays
+  // will-download-only (custody onStart above); the save modal itself is
+  // the operator's feedback surface.
+  tabs.onSaveCaptured = (e) => {
+    tracker.done(e);
+    bridge.broadcast({ type: 'event', event: 'download_captured' });
+  };
+  // Save modal (save-page slice): same overlay family, created alongside
+  // the pane; syncBounds rides the same onLayout hook (window geometry
+  // changes re-center the dialog; the close contract handles dismissal).
+  const saveModal = new SaveModal({ surface, win, log });
+  // Test hook (playwright save-page smoke) — the ≡ menu item / Ctrl+S open
+  // the modal from closures OS input can't reach, so the smoke drives
+  // show()/hide() here and the real confirm IPC over the chrome page (the
+  // way the find smoke drives the RUNNERS body). MUST sit after creation —
+  // a TDZ reference here half-boots the shell (cli-close "seq persisted"
+  // regression, found live in P5.3).
+  globalThis.__terrariumSaveModal = saveModal;
+  tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); };
+  // Save-modal close contract (R2): window-resize and tab switch close it,
+  // the way the ext popup overlay closes on resize (tabs.cjs hook) and tab
+  // switch (selectTab). hide() is idempotent, so unconditional wiring is fine.
+  tabs.onWindowResize = () => saveModal.hide({ reason: 'resize' });
+  const findOnTabActivated = tabs.onTabActivated; // find's retarget+re-run, wired at boot
+  tabs.onTabActivated = (id) => {
+    saveModal.hide({ reason: 'tab-switch' });
+    if (findOnTabActivated) findOnTabActivated(id);
+  };
   let dlPushTimer = null;
   function pushDownloads() {
     if (dlPushTimer) return; // coalesce progress bursts (~5 Hz ticks)
@@ -513,6 +547,21 @@ async function main() {
     }, 30);
   };
 
+  // Save-page slice: the modal is the single save surface — Ctrl+S (RUNNERS)
+  // and the ≡ menu item both land here. Prefill comes from the planner
+  // (title-or-host + timestamp sanitize, default mode mhtml — the
+  // default-selected radio).
+  const activeTabCtx = () => {
+    const t = tabs.active();
+    let url = null;
+    if (t) { try { url = t.view.webContents.getURL(); } catch {} }
+    return { title: t ? t.title : null, url };
+  };
+  const openSaveModal = () => {
+    const ctx = activeTabCtx();
+    saveModal.show({ name: planner.planName(ctx.title, ctx.url, 'mhtml') });
+  };
+
   surface.ipc.handle('chrome:invoke', (_e, action, args) => {
     if (action === 'open_session_menu') {
       const spec = buildSessionMenuSpec(
@@ -537,6 +586,47 @@ async function main() {
         return click ? { ...item, click } : item;
       });
       surface.menu.popup(surface.menu.build(template), win, args);
+      return { ok: true };
+    }
+    if (action === 'open_page_menu') {
+      // ≡ page menu (save-page slice): session-pill-menu shape — pure spec
+      // (keymap.buildPageMenuSpec) + handlers bound by id, anchored popup at
+      // the ≡ button (args carries the rect from the renderer). One item
+      // ships today; the spec list admits future page actions.
+      const spec = keymap.buildPageMenuSpec(km.map.save_page);
+      const handlers = { save_page: () => openSaveModal() };
+      const template = spec.map((item) => {
+        if (item.type === 'separator' || item.enabled === false) return item;
+        const click = handlers[item.id];
+        return click ? { ...item, click } : item;
+      });
+      surface.menu.popup(surface.menu.build(template), win, args);
+      return { ok: true };
+    }
+    if (action === 'save_modal_confirm') {
+      // Modal Save (R2 returns {name, mode}): the renderer sends raw radio
+      // state; mode is computed from the pinned decision table. A cleared
+      // name field replans from the active tab. P1: tabs.savePage is the
+      // three-mode custody orchestration (async — see tabs.cjs). A
+      // rejection is the operator's error surface here (save_modal_error —
+      // UI failures are facts; the modal shows the state via the diag
+      // event); the save_page_failed log event rides tabs.savePage itself.
+      const a = args || {};
+      const mode = SaveModal.modeFor({ bundle: !!a.bundle, assets: !!a.assets });
+      saveModal.hide({ reason: 'save' });
+      const typed = typeof a.name === 'string' ? a.name.trim() : '';
+      const ctx = activeTabCtx();
+      const name = typed ? planner.ensureExt(typed, mode)
+        : planner.planName(ctx.title, ctx.url, mode);
+      tabs.savePage({ name, mode }).catch((e) => {
+        try {
+          log.emit('save_modal_error', { where: 'confirm', message: String((e && e.message) || e).slice(0, 200) });
+        } catch {}
+      });
+      return { ok: true };
+    }
+    if (action === 'save_modal_cancel') {
+      saveModal.hide({ reason: 'cancel' });
       return { ok: true };
     }
     if (action === 'rename_session') {
@@ -652,7 +742,10 @@ async function main() {
     zoom_reset: () => tabs.zoomReset(),
     fullscreen: () => { try { win.setFullScreen(!win.isFullScreen()); } catch {} },
     print: () => tabs.print(),
-    save_page: () => tabs.savePage(),
+    // Save-page slice: Ctrl+S opens the save modal (R1) — the instant-save
+    // path is gone; only the modal's Save reaches tabs.savePage (P0
+    // scaffold, replaced by the P1 orchestration).
+    save_page: () => openSaveModal(),
   };
   for (let i = 1; i <= 8; i++) RUNNERS['tab_' + i] = () => tabs.jumpToIndex(i);
 

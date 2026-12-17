@@ -69,9 +69,7 @@ not deduplicated — the menu build order wins, so avoid collisions.
 | `zoom_reset` | Ctrl+0 | Actual size |
 | `fullscreen` | F11 | Toggle window fullscreen |
 | `print` | Ctrl+P | Print dialog (active tab) |
-| `save_page` | Ctrl+S | **Save page to custody** — writes
-  `<session>/downloads/<title>-<stamp>.html` and emits `download_captured`
-  (`note=save_page`), so it drains as an Attachment fact like any capture |
+| `save_page` | Ctrl+S | **Save page…** — opens the in-window save modal (name; MHTML / HTML / HTML+assets); Save writes to `<session>/downloads/` and emits `download_captured`, so it drains as an Attachment fact like any capture. Also reachable from the ≡ toolbar menu |
 | `devtools` | F12, Ctrl+Shift+I | Page DevTools (detached) |
 | `devtools_console` | Ctrl+Shift+J | Page DevTools (console reach) |
 | `inspect_element` | Ctrl+Shift+C | Inspect element at view center |

@@ -1,5 +1,107 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Save page: ≡ menu → save modal → three-mode custody capture → agent verb → importer bundle drain (2026-12-17, feat/save-page — shell/src/{keymap,main,tabs,bridge,save-planner,savemodal}.cjs + shell/src/chrome/{index.html,renderer.js,save-modal.html,savemodal-preload.cjs} + memogarden_sessions/{bridge_daemon.py,bridge_agent.py} + tests + README/keymap doc lines; the importer + schemas half landed in the ROOT repo on its own feat/save-page; both pushed — sessions 7d1a23f, root e387326; merge + pkgrel + live E2E are the P5 gates, pending)
+
+The shell's instant Ctrl+S HTMLComplete save became a modal-driven custody
+capture (spec of record: root `notes/terrarium-save-page-spec.md`,
+RATIFIED — R1–R9 are decisions of record; compressed here). ≡ (U+2261,
+plain text glyph — the operator explicitly chose it over ⋮; far right
+AFTER the session pill) → native anchored page menu ("Save page…", with
+the effective accelerator) → in-window save modal (WebContentsView,
+pane.cjs family — a chrome-DOM modal is structurally impossible: tab
+page-views are native layers stacked ABOVE the chrome webContents; close
+contract = the ext-popup-overlay one: Esc / blur / tab switch /
+window-resize) → all three outcomes are single `webContents.savePage`
+calls into the session `downloads/` staging dir as `download_captured`
+events → the same capture reachable as an agent verb → the importer
+drains main + resources with `contained_by` edges.
+
+- **Rulings compressed.** R1: Ctrl+S retargeted to the modal (action id
+  `save_page` unchanged — no user-keymap churn), instant-save removed.
+  R2: editable name pre-filled by the pure planner (sanitize + 60-char
+  cap); radio "Bundle into single HTML" default / "Save HTML" + sub-box
+  "include page assets". R3: MHTML / HTMLOnly / HTMLComplete = one
+  savePage each; the unique target is pre-picked via custody
+  `uniqueTarget` BEFORE savePage and the `<stem>_files` glob derives
+  from the PICKED target, enumerated only after the promise resolves
+  (Chromium's `(1)` suffixing neutralized). R4: metadata gains
+  `capture:'save_page'` + `mode` (mhtml|html|html+assets) — the retired
+  `note:'save_page'` is gone; resource events carry the PAGE url + a
+  bundle-relative `path` (NO per-resource URL — Chromium relocates
+  resources inside the bundle); ONE actor resolver via tab control
+  state, never a verb param (the #31 lesson). R5: annotations ride the
+  verb arg (`annotate_next_download`'s slot is consumed on
+  will-download, which savePage never fires). R6: importer one-level
+  subdir sweep; resources mint like downloads; `contained_by` =
+  relations.md row 3 AS-IS (no new kind, no schema change); edges ride
+  the post-loop backfill lane (the b99de98 deadlock lesson); ack-delete
+  covers the bundle; byte-identical dedupe still edges from the
+  EXISTING fact. R7: SG-7 stamps unchanged; queue grouping of asset
+  Files PARKED. R8: File-tier landing is v1-FINAL, Artifact derivation
+  deferred. R9: docs = root file.schema.json provenanceProfile +
+  sessions.yaml download_captured/DRAIN blocks + this section; keymap
+  label 'Save page…' landed in P0 (with the carried shell/README.md +
+  shell/docs/keymap.md label lines — outside the P0 file list,
+  ratify-by-diff).
+- **Landed decisions/deviations** (the four phase reports of record are
+  authoritative). P0: planner grew to SIX pure exports across P0/P1
+  (planName/MODES/planTarget/ensureExt + P1's `modeFor` throw-on-unknown
+  and `listResourceFiles` recursive walk — symlinks unfollowed); mode
+  decided main-side (`SaveModal.modeFor`) — single R2 truth; the close
+  contract rides a new optional `tabs.onWindowResize` hook + a chain
+  onto `tabs.onTabActivated` (no constructor churn). P1:
+  **prep-before-emit failure contract** — stat/sha + resource
+  enumeration happen BEFORE the first emit; an enumeration failure
+  unlinks the already-written main too (presence-as-queue would drain
+  event-less files as junk). **Failure = `save_page_failed`**
+  (load_failed-grade, retagged) + cleanup: partial main unlinked, the
+  resources dir removed only when it holds zero regular files (real
+  bytes never destroyed; a retry re-picks); failed captures feed the
+  pane tracker nothing. **Saves do NOT auto-open the downloads pane**
+  (provisional RESOLVED — auto-open stays will-download-only; the modal
+  is the operator's feedback surface; source-scan pinned). P2:
+  **VERB_TIMEOUTS `save_page = 60.0`** + a shell-side
+  `VERB_TIMEOUT_MS.save_page = 60000` (the spec named only the daemon
+  table; the async route-case idiom needs a per-verb budget) + CLI
+  `_timeout = 70.0` pad; mode validation is planner modeFor's throw
+  surfaced by handleReq's non-refused error shape (no router
+  duplicate); the CLI does no client-side validation (the shell is the
+  authority). P3: **pinned join key** — a resource matches its main by
+  the downloads-relative `path` (gated capture='save_page' +
+  mode='html+assets', path[0] = `<picked-stem>_files`); the main is the
+  path-less gated event whose filename stem equals that stem;
+  page-url fallback; fact-provenance match is path-first,
+  basename-fallback. `resource: true` stays event-only (NOT forwarded
+  to metadata — resource-ness derives from `path`). Edges ride
+  `_backfill_containment` in the post-loop lane (NOT-EXISTS probe,
+  self-containment guard, unresolved endpoint → warn-and-skip, retried
+  next run); `_file_uuid` (session, sha256) is shared with the
+  refactored `_already_drained` so deduped resources/mains edge to/from
+  EXISTING facts. **Cascading `_discard` prune fix** — the slice's one
+  functional gap: the spec said "verify and test" the emptied-dir
+  prune, but the pre-existing prune was single-level and would have
+  left BOTH `<stem>_files/` and `downloads/` husks after a bundle
+  drain; extended to CASCADE (stops at the first non-empty dir;
+  session.json guards over-prune). Regression pin: the edge lane stays
+  post-loop (database-is-locked class).
+- **Tests**: js 235→290 (P0 +33 → 268; P1 +21 → 289, 17 of them in the
+  new save-page-capture suite; P2 +1 → 290 — stable ×3), python 71→78
+  (P2, api venv from the worktree ROOT), importer 47→59 (P3, 12 new in
+  tests/test_save_page.py incl. the no-husk full-bundle drain). Smoke
+  e2e updated: instant-path block → `{mode:'html+assets'}` +
+  capture/mode contract + no-`note` assert. Known PRE-EXISTING flake
+  (not this slice): the lifecycle.test.mjs same-second session-name
+  collision pin fires ~2/9 full runs under the post-P1 parallel
+  schedule — hardening suggested for the P5 record.
+- **Provisional markers**: all resolved — R4's provisional metadata
+  default landed exactly (capture/mode/path) and is now the documented
+  contract (P4); pane auto-open and the join-key pin above.
+- **Anchor drift**: none blocking (line shifts only; bridge.cjs header
+  comment's incomplete dispatch-verb list is pre-existing, left
+  untouched). P4 doc edits live in the ROOT repo (file.schema.json +
+  sessions.yaml) and this section; both worktrees left UNCOMMITTED for
+  parent review per protocol.
+
 ## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; merge/push/pkgrel pending in parent)
 
 `terrarium open <name> <local-path>` died silently when a desktop launcher

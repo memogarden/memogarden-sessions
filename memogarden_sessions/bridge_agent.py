@@ -248,6 +248,28 @@ class BridgeAgent:
         return self._call("annotate_next_download", session=session,
                           tab=tab, annotations=annotations)
 
+    def save_page(self, session: str, tab: int, *, mode: str = "mhtml",
+                  name: str | None = None,
+                  annotation: dict | None = None) -> dict:
+        """Save the tab's page into the session downloads/ custody stream
+        (save-page slice R5): MHTML (default) / HTML / HTML+assets per
+        `mode`; the capture drains as File facts like any download.
+        `annotation` rides the verb arg DIRECTLY — annotate_next_download's
+        slot is consumed on will-download, which savePage never fires.
+        Returns {ok, mode, filename, filenames, resources} (filenames lists
+        main + resource captures so you can correlate). There is NO actor
+        argument: the actor resolves from tab control state at capture time
+        (agent-held → 'agent', open → 'operator') — never trust a verb
+        param for provenance."""
+        params: dict = {"session": session, "tab": tab, "mode": mode}
+        if name:
+            params["name"] = name
+        if annotation is not None:
+            params["annotation"] = annotation
+        # client budget pads the daemon's 60s save_page class (a reply
+        # arriving after the client gave up would be discarded)
+        return self._call("save_page", _timeout=70.0, **params)
+
     def scroll(self, session: str, tab: int, selector: str | None = None,
                *, top: float | None = None, by: float | None = None) -> dict:
         """Pure-JS scroll on a container (or the page when selector is None).
@@ -318,6 +340,9 @@ def _usage(err: str | None = None) -> None:
         "  set_files <session> <tab> <selector> <comma,paths>\n"
         "  annotate_next_download <session> <tab> <json>  arm context consumed by\n"
         "                                   the tab's next download (whatsapp slice)\n"
+        "  save_page <session> <tab> [--mode mhtml|html|html+assets]\n"
+        "                                   [--name N] [--annotation JSON]  capture the\n"
+        "                                   page into downloads/ (drains as File facts)\n"
         "  scroll <session> <tab> [sel] [--top N | --by N]  pure-JS container/page scroll\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
@@ -448,6 +473,22 @@ if __name__ == "__main__":
             except ValueError as exc:
                 _usage(f"annotations is not valid JSON: {exc}")
             print(json.dumps(a.annotate_next_download(session, int(args[1]), annotations)))
+        elif verb == "save_page":
+            # save_page <session> <tab> [--mode mhtml|html|html+assets]
+            #           [--name N] [--annotation JSON]
+            pos, fl = _scan_flags(args, ("--mode", "--name", "--annotation"))
+            if len(pos) < 2:
+                _usage("save_page: missing arguments (need session, tab)")
+            annotation = None
+            if "--annotation" in fl:
+                try:
+                    annotation = json.loads(fl["--annotation"])
+                except ValueError as exc:
+                    _usage(f"annotation is not valid JSON: {exc}")
+            print(json.dumps(a.save_page(pos[0], int(pos[1]),
+                                         mode=fl.get("--mode", "mhtml"),
+                                         name=fl.get("--name"),
+                                         annotation=annotation)))
         elif verb == "scroll":
             pos, fl = _scan_flags(args, ("--top", "--by"))
             if len(pos) < 2:

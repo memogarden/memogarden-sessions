@@ -191,7 +191,11 @@ try {
   await sleep(400);
   const zoomReset = await app.evaluate(() => globalThis.__terrariumTabs.active().view.webContents.getZoomLevel());
   assert.equal(zoomReset, 0, 'zoomReset returned to actual size (got ' + zoomReset + ')');
-  await app.evaluate(() => globalThis.__terrariumTabs.savePage());
+  // Save-page custody (P1 orchestration — the instant path is gone; the
+  // modal surface itself is pinned by the unit suites + live E2E in P5).
+  // Explicit mode here: html+assets, the old instant save's shape.
+  const savedRes = await app.evaluate(() => globalThis.__terrariumTabs.savePage({ mode: 'html+assets' }));
+  assert.ok(savedRes && savedRes.ok, 'savePage orchestration resolved: ' + JSON.stringify(savedRes));
   let savedPath = null;
   for (let i = 0; i < 40; i++) {
     await sleep(250);
@@ -203,8 +207,10 @@ try {
   assert.ok(savedPath, 'save-page wrote into the custody downloads dir');
   await sleep(700);
   const evs2 = events(NAME);
-  const saved = evs2.filter((e) => e.event === 'download_captured' && e.note === 'save_page').pop();
-  assert.ok(saved, 'save_page emitted download_captured with note=save_page');
+  const saved = evs2.filter((e) => e.event === 'download_captured'
+    && e.capture === 'save_page' && e.mode === 'html+assets').pop();
+  assert.ok(saved, 'save emitted download_captured with capture=save_page mode=html+assets');
+  assert.ok(!('note' in saved), 'R4 retires the note key');
   assert.equal(saved.content_type, 'text/html');
   assert.ok(saved.sha256, 'saved page hashed at capture');
   console.log('  zoom + save-page custody ok:', saved.filename);

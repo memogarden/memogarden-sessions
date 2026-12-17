@@ -88,7 +88,7 @@ def holder_name(meta: dict) -> str:
 
 
 DISPATCH_VERBS = {"fill", "click", "scroll", "navigate", "press_key", "set_files",
-                  "annotate_next_download"}
+                  "annotate_next_download", "save_page"}
 
 
 class Arbiter:
@@ -293,6 +293,8 @@ class BridgeConnection:
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
         "annotate_next_download": 5.0,
+        "save_page": 60.0,  # page serialization + resource enumeration —
+        # generous on purpose (navigate's 30s class and then some)
         "new_tab": 10.0, "close_tab": 5.0,
         "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
         # wait_for: budget = the caller's --timeout (≤60s, enforced at the
