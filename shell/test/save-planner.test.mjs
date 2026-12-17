@@ -99,3 +99,33 @@ test('ensureExt: user-typed name made mode-correct', () => {
   assert.equal(ensureExt('   ', 'mhtml'), '');
   assert.equal(ensureExt(null, 'mhtml'), '');
 });
+
+// ---- P1 additions: the orchestration's pure helpers ----
+
+test('modeFor: exported lookup — the MODES entry or a throw (orchestration contract)', () => {
+  assert.equal(planner.modeFor('mhtml'), MODES.mhtml);
+  assert.equal(planner.modeFor('html'), MODES.html);
+  assert.equal(planner.modeFor('html+assets'), MODES['html+assets']);
+  assert.throws(() => planner.modeFor('mhtmlx'), TypeError);
+  assert.throws(() => planner.modeFor(undefined), TypeError);
+});
+
+test('listResourceFiles: recursive walk (Chromium nests subdirs), deterministic order', () => {
+  const dir = tmpDir();
+  const resDir = path.join(dir, 'Page_files');
+  fs.mkdirSync(path.join(resDir, 'img', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(resDir, 'b.css'), 'b');
+  fs.writeFileSync(path.join(resDir, 'img', 'a.png'), 'a');
+  fs.writeFileSync(path.join(resDir, 'img', 'sub', 'c.js'), 'c');
+  assert.deepEqual(planner.listResourceFiles(resDir).map((p) => path.relative(resDir, p)),
+    ['b.css', path.join('img', 'a.png'), path.join('img', 'sub', 'c.js')]);
+});
+
+test('listResourceFiles: a page with no resources is EMPTY, never an error (ENOENT/ENOTDIR)', () => {
+  const dir = tmpDir();
+  // a resource-less HTMLComplete save wrote no dir at all
+  assert.deepEqual(planner.listResourceFiles(path.join(dir, 'Plain_files')), []);
+  // a same-named FILE (junk) reads as no resources too
+  fs.writeFileSync(path.join(dir, 'Odd_files'), 'junk');
+  assert.deepEqual(planner.listResourceFiles(path.join(dir, 'Odd_files')), []);
+});

@@ -332,6 +332,18 @@ async function main() {
     onChanged: () => pushDownloads(),
   });
   const pane = new DownloadPane({ surface, win, log });
+  // Save-page pane parity + drain trigger (P1): every save capture feeds
+  // the tracker (instant rows — no begin/progress; dup marking rides the
+  // tracker's capturedShas automatically) and mirrors the custody.cjs
+  // broadcast frame so the near-instant drain trigger fires for saves too
+  // (bridge_daemon handles download_captured unchanged). The save path has
+  // NO pane auto-open (provisional ruling 2026-12-17): auto-open stays
+  // will-download-only (custody onStart above); the save modal itself is
+  // the operator's feedback surface.
+  tabs.onSaveCaptured = (e) => {
+    tracker.done(e);
+    bridge.broadcast({ type: 'event', event: 'download_captured' });
+  };
   // Save modal (save-page slice): same overlay family, created alongside
   // the pane; syncBounds rides the same onLayout hook (window geometry
   // changes re-center the dialog; the close contract handles dismissal).
@@ -587,9 +599,11 @@ async function main() {
     if (action === 'save_modal_confirm') {
       // Modal Save (R2 returns {name, mode}): the renderer sends raw radio
       // state; mode is computed from the pinned decision table. A cleared
-      // name field replans from the active tab. P0 scaffold — tabs.savePage
-      // keeps the instant-save body until P1 replaces it (the name rides
-      // through; mode is carried on opts for P1).
+      // name field replans from the active tab. P1: tabs.savePage is the
+      // three-mode custody orchestration (async — see tabs.cjs). A
+      // rejection is the operator's error surface here (save_modal_error —
+      // UI failures are facts; the modal shows the state via the diag
+      // event); the save_page_failed log event rides tabs.savePage itself.
       const a = args || {};
       const mode = SaveModal.modeFor({ bundle: !!a.bundle, assets: !!a.assets });
       saveModal.hide({ reason: 'save' });
@@ -597,7 +611,11 @@ async function main() {
       const ctx = activeTabCtx();
       const name = typed ? planner.ensureExt(typed, mode)
         : planner.planName(ctx.title, ctx.url, mode);
-      tabs.savePage({ name, mode });
+      tabs.savePage({ name, mode }).catch((e) => {
+        try {
+          log.emit('save_modal_error', { where: 'confirm', message: String((e && e.message) || e).slice(0, 200) });
+        } catch {}
+      });
       return { ok: true };
     }
     if (action === 'save_modal_cancel') {

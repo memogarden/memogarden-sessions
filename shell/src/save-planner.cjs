@@ -15,7 +15,15 @@
 //   fixed path — enumerate only after the savePage promise resolves).
 // - ensureExt — a user-typed name made mode-correct (P1 reuses this for the
 //   verb path).
+// - modeFor  — the mode-id lookup with the throw-on-unknown contract (the
+//   orchestration entry resolves its MODES entry through this, never inline).
+// - listResourceFiles — the post-save enumeration (P1): recursive walk of
+//   the HTMLComplete resources dir (Chromium nests subdirs), sorted
+//   deterministically; a missing dir is a legitimate zero-resource page
+//   (never an error), any other read error propagates (the caller treats
+//   enumeration failure as capture failure — no partial event set).
 const path = require('path');
+const fs = require('fs');
 const { uniqueTarget } = require('./custody.cjs');
 
 /** R2/R3 capture modes. Keys are the public mode ids (menu verb --mode,
@@ -80,4 +88,28 @@ function ensureExt(name, mode) {
   return path.extname(clean) === m.ext ? clean : clean + m.ext;
 }
 
-module.exports = { MODES, hostishFrom, sanitizeStem, planName, planTarget, ensureExt };
+/** Every regular file under `dir`, recursively (Chromium nests subdirs
+ *  inside `<stem>_files` for some sites), deterministic name-order at each
+ *  level. A missing/unreadable-as-dir `dir` (ENOENT/ENOTDIR) means the save
+ *  legitimately produced no resources — returns [] rather than throwing.
+ *  Any OTHER read error propagates: the save orchestration treats an
+ *  enumeration failure as a failed capture (no download_captured at all —
+ *  a failed save never leaves a partial event set). */
+function listResourceFiles(dir, out = []) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return out;
+    throw e;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const ent of entries) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) listResourceFiles(p, out);
+    else if (ent.isFile()) out.push(p); // symlinks are never followed
+  }
+  return out;
+}
+
+module.exports = { MODES, modeFor, hostishFrom, sanitizeStem, planName, planTarget, ensureExt, listResourceFiles };

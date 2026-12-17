@@ -7,13 +7,14 @@
 // refused only on operator-held tabs.
 const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso, nowEpoch } = require('./events.cjs');
-const { sha256File } = require('./custody.cjs');
-const { planTarget } = require('./save-planner.cjs');
+const { sha256File, guessMime } = require('./custody.cjs');
+const planner = require('./save-planner.cjs');
 const {
   formatWindowTitle, formatPillText, formatPillTooltip, scopeColor, normalizeLabel,
 } = require('./session-meta.cjs');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 
 const HEADER_H = 76; // tabstrip (38) + toolbar (38) — keep in sync with chrome/index.html
@@ -68,6 +69,14 @@ class Tabs {
     // closes the save modal (R2 close contract — same close-on-resize
     // parity as the ext popup overlay below), best-effort, never throws.
     this.onWindowResize = null;
+    // Optional hook (main wires it to the download-pane tracker + the
+    // bridge daemon broadcast): fired once per emitted save capture (main
+    // event + each html+assets resource) with {id, filename, size, sha256,
+    // actor, url, mode, resource}. Instant rows — the save path has no
+    // begin/progress (custody.attach's hooks are the will-download twin).
+    // Never auto-opens the pane: the modal is the operator's feedback
+    // surface (provisional ruling 2026-12-17).
+    this.onSaveCaptured = null;
     this.nextId = 1;
     this.activeId = null;
     this._openerBornCount = 0; // #33: window-open-born tabs awaiting facade state pushes
@@ -1288,43 +1297,166 @@ class Tabs {
     } catch {}
   }
 
-  savePage(opts = {}) {
-    // Save-page slice (P0 scaffold): Ctrl+S / ≡ open the save modal now —
-    // this is called ONLY from the modal's Save, as the temporary instant-
-    // save body (today's HTMLComplete capture) until P1 replaces it with
-    // the three-mode custody orchestration. The {tab?, name, mode,
-    // annotations?} signature is the P1 contract; P0 honors a modal-provided
-    // name through the planner's unique-target pre-pick (R3: pick BEFORE
-    // savePage so Chromium's ` (1)` suffixing can never collide) and leaves
-    // mode/annotations to P1.
-    const t = this.active();
-    if (!t) return;
+  /** Save-page custody capture (P1): THE single three-mode orchestration
+   *  entry. opts = {tab?, name, mode, annotations?} — the operator modal
+   *  passes the modal fields (no tab → the active tab; no annotations, R2
+   *  has no annotation UI); the agent verb path (P2) passes an explicit tab
+   *  + annotation. One webContents.savePage call lands in the session
+   *  downloads/ staging dir (R3): MHTML → one event (mode mhtml),
+   *  HTMLOnly → one (mode html), HTMLComplete → main (mode html+assets)
+   *  PLUS one download_captured per resource file under `<picked-stem>_files`.
+   *
+   *  Sequence: unique-target pre-pick BEFORE savePage (Chromium's own
+   *  ` (1)` suffixing can never collide), await savePage, stat+sha the
+   *  main file, THEN enumerate resources — all payloads are prepared
+   *  before the first emit, so an enumeration error leaves NO
+   *  download_captured at all (a failed save never leaves a partial event
+   *  set). Emission order is main first, then resources — the drain
+   *  matches resources to their page by event order + filename. Events
+   *  carry the custody.cjs download_captured shape plus the R4 provenance
+   *  fields (capture/mode) and MINUS the retired `note` key. Actor resolves
+   *  from tab control state through ONE resolver — exactly like downloads
+   *  do (R4, issue #31: never hardcode a second path).
+   *
+   *  Failure: savePage rejection or enumeration error → save_page_failed
+   *  log event (the load_failed-grade precedent, retagged for this path),
+   *  cleanup of what savePage created (partial main file unlinked;
+   *  empty/near-empty resources dir removed so the retry gets a fresh
+   *  unique target), and the promise REJECTS — the operator path surfaces
+   *  it via save_modal_error (main.cjs), the verb path (P2) returns it.
+   *  A failed capture never feeds the pane tracker as a success.
+   *
+   *  Resolves {ok: true, mode, filename, filenames, resources} so the verb
+   *  path can correlate. Per-capture pane parity + drain trigger ride the
+   *  onSaveCaptured hook (main wires tracker.done + the daemon broadcast
+   *  mirror). */
+  async savePage(opts = {}) {
+    const modeInfo = planner.modeFor(opts.mode); // throws on unknown mode (public contract)
+    const tabId = opts.tab != null ? opts.tab : this.activeId;
+    const t = this.views.get(tabId);
+    if (!t) throw new Error('no such tab ' + tabId);
     let url = null;
     try { url = t.view.webContents.getURL(); } catch {}
-    let name;
-    let target;
-    if (opts.name) {
-      target = planTarget(this.downloadsDir, opts.name).target;
-      name = path.basename(target);
-    } else {
-      const hostish = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return 'page'; } })();
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
-      name = ((t.title || hostish).replace(/[^A-Za-z0-9._ -]/g, '').trim().slice(0, 60) || hostish || 'page')
-        + '-' + stamp + '.html';
-      target = path.join(this.downloadsDir, name);
+    const name = opts.name || planner.planName(t.title, url, opts.mode);
+    // R3: pre-pick the unique target BEFORE savePage; the resources-dir
+    // glob stem derives from the PICKED target (the ` (i)` suffix is part
+    // of the bundle stem).
+    const { target, resourcesGlob } = planner.planTarget(this.downloadsDir, name);
+    const filename = path.basename(target);
+    // R4/#31: ONE actor resolver — control state exactly like downloads.
+    const actor = this.controlOf(t.id) === 'agent' ? 'agent' : 'operator';
+    const capturedAt = nowIso();
+
+    try {
+      await t.view.webContents.savePage(target, modeInfo.savePageMode);
+    } catch (e) {
+      this._failSave({ url, actor, mode: opts.mode, error: e, target, resourcesGlob });
+      throw new Error('save_page failed: ' + String((e && e.message) || e).slice(0, 160));
     }
-    t.view.webContents.savePage(target, 'HTMLComplete').then(async () => {
-      let size = null, sha = null;
-      try { size = fs.statSync(target).size; sha = await sha256File(target); } catch {}
-      this.log.emit('download_captured', {
-        actor: 'operator', filename: name, url, size,
-        content_type: 'text/html', sha256: sha,
-        captured_at: nowIso(), session: this.sessionName, machine: this.machine,
-        note: 'save_page',
-      });
-      this.push();
-    }).catch((e) => {
-      this.log.emit('load_failed', { url, error: 'save_page: ' + String(e && e.message || e).slice(0, 160), actor: 'operator' });
+
+    // Prepare everything BEFORE the first emit (see the failure contract
+    // above): main payload (stat/sha best-effort — custody house style).
+    let size = null, sha = null;
+    try { size = fs.statSync(target).size; sha = await sha256File(target); } catch {}
+    const mainEvent = {
+      actor,
+      filename,
+      url,
+      size,
+      content_type: modeInfo.mime, // R3: the mode's mime, not a filename guess
+      mime: modeInfo.mime,
+      sha256: sha,
+      capture: 'save_page',
+      mode: opts.mode,
+      annotations: opts.annotations || undefined, // absent when none (P2 rides it)
+      captured_at: capturedAt,
+      session: this.sessionName,
+      machine: this.machine,
+    };
+
+    // html+assets: enumerate the resources dir from the PICKED stem — only
+    // after the savePage promise resolved (R3: never assume a fixed path).
+    const resourceEvents = [];
+    if (modeInfo.resources) {
+      let files;
+      try {
+        files = planner.listResourceFiles(path.join(this.downloadsDir, resourcesGlob));
+      } catch (e) {
+        this._failSave({ url, actor, mode: opts.mode, error: e, target, resourcesGlob });
+        throw new Error('save_page resource enumeration failed: ' + String((e && e.message) || e).slice(0, 160));
+      }
+      for (const abs of files) {
+        let rsize = null, rsha = null;
+        try { rsize = fs.statSync(abs).size; rsha = await sha256File(abs); } catch {}
+        resourceEvents.push({
+          actor,
+          filename: path.basename(abs), // staged basename — the importer matches events by filename
+          url,                          // the PAGE url (R4: no per-resource URL)
+          size: rsize,
+          content_type: guessMime(path.basename(abs)),
+          sha256: rsha,
+          capture: 'save_page',
+          mode: 'html+assets',
+          resource: true,
+          path: path.relative(this.downloadsDir, abs), // bundle-relative location
+          captured_at: capturedAt,
+          session: this.sessionName,
+          machine: this.machine,
+        });
+      }
+    }
+
+    // Emit: main first, then resources (drain matching order).
+    const filenames = [filename];
+    this._emitSaveCapture(mainEvent);
+    for (const ev of resourceEvents) {
+      this._emitSaveCapture(ev);
+      filenames.push(ev.filename);
+    }
+    return { ok: true, mode: opts.mode, filename, filenames, resources: resourceEvents.length };
+  }
+
+  /** One emitted save capture = one download_captured + one onSaveCaptured
+   *  hook fire (tracker row + daemon broadcast mirror, wired in main.cjs).
+   *  Each capture gets its own id — tracker rows are keyed by it. */
+  _emitSaveCapture(fields) {
+    this.log.emit('download_captured', fields);
+    if (this.onSaveCaptured) {
+      try {
+        this.onSaveCaptured({
+          id: crypto.randomUUID(),
+          filename: fields.filename,
+          size: fields.size,
+          sha256: fields.sha256,
+          actor: fields.actor,
+          url: fields.url,
+          mode: fields.mode,
+          resource: !!fields.resource,
+        });
+      } catch {}
+    }
+  }
+
+  /** Failed-save path: NO download_captured at all + save_page_failed log
+   *  event (load_failed-grade precedent, retagged) + cleanup so a retry
+   *  gets a fresh unique target: a partial main file is unlinked; a
+   *  resources dir holding no regular files (empty or nested-empty-dirs
+   *  only) is removed. Resource bytes that genuinely exist are never
+   *  destroyed — a partially-written bundle keeps its files (documented
+   *  residue; the retry re-picks a target anyway). */
+  _failSave({ url, actor, mode, error, target, resourcesGlob }) {
+    try { if (fs.statSync(target).isFile()) fs.unlinkSync(target); } catch {}
+    try {
+      const resDir = path.join(this.downloadsDir, resourcesGlob);
+      if (fs.existsSync(resDir) && planner.listResourceFiles(resDir).length === 0) {
+        fs.rmSync(resDir, { recursive: true, force: true });
+      }
+    } catch {}
+    this.log.emit('save_page_failed', {
+      url,
+      actor,
+      mode,
+      error: 'save_page: ' + String((error && error.message) || error).slice(0, 200),
     });
   }
 

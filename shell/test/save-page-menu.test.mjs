@@ -73,8 +73,10 @@ test('main: RUNNERS.save_page opens the modal; NO bare instant-save caller remai
   const mainSrc = src('src/main.cjs');
   assert.match(mainSrc, /save_page: \(\) => openSaveModal\(\)/);
   assert.ok(!mainSrc.includes('tabs.savePage()'), 'the instant Ctrl+S path is removed');
-  // modal Save is the only tabs.savePage caller (P0 scaffold pass-through)
-  assert.match(mainSrc, /tabs\.savePage\(\{ name, mode \}\)/);
+  // modal Save is the only tabs.savePage caller — now the P1 orchestration
+  // (async): a rejection surfaces via save_modal_error on this path
+  assert.match(mainSrc, /tabs\.savePage\(\{ name, mode \}\)\.catch/);
+  assert.match(mainSrc, /save_modal_error/);
 });
 
 test('main: ≡ native menu wired via the pure spec + anchored popup; modal confirm/cancel handlers', () => {
@@ -94,12 +96,35 @@ test('main: close contract wired (window-resize hook + tab-switch chain)', () =>
   assert.match(mainSrc, /tabs\.onLayout = \(\) => \{ pane\.syncBounds\(\); saveModal\.syncBounds\(\); \}/);
 });
 
-test('tabs: resize hook fires the onWindowResize hook; savePage scaffold honors a modal name', () => {
+test('tabs: resize hook fires the onWindowResize hook; savePage runs the P1 orchestration (planner target, custody emission, one actor resolver)', () => {
   const tabsSrc = src('src/tabs.cjs');
   assert.match(tabsSrc, /this\.onWindowResize = null;/);
   assert.match(tabsSrc, /if \(this\.onWindowResize\) \{ try \{ this\.onWindowResize\(\); \} catch \{\} \}/);
   assert.match(tabsSrc, /savePage\(opts = \{\}\)/);
-  assert.match(tabsSrc, /planTarget\(this\.downloadsDir, opts\.name\)\.target/);
+  // unique-target pre-pick BEFORE savePage (R3 — survives from the P0 pin;
+  // the resources glob derives from the same PICKED target)
+  assert.match(tabsSrc, /planner\.planTarget\(this\.downloadsDir, name\)/);
+  // mode via the planner's decision map — throws on unknown, never inline
+  assert.match(tabsSrc, /planner\.modeFor\(opts\.mode\)/);
+  // one webContents.savePage call with the planner's savePageMode
+  assert.match(tabsSrc, /\.savePage\(target, modeInfo\.savePageMode\)/);
+  // the save body: ONE actor resolver through control state (R4, #31) and
+  // the R4 event contract — capture marker, retired note key
+  const saveBody = tabsSrc.slice(tabsSrc.indexOf('savePage(opts = {})'), tabsSrc.indexOf('jumpToIndex(n)'));
+  assert.ok(saveBody.includes("this.controlOf(t.id) === 'agent' ? 'agent' : 'operator'"),
+    'actor resolves through the control-state seam');
+  assert.ok(!saveBody.includes("actor: 'operator'"), 'the save path never hardcodes actor');
+  assert.ok(!saveBody.includes("note: 'save_page'"), 'R4 retires the note key');
+  assert.ok(saveBody.includes("capture: 'save_page'"));
+});
+
+test('main: save captures feed tracker + daemon broadcast; NEVER auto-open the pane', () => {
+  const mainSrc = src('src/main.cjs');
+  assert.match(mainSrc, /tabs\.onSaveCaptured = \(e\) => \{/);
+  assert.match(mainSrc, /tracker\.done\(e\)/);
+  assert.match(mainSrc, /bridge\.broadcast\(\{ type: 'event', event: 'download_captured' \}\)/);
+  const hookBody = mainSrc.slice(mainSrc.indexOf('tabs.onSaveCaptured'), mainSrc.indexOf('// Save modal (save-page slice)'));
+  assert.ok(!hookBody.includes('pane.autoOpen'), 'saves never auto-open the pane (provisional 2026-12-17)');
 });
 
 test('save-modal.html: R2 contents exactly (labels, defaults, Save/Cancel)', () => {
