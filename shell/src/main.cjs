@@ -773,6 +773,16 @@ async function main() {
     if (action === 'use_note') {
       return bridge.noteReason(args.id, String(args.reason || '').trim());
     }
+    // Strip drag (tab-reorder slice): the renderer sends the dragged tab's
+    // id + the slot index it should land on; main-side clamps and applies to
+    // the views Map, then push() re-renders the strip (the renderer drag is
+    // designed to survive pushes). Operator chrome — NEVER gated on control
+    // state: the strip is unfenced, and moving a held tab in the strip is
+    // the operator's sovereignty (content input stays fenced independently).
+    if (action === 'reorder_tab') {
+      tabs.moveTabTo(args && args.id, args && args.index);
+      return { ok: true };
+    }
     // Find-in-page actions (chrome renderer find row): query / next /
     // prev / close. Routed before the tabs.handle fallthrough.
     if (action === 'find_query' || action === 'find_next' || action === 'find_close') {
@@ -830,6 +840,10 @@ async function main() {
     reopen_closed: () => tabs.reopenLastClosed(),
     next_tab: () => tabs.cycle(1),
     prev_tab: () => tabs.cycle(-1),
+    // Tab reorder (tab-reorder slice): strip management, view-level —
+    // Map-reorder only (tabs.cjs seam), active id untouched.
+    move_tab_left: () => tabs.moveActive(-1),
+    move_tab_right: () => tabs.moveActive(+1),
     focus_omnibox: () => focusOmni(),
     find: () => {
       // Ctrl+F: the chrome view must hold VIEW focus for the find input to

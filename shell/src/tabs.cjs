@@ -472,6 +472,52 @@ class Tabs {
     this.activate(ids[(i + dir + ids.length) % ids.length]);
   }
 
+  // ---- strip reorder (tab-reorder slice, 2026-12-28) ----
+  // move_tab_left/right hotkeys and the strip's pointer drag share one model
+  // seam. Reorder is CHROME STATE: ONLY the views Map insertion order changes
+  // (strip order, jumpToIndex order, list()/push() order). Views/webContents
+  // are never recreated or destroyed, per-tab objects are never touched
+  // (control state is keyed by id and survives), and the active id never
+  // changes. serialize() iterates views.values() and the boot restore loop
+  // rebuilds in stored order, so Map insertion order IS the persisted order —
+  // no separate order array, no manifest field.
+
+  /** move_tab_left / move_tab_right RUNNERS: move the ACTIVE tab by delta. */
+  moveActive(delta) {
+    if (this.activeId == null) return false;
+    return this.moveTab(this.activeId, delta);
+  }
+
+  /** Delta variant: from+delta folded into [0, size-1] (clamps at both ends,
+   *  no wrap — Chrome parity). No-op on a single tab. */
+  moveTab(id, delta) {
+    if (!this.views.has(id) || this.views.size < 2) return false;
+    const from = [...this.views.keys()].indexOf(id);
+    return this.moveTabTo(id, from + delta);
+  }
+
+  /** Absolute-position variant (the strip drag's reorder_tab invoke): index
+   *  clamps into [0, size-1]; already-there = no-op. push() afterwards re-
+   *  renders the strip (the renderer drag survives pushes by re-keying the
+   *  dragged element by tab id). Returns whether the order changed. */
+  moveTabTo(id, index) {
+    if (!this.views.has(id)) return false;
+    const entries = [...this.views.entries()];
+    const from = entries.findIndex(([eid]) => eid === id);
+    const to = Number.isFinite(Number(index))
+      ? Math.max(0, Math.min(entries.length - 1, Math.trunc(Number(index))))
+      : from;
+    if (to === from) return false;
+    const [moved] = entries.splice(from, 1);
+    entries.splice(to, 0, moved);
+    // Same Map object, rebuilt in the new insertion order — identity stable
+    // for holders of tabs.views (custody resolver, extension tracking).
+    this.views.clear();
+    for (const [k, v] of entries) this.views.set(k, v);
+    this.push();
+    return true;
+  }
+
   active() { return this.views.get(this.activeId) || null; }
 
   /** Tab id owning a webContents (extension impl hooks + webRequest routing

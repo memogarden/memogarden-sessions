@@ -1,5 +1,92 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Tab reorder: chrome-strip pointer drag + move_tab_left/right hotkeys (2026-12-28, feat/tab-reorder — shell/src/{keymap,tabs,main}.cjs + shell/src/chrome/{index.html,renderer.js} + shell/test/{tab-reorder.test.mjs,smoke.tab-reorder.e2e.mjs} + shell/package.json (smoke:tab-reorder script) + shell/docs/keymap.md; spec of record: notes/tab-reorder-spec.md (rulings pinned there — not relitigated here); NO git commit — the parent reviews + commits; operator lookover (physical Ctrl+Shift+PgUp/PgDn confirmation) + merge are the pending gates)
+
+Operator request: click-and-drag tab reordering in the chrome strip (Chrome
+parity — the dragged tab follows the pointer, siblings shift live) +
+Ctrl+Shift+PgUp/PgDn moving the active tab left/right (Chrome's own Linux
+binding, operator-named). Both surfaces share ONE model seam.
+
+- **Model (tabs.cjs, the spec's Map-reorder ruling):** `moveActive(delta)`
+  (the RUNNERS seam) → `moveTab(id, delta)` (clamps from+delta into
+  [0, size-1], no wrap) → `moveTabTo(id, index)` (the drag's seam: index
+  clamps; already-there = no-op). Reorder is CHROME STATE: the views Map is
+  rebuilt IN PLACE (clear + re-set in the new order — same Map object,
+  identity stable for tabs.views holders), views/webContents never recreated
+  or destroyed, per-tab objects untouched (control state keyed by id
+  survives — unit-pinned), active id never changes, no-op on a single tab,
+  push() afterwards. Persistence is free: serialize() iterates
+  views.values() and boot restore rebuilds in stored order, so Map
+  insertion order IS the persisted order — no order array, no manifest
+  field (unit-pinned).
+- **Keymap (keymap.cjs):** `move_tab_left: ['Ctrl+Shift+PageUp']`,
+  `move_tab_right: ['Ctrl+Shift+PageDown']` — the registry canonicalization
+  (ACCEL_KEY_ALIASES/DOM_KEY_ALIASES) already maps PageUp/PageDown ⇄
+  PgUp/PgDn, so the shield gate matches the physical keys with no alias
+  work (unit-pinned BOTH spellings + near-misses landing on prev/next_tab);
+  MENU_SECTIONS extends ['next_tab','prev_tab'] with the two new actions
+  (Chrome groups move-commands with switch-commands); LABELS 'Move tab
+  left'/'Move tab right'; HELD_TAB_POLICY both 'allow' — parent ruling:
+  moving a tab is strip management, view-level, never mutates or interferes
+  with a held tab's content or lifecycle (consistent with
+  next_tab/prev_tab); the coverage pin keeps the table in lockstep.
+  RUNNERS: `move_tab_left: () => tabs.moveActive(-1)`, `move_tab_right:
+  () => tabs.moveActive(+1)`.
+- **Drag (renderer.js + strip CSS):** pointer events ONLY (no HTML5
+  drag-and-drop — source-scan pinned), delegation on #tabs + window-level
+  move/up/cancel/blur handlers (blur cancels, Chrome behavior). Engage only
+  past a 5px threshold so plain clicks still activate (el.onclick activate
+  stays the click path); the trailing click after a REAL drag is swallowed
+  at the CAPTURE phase (justDragged flag, cleared on the click and via a
+  setTimeout backstop) — plain clicks untouched. Control buttons (×, ⬅
+  grab, ⮕ release, 📌 use) never start a drag (closest('button') guard —
+  their handlers win). Live reorder rides the state-push pipeline: the drag
+  only REQUESTS order changes via the `reorder_tab {id, index}` invoke
+  (main.cjs chrome:invoke seam BEFORE the tabs.handle fallthrough →
+  tabs.moveTabTo clamps + applies + push() re-renders); the dragged element
+  is re-keyed by tab id across re-renders (elements carry
+  `data-tab-id`; render() re-runs followDrag after rebuilding), a local
+  transform follows the pointer between swaps (clear-then-measure in one
+  turn, cleared on release — no leftover transform/class), the slot under
+  the pointer is elementFromPoint-hit-tested (the engaged tab is
+  pointer-events:none — the CSS rule is load-bearing), and lastSentIndex
+  guards re-sends while a push is in flight (main-side clamping makes the
+  LAST request win) — so concurrent pushes (loading flips, title changes)
+  cannot drop the drag, teleport the tab, or resurrect the pre-drag order.
+  The strip is operator chrome and NEVER gated on control state — dragging
+  a held tab works; content input stays fenced independently. Out of scope
+  v1 (spec): edge auto-scroll, Esc-to-cancel, multi-tab (range) drag,
+  pinned-zone concepts.
+- **Verification:** units 343→362 (NEW test/tab-reorder.test.mjs, 19 tests:
+  keymap pins — shipped bindings, both spellings resolve both sides,
+  near-misses distinct, labels + menu section placement, policy allow +
+  shield pass verdicts; reorder-model pins BEHAVIORALLY over the
+  background-open.test.mjs fake harness — same Map instance, same tab
+  objects, zero wc closes, clamp truth table, single-tab no-op without a
+  push, active-id invariance, control-state survival, serialize-order
+  follows Map order, moveTabTo clamp/refusal/garbage-index table, push
+  carries the new order; source-scan pins — RUNNERS wiring, reorder_tab
+  seam placement before the fallthrough, drag discipline, capture-phase
+  click suppression, .dragging CSS with pointer-events:none and no
+  display:none) + NEW `npm run smoke:tab-reorder`: REAL pointer drag
+  (Playwright mouse down/move/up with steps) swaps slots 0/1; a SECOND drag
+  takes a FORCED `tabs.push()` mid-flight and still completes (live
+  reorder crossed A → forced push → drag still live → landed right of C);
+  post-drag no .dragging class or inline transform on any tab; post-drag
+  plain click still activates; moveActive runner body moves the active tab
+  (active id unchanged) + first-tab clamp; both menu items exist in
+  Menu.getApplicationMenu() with Ctrl+Shift+PageUp/PageDown. Regression
+  smokes green from this worktree: smoke:tabstrip, smoke:held-hotkeys,
+  smoke:fence, smoke:background-open. Physical-key firing of the
+  accelerators rides the operator lookover (synthetic input cannot fire
+  menu accelerators — pinned E45 limitation, same gate held-hotkeys
+  passed).
+- **Smoke-corpus notes for the next agent:** app.evaluate hands the
+  Electron API object as the FIRST fn param — destructure it away or the
+  string arg arrives object-wrapped (tabstrip smoke's `({}, arg)` form);
+  `window.__smokeState` lives in the chrome PAGE world — read it via
+  win.evaluate, never app.evaluate (main has no `window`).
+
 ## Held-tab hotkeys: registry-gated fence + blocked-hotkey chip (2026-12-28, feat/agent-held-hotkeys — shell/src/{keymap,tabs,main,find}.cjs + shell/src/chrome/{index.html,renderer.js,chrome-preload.cjs} + shell/test/{keymap.test.mjs,held-hotkeys.test.mjs,smoke.held-hotkeys.e2e.mjs} + docs/keymap.md + README.md; note: notes/held-hotkeys-slice.md; lookover shots: notes/held-hotkeys-chip-toolbar.png + notes/held-hotkeys-held-banner.png; operator lookover + merge + pkgrel are the pending gates)
 
 Operator report: Ctrl+T dead on an agent-held tab — and the blanket fence

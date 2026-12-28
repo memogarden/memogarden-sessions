@@ -52,6 +52,113 @@ tabsEl.addEventListener('wheel', (e) => {
   tabsEl.scrollLeft += e.deltaY;
 }, { passive: false });
 
+// ---- tab strip drag reorder (tab-reorder slice, 2026-12-28) ----
+// Pointer-event drag on .tab elements (Chrome parity: the dragged tab
+// follows the pointer and siblings shift live). NOT on the per-tab control
+// buttons (×, ⬅ grab, ⮕ release, 📌 use) — their handlers win. No HTML5
+// drag-and-drop APIs. Truth lives in the state-push pipeline: the drag only
+// REQUESTS order changes via the reorder_tab invoke (main clamps + applies
+// to the views Map + push() re-renders); the final order is always the last
+// main-side push. render() rebuilds nodes on every push, so the dragged
+// element is re-keyed by tab id across re-renders (followDrag re-finds and
+// re-dresses it) and a local transform keeps it under the pointer between
+// swaps — a push landing mid-drag (loading flip, title change) can neither
+// drop the drag nor resurrect the pre-drag order. Plain clicks still
+// activate: engage only past DRAG_THRESHOLD, and the trailing click after a
+// real drag is swallowed at the capture phase (justDragged) without
+// touching the plain-click path. The strip is operator chrome and NEVER
+// gated on control state — dragging a held tab works; content input stays
+// fenced independently.
+const DRAG_THRESHOLD = 5; // px of travel before a press becomes a drag
+let drag = null; // {id, pointerId, startX, startY, offsetX, offsetY, lastX, lastY, engaged, lastSentIndex}
+let justDragged = false; // suppress the trailing click-activation after a real drag
+
+tabsEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const tab = e.target.closest('.tab');
+  if (!tab || tab.dataset.tabId == null) return;
+  if (e.target.closest('button')) return; // ×, ⬅, ⮕, 📌 — their handlers win
+  const r = tab.getBoundingClientRect();
+  drag = {
+    id: Number(tab.dataset.tabId),
+    pointerId: e.pointerId,
+    startX: e.clientX, startY: e.clientY,
+    offsetX: e.clientX - r.left, offsetY: e.clientY - r.top,
+    lastX: e.clientX, lastY: e.clientY,
+    engaged: false,
+    lastSentIndex: -1,
+  };
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  drag.lastX = e.clientX;
+  drag.lastY = e.clientY;
+  if (!drag.engaged) {
+    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD) return;
+    drag.engaged = true;
+  }
+  followDrag();
+  // Live reorder (Chrome parity): the slot the pointer is over is the slot
+  // the tab should occupy. The engaged tab is pointer-events:none (CSS), so
+  // elementFromPoint sees the sibling underneath it. lastSentIndex guards
+  // against re-sending while a push is still in flight; main-side clamping
+  // makes every request safe and the LAST one wins.
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  const hit = over && over.closest ? over.closest('.tab') : null;
+  if (hit && hit.dataset.tabId != null) {
+    const overIdx = state.tabs.findIndex((t) => t.id === Number(hit.dataset.tabId));
+    const ownIdx = state.tabs.findIndex((t) => t.id === drag.id);
+    if (overIdx >= 0 && overIdx !== ownIdx && overIdx !== drag.lastSentIndex) {
+      drag.lastSentIndex = overIdx;
+      window.terrarium.invoke('reorder_tab', { id: drag.id, index: overIdx });
+    }
+  }
+});
+
+function endDrag() {
+  if (!drag) return;
+  const { id, engaged } = drag;
+  drag = null;
+  if (!engaged) return;
+  justDragged = true;
+  const el = tabsEl.querySelector('.tab[data-tab-id="' + id + '"]');
+  if (el) {
+    el.classList.remove('dragging');
+    el.style.transform = ''; // no leftover transform: post-drag clicks/renders are normal
+  }
+  setTimeout(() => { justDragged = false; }, 0); // clear after the trailing click (if any) dispatched
+}
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+window.addEventListener('blur', endDrag); // window blur cancels a live drag (Chrome behavior)
+
+// Trailing click after a real drag: swallowed at the CAPTURE phase so the
+// per-element onclick (activate) never runs. Plain clicks (no drag engaged)
+// pass through untouched.
+tabsEl.addEventListener('click', (e) => {
+  if (!justDragged) return;
+  e.stopPropagation();
+  e.preventDefault();
+}, true);
+
+/** Keep the engaged tab under the pointer: re-find the CURRENT node (render
+ *  rebuilds on every push), re-add the drag class, and set a local transform
+ *  from the element's rest position to the pointer (minus the grab offset).
+ *  Clear-then-measure in one synchronous turn — no paint between, no flicker,
+ *  and it works identically for fresh (untransformed) and already-following
+ *  nodes. */
+function followDrag() {
+  if (!drag || !drag.engaged) return;
+  const el = tabsEl.querySelector('.tab[data-tab-id="' + drag.id + '"]');
+  if (!el) return;
+  el.classList.add('dragging');
+  el.style.transform = 'none';
+  const r = el.getBoundingClientRect();
+  el.style.transform = 'translate(' + (drag.lastX - drag.offsetX - r.left) + 'px,'
+    + (drag.lastY - drag.offsetY - r.top) + 'px)';
+}
+
 let lastActiveId = null; // reveal-on-switch guard, see render()
 
 function render() {
@@ -62,6 +169,9 @@ function render() {
       + (t.control === 'agent' ? ' agent-held' : '')
       + (t.useQueued ? ' queued-ask' : '')
       + (t.control === 'operator' ? ' op-held' : '');
+    // Drag re-key (tab-reorder slice): render() rebuilds nodes on every
+    // state push — the drag re-finds the rebuilt node by tab id (followDrag).
+    el.dataset.tabId = String(t.id);
     // mouseover context (native tooltip): control state + the ask/note reason
     el.title = t.control === 'agent'
       ? 'Agent is using this tab' + (t.controlReason ? ' — ' + t.controlReason : '')
@@ -161,6 +271,9 @@ function render() {
     const activeEl = tabsEl.querySelector('.tab.active');
     if (activeEl) activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
+  // Mid-drag push (tab-reorder slice): render() rebuilt every node — re-find
+  // the dragged element by tab id and re-dress it, or the drag would drop.
+  if (drag && drag.engaged) followDrag();
   updateFades();
 }
 

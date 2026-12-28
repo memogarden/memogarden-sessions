@@ -264,6 +264,22 @@
     z-index: 30;
     display: none;
   }
+  /* Tab drag (tab-reorder slice): the engaged tab floats above the strip
+     while the pointer moves — siblings shift live via reorder_tab + push().
+     pointer-events:none is LOAD-BEARING: the drag's elementFromPoint
+     hit-test must see the sibling underneath the floating tab. The transform
+     is inline (renderer followDrag/endDrag) and never persists — a release
+     clears it and render() rebuilds clean nodes. State tints (agent-held,
+     op-held, queued-ask) stay; this only adds elevation. No display:none
+     here — the tabstrip scanner contract (grab/release/close never hidden)
+     is untouched. */
+  .tab.dragging {
+    position: relative;
+    z-index: 5;
+    pointer-events: none;
+    box-shadow: 0 4px 16px rgba(34, 39, 46, 0.35);
+    opacity: 0.92;
+  }
 </style>
 </head>
 <body>

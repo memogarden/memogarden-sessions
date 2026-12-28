@@ -22,6 +22,8 @@ const DEFAULT_KEYMAP = {
   reopen_closed: ['CmdOrCtrl+Shift+T'],
   next_tab: ['Control+Tab', 'Ctrl+PageDown'],
   prev_tab: ['Control+Shift+Tab', 'Ctrl+PageUp'],
+  move_tab_left: ['Ctrl+Shift+PageUp'],  // Chrome's own Linux move-tab binding
+  move_tab_right: ['Ctrl+Shift+PageDown'],
   tab_1: ['CmdOrCtrl+1'],
   tab_2: ['CmdOrCtrl+2'],
   tab_3: ['CmdOrCtrl+3'],
@@ -57,7 +59,7 @@ const MENU_SECTIONS = [
   ['sep'],
   ['new_session', 'switch_session', 'new_tab', 'close_tab', 'reopen_closed'],
   ['sep'],
-  ['next_tab', 'prev_tab'],
+  ['next_tab', 'prev_tab', 'move_tab_left', 'move_tab_right'],
   ['sep'],
   ['tab_1', 'tab_2', 'tab_3', 'tab_4', 'tab_5', 'tab_6', 'tab_7', 'tab_8', 'last_tab'],
   ['sep'],
@@ -114,6 +116,7 @@ const LABELS = {
   print: 'Print page', save_page: 'Save page…', fullscreen: 'Fullscreen',
   new_session: 'Begin New Session', switch_session: 'Load / Switch Session', new_tab: 'New tab', close_tab: 'Close tab', reopen_closed: 'Reopen closed tab',
   next_tab: 'Next tab', prev_tab: 'Previous tab',
+  move_tab_left: 'Move tab left', move_tab_right: 'Move tab right',
   focus_omnibox: 'Focus omnibox', find: 'Find in page…', devtools: 'Page DevTools',
   devtools_console: 'Page DevTools (console)', inspect_element: 'Inspect element',
   last_tab: 'Go to last tab',
@@ -194,6 +197,8 @@ const HELD_TAB_POLICY = {
   reopen_closed: 'allow', // session-level tab creation
   next_tab: 'allow',      // active-tab switching is view-only; the agent keeps working on its (now background) held tab
   prev_tab: 'allow',
+  move_tab_left: 'allow', // strip management: reorders the views Map (chrome state) only — the held tab's content, control, and lifecycle untouched (view-level, like next_tab/prev_tab)
+  move_tab_right: 'allow',
   tab_1: 'allow', tab_2: 'allow', tab_3: 'allow', tab_4: 'allow',
   tab_5: 'allow', tab_6: 'allow', tab_7: 'allow', tab_8: 'allow',
   last_tab: 'allow',
