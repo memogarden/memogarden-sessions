@@ -15,7 +15,8 @@
 // 3. source-scan pins (held-hotkeys.test.mjs discipline) — main.cjs RUNNERS
 //    + reorder_tab invoke seam, renderer drag discipline (pointer events
 //    only, threshold, control buttons excluded, capture-phase click
-//    suppression, drag survives re-renders), and the strip CSS.
+//    suppression, drag survives re-renders, horizontal-only followDrag
+//    transform — literal 0 Y, operator ruling 2026-12-29), and the strip CSS.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -280,6 +281,25 @@ test('push fires on reorder and carries the new strip order', () => {
 
 // ---- 3. source-scan pins (Electron-only wiring; comments may name the
 //        tokens too — orderings below compare POSITIONS, not first hits) ----
+
+test('renderer: followDrag is HORIZONTAL-only — literal 0 Y in the transform, no lastY in the transform expression (operator ruling 2026-12-29, Chrome parity)', () => {
+  const followAt = rendererSrc.indexOf('function followDrag()');
+  assert.ok(followAt >= 0, 'followDrag present');
+  const followEnd = rendererSrc.indexOf('let lastActiveId', followAt);
+  assert.ok(followEnd > followAt, 'followDrag region delimited');
+  const region = rendererSrc.slice(followAt, followEnd).replace(/\/\/[^\n]*/g, '');
+  assert.match(region,
+    /el\.style\.transform = 'translate\(' \+ \(drag\.lastX - drag\.offsetX - r\.left\) \+ 'px, 0\)'/,
+    'the transform carries a literal 0 Y — translate(Xpx, 0)');
+  assert.doesNotMatch(region, /lastY/,
+    'no drag.lastY in the transform expression — vertical pointer movement is ignored');
+  // Y keeps TRACKING: only the transform ignores it. The engage gate stays
+  // two-axis (a vertical-only wiggle past the threshold still engages), and
+  // pointermove bookkeeping still records lastY.
+  assert.match(rendererSrc, /drag\.lastY = e\.clientY;/, 'drag.lastY still tracked on pointermove');
+  assert.match(rendererSrc, /Math\.hypot\(e\.clientX - drag\.startX, e\.clientY - drag\.startY\) < DRAG_THRESHOLD/,
+    'the engage gate stays two-axis (hypot(dx,dy))');
+});
 
 test('main.cjs: RUNNERS wire move_tab_left/right to tabs.moveActive(∓1)', () => {
   assert.match(mainSrc, /move_tab_left:\s*\(\)\s*=>\s*tabs\.moveActive\(-1\)/);

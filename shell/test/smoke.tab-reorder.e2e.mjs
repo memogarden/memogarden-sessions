@@ -1,10 +1,13 @@
 // End-to-end Electron smoke for the tab-reorder slice (2026-12-28): REAL
 // pointer drag in the chrome strip (Playwright mouse down/move/up with
 // steps) swaps two tabs with live reorder; a FORCED state push mid-drag does
-// not drop the drag (render() re-keys the dragged element by tab id); no
-// leftover drag transform/class after release; a post-drag plain click still
-// activates; moveActive (the move_tab_* RUNNER body) moves the active tab
-// and clamps; both menu items exist with the right accelerators.
+// not drop the drag (render() re-keys the dragged element by tab id); a
+// vertical pointer excursion mid-drag (+30/-20) moves the dragged tab
+// vertically by ZERO — horizontal-only followDrag, operator ruling
+// 2026-12-29, Chrome parity; no leftover drag transform/class after release;
+// a post-drag plain click still activates; moveActive (the move_tab_* RUNNER
+// body) moves the active tab and clamps; both menu items exist with the
+// right accelerators.
 //
 // Honesty note (pinned E45 limitation, held-hotkeys/smoke.find precedent):
 // synthetic input CANNOT fire menu accelerators, so the physical
@@ -78,6 +81,12 @@ const slotCenter = (win, i) => win.evaluate((idx) => {
 }, i);
 const draggingCount = (win) => win.evaluate(
   () => document.querySelectorAll('.tab.dragging').length);
+// boundingClientRect().top of the single dragged tab (null if none) — the
+// vertical-excursion leg pins this across pointer y-wobbles.
+const draggedTop = (win) => win.evaluate(() => {
+  const el = document.querySelector('.tab.dragging');
+  return el ? el.getBoundingClientRect().top : null;
+});
 
 let app = null;
 let win = null;
@@ -178,7 +187,51 @@ try {
   const s2b = await waitFor((s) => titlesOf(s).join('|') === 'A|C|B', 'drag 2 lands B right of C');
   console.log('  drag through a forced push ok:', titlesOf(s2b).join(', '));
 
-  // ---- 3: no leftover drag state; a plain click still activates ----
+  // ---- 3: vertical pointer excursion mid-drag moves the tab vertically by
+  // ZERO (horizontal-only followDrag — operator ruling 2026-12-29, Chrome
+  // parity) ----
+  // State in: A|C|B (B last). Drag B (slot 2) left over C (slot 1) — the
+  // horizontal target dictates the order (A|B|C). Then wobble the pointer
+  // VERTICALLY (+30 then -20, x untouched) and pin the dragged tab's
+  // rect.top across the excursion; drop lands and persists.
+  const rB2 = await slotCenter(win, 2);
+  const rC2 = await slotCenter(win, 1);
+  assert.ok(rB2 && rC2, 'excursion slot rects resolved');
+  await win.mouse.move(rB2.x, rB2.y);
+  await win.mouse.down();
+  await win.mouse.move(rC2.x, rB2.y, { steps: 12 }); // pure horizontal approach
+  await sleep(300);
+  assert.equal(await draggingCount(win), 1, 'excursion drag engaged');
+  const s3a = await waitFor((s) => titlesOf(s).join('|') === 'A|B|C',
+    'live reorder crossed C — order follows the horizontal target');
+  console.log('  excursion horizontal approach ok:', titlesOf(s3a).join(', '));
+  const topBase = await draggedTop(win);
+  assert.ok(topBase !== null, 'dragged element found for the rect.top baseline');
+  await win.mouse.move(rC2.x, rB2.y + 30); // vertical excursion DOWN (+30, x unchanged)
+  await sleep(200);
+  const topDown = await draggedTop(win);
+  await win.mouse.move(rC2.x, rB2.y + 10); // vertical excursion UP (-20 → net +10, x unchanged)
+  await sleep(200);
+  const topUp = await draggedTop(win);
+  assert.equal(topDown, topBase,
+    'rect.top unchanged after the +30px vertical excursion (' + topBase + ' → ' + topDown + ')');
+  assert.equal(topUp, topBase,
+    'rect.top unchanged after the -20px vertical excursion (' + topBase + ' → ' + topUp + ')');
+  const s3b = await waitFor((s) => titlesOf(s).join('|') === 'A|B|C',
+    'order STILL follows the horizontal target through the excursions');
+  assert.equal(s3b.tabs.find((t) => t.active).title, 'C', 'the excursion never changes the active tab');
+  console.log('  vertical excursion ok: rect.top pinned at ' + topBase + ', order', titlesOf(s3b).join(', '));
+  await win.mouse.up();
+  await sleep(300);
+  const s3c = await waitFor((s) => titlesOf(s).join('|') === 'A|B|C',
+    'excursion drop completes and persists');
+  const residue3 = await win.evaluate(() => [...document.querySelectorAll('.tab')]
+    .map((el) => ({ cls: el.className, tf: el.style.transform }))
+    .filter((x) => x.cls.includes('dragging') || (x.tf && x.tf !== '')));
+  assert.deepEqual(residue3, [], 'excursion drop leaves no .dragging class or inline transform: ' + JSON.stringify(residue3));
+  console.log('  excursion drop ok:', titlesOf(s3c).join(', '), '— no drag residue');
+
+  // ---- 4: no leftover drag state; a plain click still activates ----
   const leftovers = await win.evaluate(() => [...document.querySelectorAll('.tab')]
     .map((el) => ({ cls: el.className, tf: el.style.transform }))
     .filter((x) => x.cls.includes('dragging') || (x.tf && x.tf !== '')));
@@ -190,7 +243,7 @@ try {
   const s3 = await waitFor((s) => s.activeId === aId, 'post-drag plain click activates A');
   console.log('  post-drag plain click ok: A active, no drag residue');
 
-  // ---- 4: moveActive — the move_tab_* RUNNER body — moves the active tab and clamps ----
+  // ---- 5: moveActive — the move_tab_* RUNNER body — moves the active tab and clamps ----
   const runner = await app.evaluate(`(() => {
     const t = globalThis.__terrariumTabs;
     const ids = t.list().tabs.map((x) => x.id);
@@ -209,7 +262,7 @@ try {
   assert.equal(runner.clamp, false, 'moveActive(-1) on the first tab clamps to a no-op');
   console.log('  moveActive runner ok:', JSON.stringify(runner.order), 'active', runner.activeId, 'clamp', runner.clamp);
 
-  // ---- 5: menu artifact — both items exist with the right accelerators ----
+  // ---- 6: menu artifact — both items exist with the right accelerators ----
   // (synthetic input cannot FIRE menu accelerators — E45 limitation; the
   // physical Ctrl+Shift+PgUp/PgDn confirmation rides the operator lookover)
   const menu = await app.evaluate(({ Menu }) => {
