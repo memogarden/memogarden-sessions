@@ -1,5 +1,183 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Status bubble: Chrome-style link-target preview at the bottom-left of the page area (2026-12-28, feat/tab-reorder SAME branch — bundles with the tab-reorder slice for one pkgrel bump + install — shell/src/statusbubble.cjs + shell/src/chrome/{bubble.html,bubble-preload.cjs} + shell/src/adapter/surface.cjs (createBubble factory) + shell/src/{tabs,main}.cjs wiring + shell/test/{status-bubble.test.mjs,smoke.status-bubble.e2e.mjs} + shell/test/fixtures/status-bubble/{fixture,target}.html + shell/package.json (smoke:status-bubble script) + the save-page-menu.test.mjs onLayout pin extended; spec of record: notes/status-bubble-spec.md; NO git commit — the parent reviews + commits; operator lookover (the bubble look) + merge are the pending gates)
+
+Operator request (with a Chrome screenshot): hovering a link shows its
+resolved absolute target URL in a small dark translucent rounded box at the
+BOTTOM-LEFT of the page area. Overlay family (pane/certgate recipe): an
+in-window WebContentsView via the new `surface.view.createBubble` factory
+(sandboxed, isolated `status-bubble` partition, transparent), bounds =
+bottom-left of `Tabs.pageBoundsFor(...)`, riding tabs.onLayout. Never
+focusable, never a detached window (Wayland ban), width fitted to the text
+(renderer measures, main clamps to [40, min(480, page width)]), ellipsized
+when long.
+
+- **Mechanism was PROBED, not assumed (probe pack: /tmp scratch, live
+  E45.5.0, evidence in this section):** (1) the MAIN-PROCESS
+  `'update-target-url'` event FIRES on E45 page webContents with the
+  resolved absolute URL and with `''` on pointer-leave → chosen (spec
+  option 1, zero page-surface cost — NO preload on page tabs, the
+  opener-facade preload slot #29/#33 untouched, smoke:opener green);
+  (2) `webContents.setIgnoreMouseEvents` does NOT exist at runtime in E45
+  (typings carry it only on BaseWindow — window-wide, unusable — and the
+  deprecated BrowserView) and `before-input-event` is key-only → the
+  spec's "setIgnoreMouseEvents or equivalent" is, of record, the
+  RELAY+MIRROR: bubble-preload.cjs (on the BUBBLE's own view only — no
+  page preloading) reports window-routed mousemove/mousedown/mouseup/wheel
+  to main (`status-bubble:input`, view-local coords) and statusbubble.cjs
+  mirrors them onto the owning tab's webContents via `sendInputEvent`
+  (the SEND_STEPS pipeline), coords mapped view-local → page-local.
+  Probe-found mirror fidelity rule: a press only activates when a
+  mouseMove at the position precedes it (a real pointer always streams
+  moves) — the mirror inserts that move, stationary presses don't
+  duplicate it (unit-pinned). Probe environment notes (honest): mouse
+  PRESSES deliver only to focused windows on this stack (hover delivers
+  unfocused; a bare-probe window could not take KWin focus on the live
+  desktop, so click legs were proven inside the smoke's boot-focused
+  window — the same condition every other smoke's click leg relies on);
+  playwright injects input per-target, so the pass-through proof hands
+  the click to the BUBBLE's webContents — exactly what the window
+  hit-test hands it while topmost — and asserts it lands on the page as
+  a real navigation (held-hotkeys' boundary standard).
+- **Hide contract (Chrome parity, v1):** pointer-left (the `''` event),
+  main-frame navigation on a tab (NEW tabs hook `onNavStart`, wired from
+  `did-start-navigation`), tab switch (main's onTabActivated chain),
+  window blur (win.on('blur')), and agent-held flips (NEW tabs hook
+  `onHeldChanged` fired from syncShield — the shield owns that surface;
+  show is also refused while held or while a family overlay is open,
+  `shouldShowFor` truth-table pinned). Focus is deliberately NOT a show
+  gate — hover drives the bubble, not focus (Chrome parity; probed that
+  hover delivers to unfocused windows) — focus LOSS is a hide signal.
+  The show source rides NEW tabs hook `onTargetUrl` (per-wc
+  update-target-url emission), gated main-side on the ACTIVE tab.
+- **Load-race + measurement gotchas (both found in the smoke, both
+  family-shaped):** the first URL push can land before bubble.html
+  commits → init-resend on did-finish-load (certgate._initPayload
+  pattern); measuring the text in flow is CIRCULAR (the view viewport
+  clamps the flex item, so a 40px view measures ~20px and the bubble
+  can never grow) → the preload measures off-flow (absolute+hidden,
+  unclamped) then restores.
+- **OOPIF limitation (v1, documented per spec):** cross-origin
+  out-of-process subframe link targets don't light the bubble —
+  Chromium emits update-target-url per RenderWidgetHost, so an OOPIF's
+  hover fires on its own webContents, which this slice doesn't observe.
+  Mouse-down preview states, RTL positioning, non-anchor hover — out of
+  scope v1 (spec).
+- **No custody/trajectory events** (Chrome logs nothing for hover —
+  spec): the ONLY EventLog emission is `status_bubble_error` (pane.cjs
+  failure hygiene), pinned by a test that whitelists the emission set.
+- **Verification:** units 362→385 (NEW test/status-bubble.test.mjs, 23
+  tests: bubbleBoundsFor arithmetic incl. degenerate pages + clamp
+  table; shouldShowFor gating truth table incl. the focus-not-a-gate
+  ruling; BEHAVIOR pins over the fake-surface harness — show/attach/
+  paint, gate refusals, `''`-hides + idempotent hide, the mirror's
+  view-local→page-local mapping + move-before-press + no-duplicate
+  stationary move, wheel relay, silent-when-hidden/stale-tab/garbage,
+  heldChanged + navStarted hide sources, syncBounds tracking, channel
+  registration; source-scan pins — no `new BrowserWindow` in the
+  module, relay+mirror pass-through present, never .focus()ed, the
+  four main.cjs hide wirings + ACTIVE-tab gate + test hook, tabs.cjs
+  hook emissions, surface.cjs createBubble family recipe (sandboxed/
+  isolated/transparent/own partition), the preload exposing NOTHING
+  (no contextBridge), the dark-translucent look of record, and the
+  error-only event whitelist; the pre-existing save-page-menu onLayout
+  pin extended to the new five-overlay line — same extension pattern
+  cert-gate used) + NEW `npm run smoke:status-bubble` (boot like
+  smoke:tab-reorder, scratch root): REAL hover → bubble visible
+  bottom-left with the resolved absolute URL (fit > floor proves the
+  measure round-trip); pointer-away → hidden; CLICK THROUGH the shown
+  bubble → the page NAVIGATES and the navigation clears the bubble
+  (one retry for the press-delivery focus condition); tab switch →
+  hidden. Regression smokes green from this worktree: smoke:tab-reorder,
+  smoke:tabstrip, smoke:opener, smoke:fence, smoke:background-open.
+
+## Tab reorder: chrome-strip pointer drag + move_tab_left/right hotkeys (2026-12-28, feat/tab-reorder — shell/src/{keymap,tabs,main}.cjs + shell/src/chrome/{index.html,renderer.js} + shell/test/{tab-reorder.test.mjs,smoke.tab-reorder.e2e.mjs} + shell/package.json (smoke:tab-reorder script) + shell/docs/keymap.md; spec of record: notes/tab-reorder-spec.md (rulings pinned there — not relitigated here); NO git commit — the parent reviews + commits; operator lookover (physical Ctrl+Shift+PgUp/PgDn confirmation) + merge are the pending gates)
+
+Operator request: click-and-drag tab reordering in the chrome strip (Chrome
+parity — the dragged tab follows the pointer, siblings shift live) +
+Ctrl+Shift+PgUp/PgDn moving the active tab left/right (Chrome's own Linux
+binding, operator-named). Both surfaces share ONE model seam.
+
+- **Model (tabs.cjs, the spec's Map-reorder ruling):** `moveActive(delta)`
+  (the RUNNERS seam) → `moveTab(id, delta)` (clamps from+delta into
+  [0, size-1], no wrap) → `moveTabTo(id, index)` (the drag's seam: index
+  clamps; already-there = no-op). Reorder is CHROME STATE: the views Map is
+  rebuilt IN PLACE (clear + re-set in the new order — same Map object,
+  identity stable for tabs.views holders), views/webContents never recreated
+  or destroyed, per-tab objects untouched (control state keyed by id
+  survives — unit-pinned), active id never changes, no-op on a single tab,
+  push() afterwards. Persistence is free: serialize() iterates
+  views.values() and boot restore rebuilds in stored order, so Map
+  insertion order IS the persisted order — no order array, no manifest
+  field (unit-pinned).
+- **Keymap (keymap.cjs):** `move_tab_left: ['Ctrl+Shift+PageUp']`,
+  `move_tab_right: ['Ctrl+Shift+PageDown']` — the registry canonicalization
+  (ACCEL_KEY_ALIASES/DOM_KEY_ALIASES) already maps PageUp/PageDown ⇄
+  PgUp/PgDn, so the shield gate matches the physical keys with no alias
+  work (unit-pinned BOTH spellings + near-misses landing on prev/next_tab);
+  MENU_SECTIONS extends ['next_tab','prev_tab'] with the two new actions
+  (Chrome groups move-commands with switch-commands); LABELS 'Move tab
+  left'/'Move tab right'; HELD_TAB_POLICY both 'allow' — parent ruling:
+  moving a tab is strip management, view-level, never mutates or interferes
+  with a held tab's content or lifecycle (consistent with
+  next_tab/prev_tab); the coverage pin keeps the table in lockstep.
+  RUNNERS: `move_tab_left: () => tabs.moveActive(-1)`, `move_tab_right:
+  () => tabs.moveActive(+1)`.
+- **Drag (renderer.js + strip CSS):** pointer events ONLY (no HTML5
+  drag-and-drop — source-scan pinned), delegation on #tabs + window-level
+  move/up/cancel/blur handlers (blur cancels, Chrome behavior). Engage only
+  past a 5px threshold so plain clicks still activate (el.onclick activate
+  stays the click path); the trailing click after a REAL drag is swallowed
+  at the CAPTURE phase (justDragged flag, cleared on the click and via a
+  setTimeout backstop) — plain clicks untouched. Control buttons (×, ⬅
+  grab, ⮕ release, 📌 use) never start a drag (closest('button') guard —
+  their handlers win). Live reorder rides the state-push pipeline: the drag
+  only REQUESTS order changes via the `reorder_tab {id, index}` invoke
+  (main.cjs chrome:invoke seam BEFORE the tabs.handle fallthrough →
+  tabs.moveTabTo clamps + applies + push() re-renders); the dragged element
+  is re-keyed by tab id across re-renders (elements carry
+  `data-tab-id`; render() re-runs followDrag after rebuilding), a local
+  transform follows the pointer between swaps (clear-then-measure in one
+  turn, cleared on release — no leftover transform/class), the slot under
+  the pointer is elementFromPoint-hit-tested (the engaged tab is
+  pointer-events:none — the CSS rule is load-bearing), and lastSentIndex
+  guards re-sends while a push is in flight (main-side clamping makes the
+  LAST request win) — so concurrent pushes (loading flips, title changes)
+  cannot drop the drag, teleport the tab, or resurrect the pre-drag order.
+  The strip is operator chrome and NEVER gated on control state — dragging
+  a held tab works; content input stays fenced independently. Out of scope
+  v1 (spec): edge auto-scroll, Esc-to-cancel, multi-tab (range) drag,
+  pinned-zone concepts.
+- **Verification:** units 343→362 (NEW test/tab-reorder.test.mjs, 19 tests:
+  keymap pins — shipped bindings, both spellings resolve both sides,
+  near-misses distinct, labels + menu section placement, policy allow +
+  shield pass verdicts; reorder-model pins BEHAVIORALLY over the
+  background-open.test.mjs fake harness — same Map instance, same tab
+  objects, zero wc closes, clamp truth table, single-tab no-op without a
+  push, active-id invariance, control-state survival, serialize-order
+  follows Map order, moveTabTo clamp/refusal/garbage-index table, push
+  carries the new order; source-scan pins — RUNNERS wiring, reorder_tab
+  seam placement before the fallthrough, drag discipline, capture-phase
+  click suppression, .dragging CSS with pointer-events:none and no
+  display:none) + NEW `npm run smoke:tab-reorder`: REAL pointer drag
+  (Playwright mouse down/move/up with steps) swaps slots 0/1; a SECOND drag
+  takes a FORCED `tabs.push()` mid-flight and still completes (live
+  reorder crossed A → forced push → drag still live → landed right of C);
+  post-drag no .dragging class or inline transform on any tab; post-drag
+  plain click still activates; moveActive runner body moves the active tab
+  (active id unchanged) + first-tab clamp; both menu items exist in
+  Menu.getApplicationMenu() with Ctrl+Shift+PageUp/PageDown. Regression
+  smokes green from this worktree: smoke:tabstrip, smoke:held-hotkeys,
+  smoke:fence, smoke:background-open. Physical-key firing of the
+  accelerators rides the operator lookover (synthetic input cannot fire
+  menu accelerators — pinned E45 limitation, same gate held-hotkeys
+  passed).
+- **Smoke-corpus notes for the next agent:** app.evaluate hands the
+  Electron API object as the FIRST fn param — destructure it away or the
+  string arg arrives object-wrapped (tabstrip smoke's `({}, arg)` form);
+  `window.__smokeState` lives in the chrome PAGE world — read it via
+  win.evaluate, never app.evaluate (main has no `window`).
+
 ## Held-tab hotkeys: registry-gated fence + blocked-hotkey chip (2026-12-28, feat/agent-held-hotkeys — shell/src/{keymap,tabs,main,find}.cjs + shell/src/chrome/{index.html,renderer.js,chrome-preload.cjs} + shell/test/{keymap.test.mjs,held-hotkeys.test.mjs,smoke.held-hotkeys.e2e.mjs} + docs/keymap.md + README.md; note: notes/held-hotkeys-slice.md; lookover shots: notes/held-hotkeys-chip-toolbar.png + notes/held-hotkeys-held-banner.png; operator lookover + merge + pkgrel are the pending gates)
 
 Operator report: Ctrl+T dead on an agent-held tab — and the blanket fence

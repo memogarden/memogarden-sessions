@@ -54,7 +54,7 @@ Accelerator syntax = Electron accelerator strings (`CmdOrCtrl+Shift+R`,
 Linux/Windows, Cmd on macOS. Duplicate accelerators across actions are
 not deduplicated — the menu build order wins, so avoid collisions.
 
-## 3. Shipped defaults (31 actions)
+## 3. Shipped defaults (33 actions)
 
 ### Navigation & page
 
@@ -86,6 +86,8 @@ not deduplicated — the menu build order wins, so avoid collisions.
   (cap 10); dies with the shell, so it revives tabs only while ≥1 tab remains |
 | `next_tab` | Ctrl+Tab, Ctrl+PageDown | Next tab |
 | `prev_tab` | Ctrl+Shift+Tab, Ctrl+PageUp | Previous tab |
+| `move_tab_left` | Ctrl+Shift+PageUp | Move the active tab left in the strip (Chrome's Linux binding; PgUp/PgDn spellings are equivalent). The same reorder is reachable by dragging tabs in the strip — the drag is chrome-state only, never touches the active tab |
+| `move_tab_right` | Ctrl+Shift+PageDown | Move the active tab right in the strip |
 | `tab_1` … `tab_8` | Ctrl+1 … Ctrl+8 | Switch to tab 1–8 (strip order) |
 | `last_tab` | Ctrl+9 | Switch to last tab |
 | `focus_omnibox` | Ctrl+L, F6, Alt+D | Focus omnibox (Enter navigates;
@@ -108,7 +110,9 @@ everything. The classification is `HELD_TAB_POLICY` in `src/keymap.cjs`;
 
 - **Allowed — the accelerator fires normally:** everything that does not
   mutate or interfere with the held tab. New tab / reopen closed / tab
-  switching (Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+1–9), new session
+  switching (Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+1–9), move tab
+  (Ctrl+Shift+PgUp/PgDn — strip management: reorders chrome state only, the
+  held tab's content, control, and lifecycle are untouched), new session
   (Ctrl+N), Session Manager (Ctrl+Shift+O), fullscreen (F11), save page
   (Ctrl+S — read-only custody capture), find (Ctrl+F — highlights are
   renderer-internal, invisible to agent automation), print (Ctrl+P —
