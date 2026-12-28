@@ -1268,28 +1268,47 @@ class Tabs {
     return { ok: true, files: abs, set: after.count, names: after.names };
   }
 
-  // ---- screenshot (issue #18): tab pixels to a PNG file via CDP
-  // Page.captureScreenshot — same debugger the set_files path uses (fails
-  // honestly if DevTools holds it). Landing zone is the session's
-  // screenshots/ dir — ALREADY a custody stream (items.cjs STREAM_DIRS +
-  // trigger staged_captures): screenshots drain as Attachment facts like
-  // downloads, so a login-flow QR capture becomes part of the trajectory
-  // for free. Introspection-class (a LOOK — pixels, not input). Clip is
-  // viewport-relative CSS pixels.
+  // ---- screenshot (issue #18): tab pixels to a PNG file. CAPTURE PATH
+  // (agent-surface slice, empirically chosen 2026-12-28 on scratch
+  // sessions): webContents.capturePage reads the view's backing store —
+  // NO debugger (the DevTools single-client conflict is gone from this
+  // verb), and it is the only path that works on never-mapped
+  // --background boots (throttling off, main.cjs #3). The old CDP
+  // Page.captureScreenshot path hung waiting for a compositor surface
+  // frame on this Electron/Wayland stack (live-verified on mapped AND
+  // background scratch), and fromSurface:false variants SEGFAULT the
+  // whole shell (probe: any Page.captureScreenshot against a surface-less
+  // view kills Electron 45 — the structured bridge timeout never got to
+  // reply). capturePage still needs AN ATTACHED view: a non-active tab is
+  // DETACHED from the window (activate() removeChildView) and then
+  // capturePage never resolves — unthrottling/invalidate do NOT help —
+  // so the capture races a budget and fails fast with the honest shape
+  // instead of eating the whole 20s bridge budget. Landing zone is the
+  // session's screenshots/ dir — ALREADY a custody stream (items.cjs
+  // STREAM_DIRS + trigger staged_captures): screenshots drain as
+  // Attachment facts like downloads, so a login-flow QR capture becomes
+  // part of the trajectory for free. Introspection-class (a LOOK —
+  // pixels, not input). Clip is viewport-relative CSS pixels.
   static SHOT_STAMP() {
     return new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
   }
 
+  // capturePage resolves in ms when the view is attached; a detached view
+  // never resolves — this budget turns that into a fast, honest error
+  // (well under the bridge's 20s screenshot budget, so the STRUCTURED
+  // tabs-level message reaches the agent, not the generic bridge timeout)
+  static SCREENSHOT_CAPTURE_BUDGET_MS = 8000;
+
   async screenshot(tab, out, clip) {
     const t = this.views.get(tab);
     if (!t) throw new Error('no such tab ' + tab);
-    let cdpClip = null;
+    let rect = null;
     if (Array.isArray(clip)) {
       if (clip.length !== 4 || clip.some((n) => !Number.isFinite(n))) {
         throw new Error('clip needs x,y,width,height (numbers)');
       }
       if (clip[2] <= 0 || clip[3] <= 0) throw new Error('clip width/height must be > 0');
-      cdpClip = { x: clip[0], y: clip[1], width: clip[2], height: clip[3], scale: 1 };
+      rect = { x: clip[0], y: clip[1], width: clip[2], height: clip[3] };
     }
     let target = out ? String(out) : null;
     if (target) target = path.resolve(target);
@@ -1299,21 +1318,55 @@ class Tabs {
       target = path.join(dir, 'shot-' + Tabs.SHOT_STAMP() + '.png');
     }
     const wc = t.view.webContents;
-    try {
-      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
-    } catch (e) {
-      throw new Error('debugger attach failed (DevTools open on this tab? only one client allowed): '
-        + String((e && e.message) || e).slice(0, 120));
-    }
-    await wc.debugger.sendCommand('Page.enable');
-    const params = { format: 'png' };
-    if (cdpClip) params.clip = cdpClip;
-    const res = await wc.debugger.sendCommand('Page.captureScreenshot', params);
-    if (!res || !res.data) throw new Error('capture returned no image data');
-    const buf = Buffer.from(res.data, 'base64');
+    const img = await Promise.race([
+      wc.capturePage(rect || undefined),
+      new Promise((_, rej) => setTimeout(() => rej(new Error(
+        'no capture surface: tab ' + tab + ' is inactive (detached from the window)'
+        + ' — only the session\'s ACTIVE tab can be captured'
+        + ' (--background boots capture their active tab)'
+      )), Tabs.SCREENSHOT_CAPTURE_BUDGET_MS)),
+    ]);
+    if (!img || img.isEmpty()) throw new Error('capture returned no image data');
+    const buf = img.toPNG();
     fs.writeFileSync(target, buf);
     return { ok: true, path: target, bytes: buf.length,
       url: (() => { try { return wc.getURL() || null; } catch { return null; } })() };
+  }
+
+  // ---- fetch (agent-surface slice #4): the emergent asset-reader trick
+  // (navigate to a .js and read it as page text) as a designed verb —
+  // page-context fetch via the same execution mechanism content/query
+  // use (executeJavaScript). The session's cookies ride along
+  // (credentials: 'include'), so authenticated reads work WITHOUT
+  // navigation; CORS applies exactly as the page's own fetch would — a
+  // cross-origin read needs the server's allow (CORS honesty goes in the
+  // skill's verb table — pending row, agent-surface slice §3).
+  // DISPATCH-gated: in-page JS can mutate page state
+  // (service workers, caches). Result {status, ok, contentType, body,
+  // bytes, total, truncated, url} — body capped, truncation honest.
+  static FETCH_DEFAULT_MAX = 100000;
+  static FETCH_HARD_MAX = 1000000;
+
+  async fetchPage(tab, url, maxBytes) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    if (!url || !String(url).trim()) throw new Error('fetch needs a url');
+    let cap = Tabs.FETCH_DEFAULT_MAX;
+    if (maxBytes != null) {
+      const n = Number(maxBytes);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('max_bytes must be a positive number');
+      cap = Math.min(Math.floor(n), Tabs.FETCH_HARD_MAX);
+    }
+    const js = `(async () => {
+      const r = await fetch(${JSON.stringify(String(url))}, { credentials: 'include' });
+      const text = await r.text();
+      return { status: r.status, ok: r.ok, contentType: r.headers.get('content-type'),
+               body: text.slice(0, ${cap}), total: text.length,
+               url: r.url || ${JSON.stringify(String(url))} };
+    })()`;
+    const res = await t.view.webContents.executeJavaScript(js);
+    return { ...res, truncated: res.total > res.body.length,
+      bytes: res.body.length };
   }
 
   // ---- Chromium-parity page verbs (zoom/print/save/inspect) ----

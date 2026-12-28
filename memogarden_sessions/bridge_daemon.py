@@ -88,7 +88,11 @@ def holder_name(meta: dict) -> str:
 
 
 DISPATCH_VERBS = {"fill", "click", "scroll", "navigate", "press_key", "set_files",
-                  "annotate_next_download", "save_page"}
+                  "annotate_next_download", "save_page",
+                  # fetch (agent-surface slice #4): in-page JS can mutate
+                  # page state (service workers, caches, preflight side
+                  # effects) — DISPATCH-class, not introspection
+                  "fetch"}
 
 
 class Arbiter:
@@ -217,9 +221,13 @@ class FrameStream:
         return out
 
 
+# daemon→shell hop pad over every mirrored shell budget (the layering
+# invariant lives with BridgeConnection.SHELL_BUDGETS_S below)
+HOP_PAD_S = 3.0
+
+
 class BridgeConnection:
     """Lazy per-session connection to <session>/shell.sock."""
-
     def __init__(self, session: str, arbiter: Arbiter, daemon=None) -> None:
         self.session = session
         self.arbiter = arbiter
@@ -285,22 +293,45 @@ class BridgeConnection:
             # too, so a transient bridge loss costs nothing).
             self.daemon._schedule_drain_trigger(self.session, DRAIN_TRIGGER_DELAY_CLOSE)
 
-    # per-verb budgets (seconds) — trusted typing later runs longer, so
-    # timeouts are per-verb, not one-size
-    VERB_TIMEOUTS = {
+    # LAYERING (agent-surface slice, 2026-12-28): each layer must outwait
+    # the layer below, so the layer closest to the failure — the one
+    # holding the structured error message — replies before an outer
+    # budget gives up. The daemon→shell hop therefore pads every
+    # shell-side budget (shell/src/bridge.cjs VERB_TIMEOUT_MS, mirrored
+    # here in seconds) by HOP_PAD: previously the two were EQUAL
+    # (screenshot 20 == 20), the tie let the daemon's bare
+    # asyncio.TimeoutError (str() == "") win the race, discard the
+    # shell's structured "screenshot timed out after 20000ms", and the
+    # agent rendered a generic "request failed".
+    SHELL_BUDGETS_S = {
         "snapshot": 10.0, "content": 10.0, "query": 10.0,
         "fill": 10.0, "click": 10.0, "scroll": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
-        "annotate_next_download": 5.0,
+        "fetch": 30.0,  # page-context fetch — navigate's class (slow origin
+        # servers); mirrors bridge.cjs VERB_TIMEOUT_MS.fetch
         "save_page": 60.0,  # page serialization + resource enumeration —
         # generous on purpose (navigate's 30s class and then some)
-        "new_tab": 10.0, "close_tab": 5.0,
-        "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
-        # wait_for: budget = the caller's --timeout (≤60s, enforced at the
-        # shell) + pad — the in-page deadline must win the race
-        "wait_for": 65.0,
+        "new_tab": 10.0,
     }
+    # verbs the shell answers synchronously (no page round-trip → no
+    # shell-side race): small daemon-side budgets, no pad needed
+    SYNC_SHELL_VERBS_S = {
+        "close_tab": 5.0,
+        "tabs": 5.0, "control": 5.0, "emit-fact": 5.0, "note": 5.0,
+        "annotate_next_download": 5.0,
+    }
+    # per-verb budgets (seconds) for the daemon→shell hop — trusted typing
+    # later runs longer, so timeouts are per-verb, not one-size
+    VERB_TIMEOUTS = {
+        verb: budget + HOP_PAD_S
+        for verb, budget in {**SHELL_BUDGETS_S, **SYNC_SHELL_VERBS_S}.items()
+    }
+    # wait_for is budget-shaped, not fixed: the shell pads the caller's
+    # --timeout (≤60s) by +5s and the in-page deadline must win the race —
+    # handle() overrides per call; this default covers an absent --timeout
+    # (shell default budget 20s + its 5s pad + our 3s hop pad)
+    VERB_TIMEOUTS["wait_for"] = 28.0
 
     def _handle_event(self, frame: dict) -> None:
         """Shell-pushed events: tab lifecycle + control mirror sync."""
@@ -345,7 +376,18 @@ class BridgeConnection:
         self._pending[rid] = fut
         self.writer.write(encode_frame({"type": "req", "id": rid, "verb": verb, "params": params}))
         await self.writer.drain()
-        res = await asyncio.wait_for(fut, timeout)
+        try:
+            res = await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            # a bare asyncio.TimeoutError stringifies to "" — the daemon's
+            # client handler would serialize {"ok": false, "error": ""} and
+            # the agent renders a generic "request failed". Name the verb
+            # and the layer (agent-surface slice, 2026-12-28); a LATE
+            # structured shell reply still lands in _read_loop and is
+            # discarded by design (timeout is not cancellation).
+            raise RuntimeError(
+                f"{verb} timed out on the daemon→shell hop after {timeout}s"
+            ) from None
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "bridge request failed")
         return res.get("result") or {}
@@ -412,6 +454,26 @@ class BridgeDaemon:
 
         if verb == "ping":
             return {"ok": True, "sessions": sorted(self.bridges)}
+        if verb == "sessions":
+            # Live-session discovery (agent-surface slice #2, 2026-12-28):
+            # aggregate the tab rows of every session the daemon holds a
+            # shell bridge for — the router session burned real calls on
+            # guess-and-check (ls of the sessions root). A session whose
+            # shell is unreachable STILL lists, with the error — a
+            # dehydrated/closed session must not vanish silently (the
+            # agent learns the name is known-but-not-open instead of
+            # guessing).
+            out = []
+            for name in sorted(self.bridges):
+                try:
+                    res = await self.bridge_for(name).request("tabs", {})
+                    out.append({"session": name,
+                                "tabs": res.get("tabs", []),
+                                "activeId": res.get("activeId")})
+                except Exception as e:
+                    out.append({"session": name, "tabs": [],
+                                "error": str(e)})
+            return {"sessions": out}
         if verb == "tabs":
             return await self.bridge_for(session).request("tabs", {})
         if verb == "new_tab":
@@ -513,12 +575,17 @@ class BridgeDaemon:
             return await self.bridge_for(session).request(verb, params)
         if verb == "wait_for":
             # Introspection too (issue #4): it only reads, never inputs —
-            # composes with snapshot (click → wait_for → snapshot).
+            # composes with snapshot (click → wait_for → snapshot). The
+            # shell pads the caller's budget by +5s (bridge.cjs
+            # waitForBudgetMs) so the in-page deadline fires first; the
+            # hop pads +3s MORE so the shell's structured {ok:false,
+            # timedOut} always wins the race (layering — see
+            # BridgeConnection.SHELL_BUDGETS_S).
             timeout = BridgeConnection.VERB_TIMEOUTS["wait_for"]
             try:
                 t = float(params.get("timeout"))
                 if t > 0:
-                    timeout = min(t, 60.0) + 5.0
+                    timeout = min(t, 60.0) + 8.0
             except (TypeError, ValueError):
                 pass
             return await self.bridge_for(session).request(verb, params, timeout=timeout)

@@ -18,12 +18,23 @@ from __future__ import annotations
 import json
 import os
 import socket as _socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
 DAEMON_SOCK = ROOT / "daemon.sock"
+
+# Sentinel for an EXPLICIT no-timeout call: `use` with wait=None blocks
+# until the operator's release. None cannot carry that meaning — verbs
+# that omit _timeout also arrive as None, so the two collided inside
+# _call and blocking `use` died at the 10s constructor default while the
+# daemon kept the queued ask (the 2026-11-30 `or`-fix and its ternary
+# rewrite were identical no-ops for None; caught by the agent-surface
+# slice, 2026-12-28).
+BLOCKING = object()
 
 
 class BridgeError(RuntimeError):
@@ -33,20 +44,111 @@ class BridgeError(RuntimeError):
 class BridgeAgent:
     """Agent-side verb surface. Operator verbs are deliberately absent."""
 
+    # LAYERING (agent-surface slice, 2026-12-28): each layer must outwait
+    # the layer below so the structured error from the layer closest to
+    # the failure reaches the caller. Daemon hop budgets
+    # (bridge_daemon.BridgeConnection.VERB_TIMEOUTS — shell budget + 3s)
+    # + 3s here: the agent's socket wait must never fire before the
+    # daemon's contextual hop-timeout message (the live hit: agent
+    # default 10s vs navigate hop 33s — "timed out but landed" while the
+    # page was still loading). Verbs that shape their own budget
+    # (use/wait_for/screenshot/save_page) pass an explicit _timeout and
+    # skip this table; `use` with wait=None passes the BLOCKING sentinel
+    # (no socket timeout at all).
+    VERB_BUDGETS_S = {
+        "tabs": 11.0, "release": 11.0, "close_tab": 11.0,
+        "snapshot": 16.0, "content": 16.0, "query": 16.0,
+        "fill": 16.0, "click": 16.0, "scroll": 16.0, "new_tab": 16.0,
+        "navigate": 36.0,
+        "press_key": 11.0, "set_files": 26.0,
+        "annotate_next_download": 11.0, "fetch": 36.0,
+        # daemon FAN-OUT (per-session tabs hops of 8s each) — no single
+        # hop counterpart; worst case scales with the estate
+        "sessions": 30.0,
+    }
+
     def __init__(self, root: Path | None = None, timeout: float = 10.0) -> None:
         self.sock_path = (root or DAEMON_SOCK)
         self.timeout = timeout
 
-    def _call(self, verb: str, _timeout: float | None = None, **params) -> dict:
-        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        # `_timeout=None` means NO timeout (blocking `use` waits for the
-        # operator's release) — `or` here used to swallow the explicit None
-        # and fall back to the 10s default, killing the call mid-queue
-        # (found live 2026-11-30: the demo `use` died at 10s while the
-        # daemon kept the queued ask).
-        s.settimeout(self.timeout if _timeout is None else _timeout)
+    # ---- daemon ensure (agent-surface slice #5) ----
+
+    DAEMON_SPAWN_WAIT_S = 5.0
+
+    def _ensure_daemon(self, log_path: Path | None = None) -> bool:
+        """Auto-spawn the daemon on first agent call: sock-wait + the
+        venv/PYTHONPATH incantation was the fragilest setup step. Spawns
+        THIS interpreter detached (`sys.executable -m
+        memogarden_sessions.bridge_daemon`, start_new_session so it
+        outlives the agent; inherited env keeps the interpreter/PYTHONPATH
+        pairing), stdout/stderr appended to the state log, then waits for
+        the sock. Returns True when the sock exists."""
+        log = log_path or (Path.home() / ".local" / "state" / "terrarium"
+                           / "bridge-daemon-stdout.log")
         try:
-            s.connect(str(self.sock_path))
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "ab") as out:
+                subprocess.Popen(
+                    [sys.executable, "-m", "memogarden_sessions.bridge_daemon"],
+                    stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        except OSError as e:
+            print(f"bridge_agent: daemon auto-spawn failed: {e}", file=sys.stderr)
+            return False
+        deadline = time.time() + self.DAEMON_SPAWN_WAIT_S
+        while time.time() < deadline:
+            if self.sock_path.exists():
+                return True
+            time.sleep(0.1)
+        return self.sock_path.exists()
+
+    def _connect(self, budget: float | None) -> "_socket.socket":
+        """Connect to daemon.sock; on any connect OSError (absent/REFUSED
+        sock, ENOTDIR, EACCES) auto-spawn the daemon ONCE and retry the
+        connect (the spawned daemon may still be binding). Raises
+        BridgeError with context when still unreachable. budget=None
+        means a BLOCKING socket (settimeout(None) — the BLOCKING
+        sentinel's wait-for-the-operator's-release `use`)."""
+        last_err: Exception | None = None
+        for attempt in (0, 1):
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            s.settimeout(budget)
+            try:
+                s.connect(str(self.sock_path))
+                return s
+            except OSError as e:
+                s.close()
+                last_err = e
+                if attempt == 0 and self._ensure_daemon():
+                    continue
+                break
+        raise BridgeError(
+            f"bridge daemon unreachable at {self.sock_path} "
+            f"(auto-spawn attempted; underlying: {last_err})") from None
+
+    def _call(self, verb: str, _timeout: float | None | object = None, **params) -> dict:
+        # Timeout semantics, three ways (the sentinel disambiguates what
+        # None used to swallow — the 2026-11-30 `or`-fix and its ternary
+        # rewrite were identical no-ops for None, so blocking `use` died
+        # at the 10s constructor default while the daemon kept the queued
+        # ask; agent-surface slice, 2026-12-28):
+        #   _timeout=BLOCKING → settimeout(None): blocks until the daemon
+        #     replies (`use` with wait=None waits for the operator's
+        #     release — the operator ruling: no timeout unless you give
+        #     one);
+        #   _timeout=<number> → honored exactly (verbs that shape their
+        #     own budget: wait_for/screenshot/save_page/use-with-wait);
+        #   _timeout omitted (None) → the layering table above (hop + 3s);
+        #     unknown verbs fall back to the constructor default.
+        if _timeout is BLOCKING:
+            budget = None
+        elif _timeout is not None:
+            budget = _timeout
+        else:
+            budget = self.VERB_BUDGETS_S.get(verb, self.timeout)
+        s = self._connect(budget)
+        try:
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())
             buf = b""
             while b"\n" not in buf:
@@ -62,6 +164,14 @@ class BridgeAgent:
             s.close()
 
     # ---- introspection (ungated, RFC-013 §12.4) ----
+
+    def sessions(self) -> dict:
+        """Live-session discovery (agent-surface slice #2): every session
+        the daemon holds a shell bridge for, each with its tab rows
+        ({session, tabs:[{id,title,url,control,...}], activeId}); a
+        session whose shell is unreachable lists with `error` instead of
+        vanishing. Replaces guess-and-check / ls of the sessions root."""
+        return self._call("sessions")
 
     def tabs(self, session: str) -> dict:
         return self._call("tabs", session=session)
@@ -152,10 +262,12 @@ class BridgeAgent:
         params: dict = {"session": session, "tab": tab, "wait": wait}
         if reason:
             params["reason"] = reason
-        # wait=None → no client timeout at all (block until their release);
+        # wait=None → BLOCKING (the sentinel: settimeout(None) — block
+        # until their release; passing None here would mean "unspecified"
+        # and fall to the layering table, killing the queued ask);
         # wait=0/N → the daemon replies after queueing (or on withdraw),
         # so a small pad over the wait budget suffices
-        timeout = None if wait is None else max(wait, 0) + 30.0
+        timeout = BLOCKING if wait is None else max(wait, 0) + 30.0
         return self._call("use", _timeout=timeout, **params)
 
     def release(self, session: str, tab: int) -> dict:
@@ -270,6 +382,23 @@ class BridgeAgent:
         # arriving after the client gave up would be discarded)
         return self._call("save_page", _timeout=70.0, **params)
 
+    def fetch(self, session: str, tab: int, url: str,
+              max_bytes: int | None = None) -> dict:
+        """Page-context authenticated fetch (agent-surface slice #4): runs
+        in the tab's origin via the same execution mechanism content/query
+        use — the session's cookies ride along, NO navigation happens;
+        CORS applies exactly as the page's own fetch would (a cross-origin
+        read needs the server's allow — read the failure honestly, don't
+        blind-retry). DISPATCH-class: in-page JS can mutate page state
+        (service workers, caches) — refused on operator-held tabs.
+        Returns {status, ok, contentType, body, bytes, total, truncated,
+        url} — body capped (max_bytes, default 100k, hard cap 1M),
+        truncation honest."""
+        params: dict = {"session": session, "tab": tab, "url": url}
+        if max_bytes is not None:
+            params["max_bytes"] = int(max_bytes)
+        return self._call("fetch", **params)
+
     def scroll(self, session: str, tab: int, selector: str | None = None,
                *, top: float | None = None, by: float | None = None) -> dict:
         """Pure-JS scroll on a container (or the page when selector is None).
@@ -312,6 +441,20 @@ def _scan_flags(args: list[str], value_flags: tuple[str, ...],
     return pos, fl
 
 
+def _tabs_compact_lines(res: dict) -> list[str]:
+    """`tabs --compact` renderer (agent-surface slice): id/control/title/url
+    TSV — one row per tab, glanceable on a phone, still paste-able."""
+    lines = []
+    for row in res.get("tabs", []):
+        lines.append("\t".join([
+            str(row.get("id")),
+            str(row.get("control", "open")),
+            str(row.get("title", "") or ""),
+            str(row.get("url") or ""),
+        ]))
+    return lines
+
+
 def _usage(err: str | None = None) -> None:
     """Usage text. With `err`: stderr + exit 1; without: stdout (help).
     Bare invocation is an ERROR — it used to fall through to `tabs`
@@ -319,10 +462,18 @@ def _usage(err: str | None = None) -> None:
     text = (
         "usage: bridge_agent <verb> [session] [args...]\n"
         "\n"
-        "  tabs <session>                          list tabs + control state (run first)\n"
+        "  sessions                                list live sessions + their tabs\n"
+        "                                          (daemon-known; unreachable shells\n"
+        "                                          list with an error, not silently)\n"
+        "  tabs <session> [--compact]              list tabs + control state (run first);\n"
+        "                                          --compact prints id/control/title/url TSV\n"
         "  use <session> <tab> [reason]            exclusive use; CLI form queues without blocking\n"
         "  release <session> <tab>                 let go / withdraw a queued ask\n"
-        "  new_tab [session] [url] [reason]        new tab, born agent-held\n"
+        "  new_tab [session] [--url U] [--reason R]\n"
+        "                                          new tab, born agent-held ([url] [reason]\n"
+        "                                          positionals still work — the flags are\n"
+        "                                          strict-scanned aliases: a stray --verb\n"
+        "                                          errors instead of opening a search)\n"
         "  close_tab <session> <tab>               close a tab YOU hold (new_tab's tidy-up half)\n"
         "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
         "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
@@ -344,6 +495,10 @@ def _usage(err: str | None = None) -> None:
         "                                   [--name N] [--annotation JSON]  capture the\n"
         "                                   page into downloads/ (drains as File facts)\n"
         "  scroll <session> <tab> [sel] [--top N | --by N]  pure-JS container/page scroll\n"
+        "  fetch <session> <tab> <url> [--max-bytes N]  page-context authenticated\n"
+        "                                   fetch (cookies ride along; CORS applies;\n"
+        "                                   DISPATCH-class — refused on operator-held;\n"
+        "                                   returns {status, body} capped + truncated)\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
         "(blocking use with wait=None, exceptions instead of exit codes).\n"
@@ -374,8 +529,16 @@ if __name__ == "__main__":
     args = argv[1:]
     session = args[0] if args else "default"
     try:
-        if verb == "tabs":
-            print(json.dumps(a.tabs(session), indent=2))
+        if verb == "sessions":
+            print(json.dumps(a.sessions(), indent=2))
+        elif verb == "tabs":
+            pos, fl = _scan_flags(args, (), ("--compact",))
+            res = a.tabs(pos[0] if pos else "default")
+            if "--compact" in fl:
+                for line in _tabs_compact_lines(res):
+                    print(line)
+            else:
+                print(json.dumps(res, indent=2))
         elif verb == "use":
             # use <session> <tab> [reason] — CLI form queues WITHOUT blocking
             # (wait=0): the import surface is the complete one (default there
@@ -385,9 +548,22 @@ if __name__ == "__main__":
         elif verb == "release":
             print(json.dumps(a.release(session, int(args[1]))))
         elif verb == "new_tab":
-            # new_tab [session] [url] [reason]
-            print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
-                                       args[2] if len(args) > 2 else None)))
+            # new_tab [session] [url] [reason] — --url/--reason are strict-
+            # scanned value-flag aliases for the positionals: `new_tab default
+            # --url X` opens X (the old bypass fed the literal "--url" to the
+            # omnibox and DuckDuckGo searched it), and a stray --flag errors
+            # loudly instead of silently changing meaning.
+            pos, fl = _scan_flags(args, ("--url", "--reason"))
+            if len(pos) > 3:
+                _usage("new_tab: too many arguments (expected [session] [url] [reason])")
+            if "--url" in fl and len(pos) > 1:
+                _usage("new_tab: url given twice (positional and --url)")
+            if "--reason" in fl and len(pos) > 2:
+                _usage("new_tab: reason given twice (positional and --reason)")
+            ntab_session = pos[0] if pos else "default"
+            ntab_url = fl.get("--url", pos[1] if len(pos) > 1 else None)
+            ntab_reason = fl.get("--reason", pos[2] if len(pos) > 2 else None)
+            print(json.dumps(a.new_tab(ntab_session, ntab_url, ntab_reason)))
         elif verb == "close_tab":
             print(json.dumps(a.close_tab(session, int(args[1]))))
         elif verb == "snapshot":
@@ -497,9 +673,22 @@ if __name__ == "__main__":
             top = float(fl["--top"]) if "--top" in fl else None
             by = float(fl["--by"]) if "--by" in fl else None
             print(json.dumps(a.scroll(pos[0], int(pos[1]), sel, top=top, by=by)))
+        elif verb == "fetch":
+            # fetch <session> <tab> <url> [--max-bytes N]
+            pos, fl = _scan_flags(args, ("--max-bytes",))
+            if len(pos) < 3:
+                _usage("fetch: missing arguments (need session, tab, url)")
+            mb = int(fl["--max-bytes"]) if "--max-bytes" in fl else None
+            print(json.dumps(a.fetch(pos[0], int(pos[1]), pos[2], max_bytes=mb)))
         else:
             _usage("unknown verb: " + str(verb))
     except IndexError:
         _usage(f"{verb}: missing arguments")
     except ValueError as exc:
         _usage(f"{verb}: bad argument ({exc})")
+    except BridgeError as exc:
+        # one line, no traceback (agent-surface slice): the daemon's error
+        # message IS the content — a stack of agent frames is noise on a
+        # CLI surface agents read
+        print(f"bridge_agent: {exc}", file=sys.stderr)
+        sys.exit(1)

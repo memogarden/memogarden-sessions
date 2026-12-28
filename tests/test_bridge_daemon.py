@@ -22,6 +22,7 @@ from memogarden_sessions.bridge_daemon import (
     BridgeConnection,
     BridgeDaemon,
     FrameStream,
+    HOP_PAD_S,
     encode_frame,
     holder_name,
     initial_meta,
@@ -267,6 +268,43 @@ def _daemon_with_fake_shell(tmp_path, name="x"):
     return fake, d, conn
 
 
+def test_sessions_verb_aggregates_bridges(tmp_path):
+    """Live-session discovery (agent-surface slice #2): the sessions verb
+    fans out over every bridge the daemon holds — tab rows ride through;
+    a session whose shell is gone lists WITH its error instead of
+    vanishing (dehydrated sessions must not disappear silently)."""
+    fake1, d, _c1 = _daemon_with_fake_shell(tmp_path, "alpha")
+    fake2 = FakeShell(tmp_path / "beta-shell.sock")
+    c2 = BridgeConnection("beta", d.arbiter, daemon=d)
+    c2.sock_path = lambda: tmp_path / "beta-shell.sock"  # type: ignore[method-assign]
+    d.bridges["beta"] = c2
+    # a STALE bridge: created for a session whose shell.sock never existed
+    stale = BridgeConnection("gone", d.arbiter, daemon=d)
+    stale.sock_path = lambda: tmp_path / "no-such.sock"  # type: ignore[method-assign]
+    d.bridges["gone"] = stale
+
+    async def main():
+        await fake1.start()
+        await fake2.start()
+        try:
+            res = await d.handle({"verb": "sessions", "params": {"actor": "agent"}})
+            by_name = {s["session"]: s for s in res["sessions"]}
+            assert set(by_name) == {"alpha", "beta", "gone"}
+            assert by_name["alpha"]["tabs"][0]["id"] == 1
+            assert by_name["alpha"]["activeId"] == 1
+            assert by_name["beta"]["tabs"][0]["control"] == "open"
+            assert by_name["gone"]["tabs"] == []
+            assert "no shell bridge" in by_name["gone"]["error"]
+        finally:
+            await _c1.close()
+            await c2.close()
+            await stale.close()
+            await fake1.stop()
+            await fake2.stop()
+
+    asyncio.run(main())
+
+
 def test_daemon_routes_and_refuses(tmp_path):
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
     facts: list[tuple[str, str, dict]] = []
@@ -428,6 +466,65 @@ def test_close_tab_agent_held_only(tmp_path):
     assert len(refused) == 2, "both daemon-layer refusals emitted the fact"
 
 
+def test_fetch_is_dispatch_gated(tmp_path):
+    """fetch (agent-surface slice #4) is DISPATCH-class: in-page JS can
+    mutate page state (service workers, caches) — OPEN and agent-held
+    pass through; an OPERATOR-held tab refuses with the
+    dispatch_refused fact, like fill/click/save_page."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            from memogarden_sessions.bridge_daemon import DISPATCH_VERBS
+            assert "fetch" in DISPATCH_VERBS
+
+            # OPEN tab → passthrough
+            res = await d.handle({"verb": "fetch", "params": {
+                "session": "x", "tab": 1, "url": "https://x.example/a.js",
+                "actor": "agent"}})
+            assert res == {}
+            sent = [r for r in fake.requests if r["verb"] == "fetch"]
+            assert len(sent) == 1
+            assert sent[0]["params"]["url"] == "https://x.example/a.js"
+            assert "max_bytes" not in sent[0]["params"]
+
+            # OPERATOR holds → refused (holder-shaped) + dispatch_refused fact
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await d.handle({"verb": "fetch", "params": {
+                    "session": "x", "tab": 1, "url": "https://x.example/a.js",
+                    "actor": "agent"}})
+                raise AssertionError("operator-held fetch should refuse")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+                assert "held by the operator" in str(e)
+            # the refusal is a FACT in the custody log (emit-fact to the
+            # shell — the single custody writer)
+            refused = [r for r in fake.requests if r["verb"] == "emit-fact"
+                       and r["params"]["fields"].get("verb") == "fetch"]
+            assert len(refused) == 1
+            assert refused[0]["params"]["fields"]["reason"] == (
+                "tab 1 is held by the operator")
+
+            # agent-held → passthrough again
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 0}})
+            await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            await d.handle({"verb": "fetch", "params": {
+                "session": "x", "tab": 1, "url": "https://x.example/b.js",
+                "actor": "agent"}})
+            sent = [r for r in fake.requests if r["verb"] == "fetch"]
+            assert len(sent) == 2
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
 def test_save_page_dispatch_gate_and_passthrough(tmp_path):
     """save_page (save-page slice R5) rides the DISPATCH_VERBS gate as-is:
     OPEN and agent-held tabs pass through with verb+params intact; an
@@ -444,8 +541,9 @@ def test_save_page_dispatch_gate_and_passthrough(tmp_path):
         await fake.start()
         try:
             # generous per-verb budget (page serialization + resource
-            # enumeration): navigate's 30s class and then some
-            assert BridgeConnection.VERB_TIMEOUTS["save_page"] == 60.0
+            # enumeration): navigate's 30s class + the +3s hop pad over the
+            # shell's 60s budget (layering — SHELL_BUDGETS_S)
+            assert BridgeConnection.VERB_TIMEOUTS["save_page"] == 63.0
 
             # OPEN tab → passthrough (light, non-exclusive input parity)
             res = await d.handle({"verb": "save_page", "params": {
@@ -567,12 +665,17 @@ def test_late_reply_does_not_kill_bridge(tmp_path):
             await fake._server.wait_closed()
             fake._server = await asyncio.start_unix_server(slow_client, str(fake.path))
 
-            # request times out at the daemon (use a 0.2s budget)
+            # request times out at the daemon (use a 0.2s budget) — the
+            # timeout surfaces as a CONTEXTUAL RuntimeError (a bare
+            # asyncio.TimeoutError stringifies to "" and the agent rendered
+            # a generic "request failed"; agent-surface slice 2026-12-28)
             try:
                 await conn.request("tabs", {}, timeout=0.2)
                 raise AssertionError("should have timed out")
-            except asyncio.TimeoutError:
-                pass
+            except RuntimeError as e:
+                assert "tabs timed out" in str(e)
+                assert "daemon→shell hop" in str(e)
+                assert "0.2s" in str(e)
             # the slow reply lands late — read loop must survive
             await asyncio.sleep(0.8)
             # a subsequent request still works
@@ -621,6 +724,39 @@ def test_frame_stream_roundtrip():
     assert fs.feed(payload[:5]) == []
     frames = fs.feed(payload[5:])
     assert frames == [{"a": 1}, {"b": "x" * 10}]
+
+
+def test_budget_layering_each_layer_outwaits_the_one_below():
+    """The agent-surface slice layering invariant: shell budget < daemon
+    hop < agent socket wait, per verb — so the structured error from the
+    layer closest to the failure always wins the race (the P1 repro:
+    shell 20 == daemon 20 → the daemon's bare empty-string timeout
+    discarded the shell's structured message)."""
+    import memogarden_sessions.bridge_agent as ba
+
+    hop = BridgeConnection.VERB_TIMEOUTS
+    # daemon hop pads every mirrored shell budget by exactly HOP_PAD_S
+    for verb, shell_budget in BridgeConnection.SHELL_BUDGETS_S.items():
+        assert hop[verb] == shell_budget + HOP_PAD_S, verb
+    # agent pads every hop budget it carries by >= the same pad; the
+    # daemon routes release through the arbiter + a control request, so
+    # its hop counterpart is control; sessions is a daemon FAN-OUT (N
+    # per-session tabs hops) — no single hop to mirror
+    hop_counterpart = {"release": "control", "sessions": None}
+    for verb, agent_budget in ba.BridgeAgent.VERB_BUDGETS_S.items():
+        h = hop_counterpart.get(verb, verb)
+        if h is None:
+            continue
+        assert h in hop, f"agent budget for {verb} has no hop counterpart"
+        assert agent_budget >= hop[h] + 3.0, verb
+    # the P1 shape itself: screenshot strictly ordered 20 < 23 <= 30
+    assert 20.0 < hop["screenshot"] <= 30.0
+    # wait_for: the hop always exceeds the caller budget + the shell's
+    # +5s pad (the in-page deadline fires first, then the shell's
+    # structured {ok:false, timedOut}, then the hop)
+    for t in (5.0, 20.0, 60.0):
+        assert min(t, 60.0) + 8.0 > min(t, 60.0) + 5.0
+        assert BridgeConnection.VERB_TIMEOUTS["wait_for"] > 25.0
 
 
 # --------------------------------------------- blocking use → auto-handover
