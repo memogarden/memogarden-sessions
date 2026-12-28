@@ -108,6 +108,7 @@ surface is the complete one).
 | `save_page` | session tab [--mode mhtml\|html\|html+assets] [--name N] [--annotation '<json>'] | dispatch | capture the WHOLE page into the downloads/ custody stream (drains as File facts). Modes: `mhtml` (default, single file) / `html` / `html+assets` (main + resources). `--annotation` rides the verb DIRECTLY — it does NOT consume annotate_next_download's slot (savePage never fires will-download). ~60s budget (the client waits 70s). Result {ok, mode, filename, filenames, resources}. NO actor param — the actor resolves from tab control state at capture time. Large media pages can be hundreds of MB — check disk budget first. Result also carries size/total_size/duration_ms/path (size = main file bytes; total_size = main + all resources; duration_ms = the awaited savePage call; path = absolute staging path of the main file) — budget disk from the return, not listings |
 | `fetch` | session tab url [--max-bytes N] | dispatch | page-context authenticated fetch from the tab (cookies apply); CORS applies cross-origin; returns {status, ok, contentType, body, bytes, total, truncated}; default cap 100k, hard cap 1M |
 | `screenshot` | session tab [--out F] [--clip x,y,w,h] | no | tab → PNG file. Default lands in the session's `screenshots/` dir — **a custody stream**: it drains as Attachment facts like downloads, so a login-QR capture becomes trajectory. `--out` = absolute override; `--clip` = viewport-relative CSS pixels. Multimodal agents can Read the returned `path` directly. Debugger-free (no DevTools conflict). Captures the session's ACTIVE tab — an inactive tab of a shown window is a detached view with no capture surface and fails fast with `no capture surface` (a `--background` boot's active tab captures fine) |
+| `drain_status` | [session] | no | daemon-local capture/drain truth: per session, `staged` filenames (a file listed = its File fact NOT yet committed; a vanishing file = committed; `.part` = capture-in-flight), `dirs` (which custody dirs exist), `pending_drain_timer` (debounce armed), `last_trigger` {ts, outcome: triggered\|conflict\|error\|skipped, run_id?} — the last 64 attempts. Repeated 409s (`conflict`) = a run is already active — normal batch behavior, not a wedge; the authoritative post-drain run state is the api provider-runs surface (pollable via the memogarden CLI once it exposes it) |
 
 - Refusals (`dispatch_refused`, `transition_refused`) are facts with
   reasons — read them; don't blind-retry.
@@ -274,6 +275,15 @@ capture (ack-delete = the File fact committed) — copy files out
 immediately; recovery if you missed the window = AttachmentStore via
 the File fact sha. Verify by counting `download_captured` events in
 events.jsonl, never staging dir listings (files vanish mid-run).
+
+**Capture/drain status** (`drain_status`): staged files are the
+fact-minted confirmation channel — a file listed = not yet committed; a
+vanishing file = its File fact committed (presence is the pending-queue
+truth; completed-capture TALLIES still come from `download_captured`
+events, per the recipe above). 409 bursts = a run is active
+(authoritative run state: the api provider-runs surface, pollable via
+the memogarden CLI once it exposes it — until then treat repeated 409s
++ staged churn as normal batch behavior, not a wedge).
 
 ## Known limitations (tell the operator, don't hide them)
 

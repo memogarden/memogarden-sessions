@@ -578,3 +578,60 @@ def test_unspecified_verb_uses_its_budget_table(tmp_path):
         assert 1.0 <= elapsed < 3.0, f"timed out at the table budget ({elapsed:.1f}s)"
     finally:
         BridgeAgent.VERB_BUDGETS_S["tabs"] = old
+
+
+# ---- drain_status (slice 4): daemon-local capture/drain truth. The
+# usage-error cases exit BEFORE any daemon connection; the wire case runs
+# against a fake daemon.sock (the new_tab/fetch test pattern).
+
+def test_drain_status_budget_pinned():
+    """~10s local-call budget (the tabs class) — daemon-local verb, no
+    shell hop to outwait."""
+    from memogarden_sessions.bridge_agent import BridgeAgent
+    assert BridgeAgent.VERB_BUDGETS_S.get("drain_status") == 11.0
+
+
+def test_drain_status_rides_the_daemon_and_prints_json(tmp_path):
+    """No session arg: the verb rides with NO session key (the daemon
+    answers for everything — no implicit 'default'); an explicit session
+    rides as params.session; the daemon response prints as JSON."""
+    import json as _json
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    payload = {
+        "daemon": {"pid": 4242, "started_at": "2026-12-29T00:00:00Z",
+                   "root": "/tmp/root"},
+        "sessions": {"dbs": {"staged": ["a.pdf"], "dirs": ["downloads"],
+                             "pending_drain_timer": False,
+                             "last_trigger": None}},
+    }
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": payload})
+    cli = _cli_with_root(root)
+
+    r = cli("drain_status")
+    assert r.returncode == 0, r.stderr
+    assert requests[0]["verb"] == "drain_status"
+    assert requests[0]["params"]["actor"] == "agent"
+    assert "session" not in requests[0]["params"]
+    assert _json.loads(r.stdout) == payload
+
+    r2 = cli("drain_status", "dbs")
+    assert r2.returncode == 0, r2.stderr
+    assert requests[1]["params"]["session"] == "dbs"
+    assert _json.loads(r2.stdout) == payload
+
+
+def test_drain_status_usage_guards():
+    """Strict CLI: a stray --flag is an unknown-flag usage error, two
+    positionals are too many — both exit before any daemon connection."""
+    r = run_cli("drain_status", "--frob")
+    assert r.returncode == 1
+    assert "unknown flag: --frob" in r.stderr
+    assert "Traceback" not in r.stderr
+
+    r2 = run_cli("drain_status", "a", "b")
+    assert r2.returncode == 1
+    assert "too many arguments" in r2.stderr
+    assert "Traceback" not in r2.stderr

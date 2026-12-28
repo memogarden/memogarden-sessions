@@ -65,6 +65,9 @@ class BridgeAgent:
         # daemon FAN-OUT (per-session tabs hops of 8s each) — no single
         # hop counterpart; worst case scales with the estate
         "sessions": 30.0,
+        # daemon-local (no shell hop): memory + a ROOT staged-files scan —
+        # tabs-class budget is generous already (slice 4)
+        "drain_status": 11.0,
     }
 
     def __init__(self, root: Path | None = None, timeout: float = 10.0) -> None:
@@ -172,6 +175,23 @@ class BridgeAgent:
         session whose shell is unreachable lists with `error` instead of
         vanishing. Replaces guess-and-check / ls of the sessions root."""
         return self._call("sessions")
+
+    def drain_status(self, session: str | None = None) -> dict:
+        """Daemon-local capture/drain truth (slice 4, FG-4/FG-5):
+        {daemon: {pid, started_at, root}, sessions: {<name>: {staged,
+        dirs, pending_drain_timer, last_trigger}}} — `staged` filenames
+        are the fact-minted confirmation channel (a file listed = its
+        File fact NOT yet committed; a vanishing file = committed;
+        .part = capture-in-flight); `last_trigger` carries the most
+        recent attempt outcome (triggered | conflict | error | skipped,
+        last 64). 409 bursts = a run is already active — normal batch
+        behavior, not a wedge. Post-drain run state is the api's
+        (GET /providers/<name>/runs — authoritative there). `session`
+        narrows to one session; default = everything the daemon knows."""
+        params: dict = {}
+        if session:
+            params["session"] = session
+        return self._call("drain_status", **params)
 
     def tabs(self, session: str) -> dict:
         return self._call("tabs", session=session)
@@ -499,6 +519,10 @@ def _usage(err: str | None = None) -> None:
         "                                   fetch (cookies ride along; CORS applies;\n"
         "                                   DISPATCH-class — refused on operator-held;\n"
         "                                   returns {status, body} capped + truncated)\n"
+        "  drain_status [session]                  capture/drain truth (daemon-local):\n"
+        "                                   staged filenames (a vanishing file = its\n"
+        "                                   File fact committed), pending drain\n"
+        "                                   timers, last trigger outcome (last 64)\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
         "(blocking use with wait=None, exceptions instead of exit codes).\n"
@@ -531,6 +555,15 @@ if __name__ == "__main__":
     try:
         if verb == "sessions":
             print(json.dumps(a.sessions(), indent=2))
+        elif verb == "drain_status":
+            # drain_status [session] — session OPTIONAL (default: all the
+            # daemon knows); unlike tabs-class verbs there is no implicit
+            # "default" session. _scan_flags keeps the CLI strict (a stray
+            # --flag is a usage error, not a session name).
+            pos, _fl = _scan_flags(args, ())
+            if len(pos) > 1:
+                _usage("drain_status: too many arguments (expected [session])")
+            print(json.dumps(a.drain_status(pos[0] if pos else None), indent=2))
         elif verb == "tabs":
             pos, fl = _scan_flags(args, (), ("--compact",))
             res = a.tabs(pos[0] if pos else "default")

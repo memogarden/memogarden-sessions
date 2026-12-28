@@ -799,8 +799,10 @@ def test_budget_layering_each_layer_outwaits_the_one_below():
     # agent pads every hop budget it carries by >= the same pad; the
     # daemon routes release through the arbiter + a control request, so
     # its hop counterpart is control; sessions is a daemon FAN-OUT (N
-    # per-session tabs hops) — no single hop to mirror
-    hop_counterpart = {"release": "control", "sessions": None}
+    # per-session tabs hops) — no single hop to mirror; drain_status is
+    # daemon-local introspection (slice 4) — no shell hop at all
+    hop_counterpart = {"release": "control", "sessions": None,
+                       "drain_status": None}
     for verb, agent_budget in ba.BridgeAgent.VERB_BUDGETS_S.items():
         h = hop_counterpart.get(verb, verb)
         if h is None:
@@ -1067,6 +1069,156 @@ def test_bridge_loss_schedules_close_drain_trigger(tmp_path, monkeypatch):
         await fake.stop()
 
     asyncio.run(main())
+
+
+# ------------------------------------------------- drain_status (slice 4)
+
+def test_drain_status_class_and_events_bounded():
+    """Class pins: drain_status is daemon-local introspection — never a
+    shell-passthrough DISPATCH verb — and _drain_events is the spec's
+    bounded last-64 window with a startup stamp for the daemon block."""
+    import memogarden_sessions.bridge_daemon as bd
+    assert "drain_status" not in bd.DISPATCH_VERBS
+    d = BridgeDaemon()
+    assert d._drain_events.maxlen == 64
+    assert d.started_at
+
+
+def test_drain_status_lists_staged_files_and_daemon_block(tmp_path, monkeypatch):
+    """The fact-minted confirmation channel: a fake root's staged
+    downloads/ + screenshots/ filenames list sorted (.part included); the
+    daemon block carries pid/started_at/root; a session with nothing
+    staged never appears uninvited."""
+    import os as _os
+    import memogarden_sessions.bridge_daemon as bd
+    root = tmp_path / "root"
+    sess = root / "dbs"
+    (sess / "downloads").mkdir(parents=True)
+    (sess / "screenshots").mkdir()
+    (sess / "downloads" / "statement.pdf").write_bytes(b"%PDF")
+    (sess / "downloads" / "stmt.pdf.part").write_bytes(b"")
+    (sess / "screenshots" / "qr.png").write_bytes(b"\x89PNG")
+    (root / "empty-session").mkdir()  # a dir without staged files stays out
+    monkeypatch.setattr(bd, "ROOT", root)
+    d = BridgeDaemon()
+    res = asyncio.run(d.handle({"verb": "drain_status", "params": {}}))
+    assert res["daemon"]["pid"] == _os.getpid()
+    assert res["daemon"]["root"] == str(root)
+    assert res["daemon"]["started_at"] == d.started_at
+    assert set(res["sessions"]) == {"dbs"}
+    row = res["sessions"]["dbs"]
+    assert row["staged"] == ["qr.png", "statement.pdf", "stmt.pdf.part"]
+    assert row["dirs"] == ["downloads", "screenshots"]
+    assert row["pending_drain_timer"] is False
+    assert row["last_trigger"] is None
+
+
+def test_drain_status_pending_timer_flag_flips(tmp_path, monkeypatch):
+    """pending_drain_timer mirrors _drain_timers: armed by the debounced
+    schedule (the session enters the map — no root dir needed), cleared
+    when the timer is gone."""
+    import memogarden_sessions.bridge_daemon as bd
+    monkeypatch.setattr(bd, "ROOT", tmp_path / "root")
+    d = BridgeDaemon()
+
+    async def main():
+        res0 = await d.handle({"verb": "drain_status", "params": {}})
+        assert res0["sessions"] == {}
+        d._schedule_drain_trigger("x", 60.0)
+        res1 = await d.handle({"verb": "drain_status", "params": {}})
+        assert res1["sessions"]["x"]["pending_drain_timer"] is True
+        assert res1["sessions"]["x"]["staged"] == []
+        handle = d._drain_timers.pop("x")  # real-flow removal is _fire's pop
+        handle.cancel()
+        # with the timer gone the session vanishes from the default (all)
+        # listing — the False flip is asked for EXPLICITLY
+        res2 = await d.handle({"verb": "drain_status",
+                               "params": {"session": "x"}})
+        assert res2["sessions"]["x"]["pending_drain_timer"] is False
+
+    asyncio.run(main())
+
+
+def test_drain_events_appended_per_trigger_outcome(tmp_path, monkeypatch):
+    """Every fired trigger lands in _drain_events — the burst
+    explainability contract: triggered (with run_id), conflict (409
+    storm), error, skipped (nothing staged), and an exception (INV-4:
+    swallowed, recorded as error, never raised)."""
+    import memogarden_sessions.bridge_daemon as bd
+    monkeypatch.setattr(bd, "ROOT", tmp_path / "root")
+    d = BridgeDaemon()
+    results = {
+        "ok": {"ok": True, "run_id": "r-7", "status": "queued"},
+        "conf": {"ok": False, "conflict": True,
+                 "error": "HTTP Error 409: CONFLICT"},
+        "err": {"ok": False, "error": "boom"},
+        "none": None,
+    }
+
+    async def fake_trigger(root, names):
+        if fake_trigger.case == "raise":
+            raise ConnectionError("core down")
+        return results[fake_trigger.case]
+
+    fake_trigger.case = "ok"
+    monkeypatch.setattr(bd, "maybe_trigger_after_close", fake_trigger)
+
+    async def main():
+        fake_trigger.case = "ok"
+        await d._drain_trigger("x")
+        fake_trigger.case = "conf"
+        await d._drain_trigger("x")
+        fake_trigger.case = "err"
+        await d._drain_trigger("x")
+        fake_trigger.case = "none"
+        await d._drain_trigger("x")
+        fake_trigger.case = "raise"
+        await d._drain_trigger("x")  # must not propagate
+
+    asyncio.run(main())
+    evs = list(d._drain_events)
+    assert [e["outcome"] for e in evs] == \
+        ["triggered", "conflict", "error", "skipped", "error"]
+    assert evs[0]["session"] == "x" and evs[0]["ts"] and evs[0]["run_id"] == "r-7"
+    assert "run_id" not in evs[1] and evs[1]["error"] == "HTTP Error 409: CONFLICT"
+    assert evs[3].get("error") is None and "run_id" not in evs[3]
+    assert "core down" in evs[4]["error"]
+
+
+def test_drain_status_last_trigger_surfaces_recent_outcome(tmp_path, monkeypatch):
+    """last_trigger is the MOST RECENT _drain_events row for the session:
+    run_id on a triggered outcome, error text on the failure ones."""
+    import memogarden_sessions.bridge_daemon as bd
+    monkeypatch.setattr(bd, "ROOT", tmp_path / "root")
+    d = BridgeDaemon()
+    d._drain_events.append({"ts": "t1", "session": "x", "outcome": "triggered",
+                            "run_id": "r-1"})
+    d._drain_events.append({"ts": "t2", "session": "y", "outcome": "skipped"})
+    d._drain_events.append({"ts": "t3", "session": "x", "outcome": "conflict",
+                            "error": "HTTP Error 409: CONFLICT"})
+    res = asyncio.run(d.handle({"verb": "drain_status", "params": {}}))
+    assert res["sessions"]["x"]["last_trigger"] == {
+        "ts": "t3", "outcome": "conflict", "error": "HTTP Error 409: CONFLICT"}
+    assert res["sessions"]["y"]["last_trigger"] == {"ts": "t2",
+                                                    "outcome": "skipped"}
+
+
+def test_drain_status_requested_session_always_answers(tmp_path, monkeypatch):
+    """An asked-for session answers even with nothing staged, no timer,
+    no events — empty truth, not a silent miss."""
+    import memogarden_sessions.bridge_daemon as bd
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(bd, "ROOT", root)
+    d = BridgeDaemon()
+    res = asyncio.run(d.handle({"verb": "drain_status",
+                                "params": {"session": "ghost"}}))
+    assert set(res["sessions"]) == {"ghost"}
+    row = res["sessions"]["ghost"]
+    assert row["staged"] == []
+    assert row["dirs"] == []
+    assert row["pending_drain_timer"] is False
+    assert row["last_trigger"] is None
 
 
 # ------------------------------------------------- stale legacy log rename
