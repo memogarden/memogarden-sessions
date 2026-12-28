@@ -23,9 +23,12 @@ verb set.
   `~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_daemon`.
   The agent surface needs the same pairing:
   `PYTHONPATH=<this-checkout> ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_agent <verb> …`.
-  Restart-cheap: it owns no browser handles, so restarting it never
-  disturbs open sessions. NOTE: it must be restarted after any daemon-side
-  code change (a stale daemon split-brains control state).
+  The daemon **auto-starts on the first agent call** when the sock is
+  absent/unreachable (detached, same interpreter/env; auto-spawn failure
+  surfaces as a one-line `bridge daemon unreachable` error) — but it
+  must still be RESTARTED after any daemon-side code change (a stale
+  daemon split-brains control state). Restart-cheap: it owns no browser
+  handles, so restarting it never disturbs open sessions.
 - **A session open**: `terrarium open <name>` (or the operator's live
   window). Each open session exposes `shell.sock` in its directory.
 - **Roots**: sessions live under `~/.local/share/memogarden/sessions/`
@@ -82,6 +85,7 @@ surface is the complete one).
 
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
+| `sessions` | — | no | list live sessions with tab titles/urls/control — the discovery verb; run it before guessing session names (daemon-known sessions; a session whose shell is unreachable lists with an error, not silently) |
 | `tabs` | session | no | list tabs (id, `control`: open/operator/agent, `useQueued`, url). **Always run first** — ids renumber across session restarts |
 | `use` | session tab [reason] [wait] | — | exclusive use: open → yours now (operator pinged); operator-held → **queues and BLOCKS until their release** (default `wait=None` = no timeout; `wait=N` withdraws after N s; `wait=0` queue-and-return). Overtaken by their take-over or tab close → error; re-`use` to re-queue |
 | `release` | session tab | — | let go → open. While only queued: withdraws your ask |
@@ -96,7 +100,8 @@ surface is the complete one).
 | `navigate` | session tab url | dispatch | in-place navigation — control persists. Url as in `new_tab`: absolute paths (`/x`, `~/x`) resolve to `file://`. Refs die; re-snapshot after |
 | `press_key` | session tab key [modifiers] [target] | dispatch | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
 | `set_files` | session tab paths [target] [index] | dispatch | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
-| `screenshot` | session tab [--out F] [--clip x,y,w,h] | no | tab → PNG file. Default lands in the session's `screenshots/` dir — **a custody stream**: it drains as Attachment facts like downloads, so a login-QR capture becomes trajectory. `--out` = absolute override; `--clip` = viewport-relative CSS pixels. Multimodal agents can Read the returned `path` directly. Fails honestly if DevTools is open on the tab (debugger conflict — same as `set_files`) |
+| `fetch` | session tab url [--max-bytes N] | dispatch | page-context authenticated fetch from the tab (cookies apply); CORS applies cross-origin; returns {status, ok, contentType, body, bytes, total, truncated}; default cap 100k, hard cap 1M |
+| `screenshot` | session tab [--out F] [--clip x,y,w,h] | no | tab → PNG file. Default lands in the session's `screenshots/` dir — **a custody stream**: it drains as Attachment facts like downloads, so a login-QR capture becomes trajectory. `--out` = absolute override; `--clip` = viewport-relative CSS pixels. Multimodal agents can Read the returned `path` directly. Debugger-free (no DevTools conflict). Captures the session's ACTIVE tab — an inactive tab of a shown window is a detached view with no capture surface and fails fast with `no capture surface` (a `--background` boot's active tab captures fine) |
 
 - Refusals (`dispatch_refused`, `transition_refused`) are facts with
   reasons — read them; don't blind-retry.
@@ -176,7 +181,8 @@ system tray, menu → Show; a hidden window has no taskbar entry, so the
 tray is the only presence signal and the one-click reveal.
 
 **Works unmapped**: `snapshot`, `content`, `query`, `wait_for`,
-`screenshot`, synthetic clicks/fills/press_key (pure JS — no compositor
+`screenshot` (on builds with the capturePage fix — see known
+limitations), synthetic clicks/fills/press_key (pure JS — no compositor
 involvement). `allow-pre-commit-input` (0.1.0-15) keeps input flowing
 past Chromium's paint holding.
 
@@ -221,9 +227,13 @@ publish click. Never trust a single post-fill snapshot on such pages.
    queue for its return.
 4. **Privacy**: never read authenticated page content without the
    operator's ask (standing rule — page text goes into the transcript).
-5. **Timeouts** ~10s per verb (navigate 30s). A timed-out action may
-   still have landed in the page — verify via `snapshot`/`content`; don't
-   blind-retry.
+5. **Timeouts are layered** (each layer outwaits the one below — the
+   agent's socket wait exceeds the daemon→shell hop, which exceeds the
+   shell's per-verb budget, so the structured message from the layer
+   closest to the failure reaches you): per-verb, ~11s tabs-class,
+   ~16s snapshot-class, navigate/fetch ~36s, screenshot ~30s. A
+   timed-out action may still have landed in the page — verify via
+   `snapshot`/`content`; don't blind-retry.
 6. **Downloads and visits are facts too**: your clicks capture custody
    artifacts the same as the operator's. You are building someone's memory
    — act like it.
@@ -249,7 +259,19 @@ publish click. Never trust a single post-fill snapshot on such pages.
   `char` event) — keydown-dependent widgets need special keys or a
   click-first compose; `set_files`' change events DO fire natively.
 - **set_files needs the debugger**: fails honestly if DevTools is open on
-  the same tab (one CDP client at a time).
+  the same tab (one CDP client at a time). `screenshot` is debugger-free
+  (capturePage) and has no such conflict.
+- **Background `screenshot` needs the capturePage shell build**: the
+  old CDP `Page.captureScreenshot` path never returns on this
+  Electron/Wayland stack (no compositor surface frame) — builds up to
+  and including the installed 0.1.0-36 hang there and only surface the
+  structured 20s `screenshot timed out after 20000ms` shell timeout,
+  which the agent DOES receive now that the daemon-side hop outwaits
+  the shell (agent-surface layering fix). The capturePage build
+  (feat/agent-surface-screenshot and later) captures the active tab of
+  a `--background` boot and mapped windows' active tab; an inactive tab
+  of a shown window is a detached view and fails fast with
+  `no capture surface`.
 - **Actor is client-asserted** (`agent`) — per-agent identity mapping is
   pending (RFC-010); with one agent lane, "the agent" is whoever calls.
 - **Holds and queues don't survive a daemon restart** — the arbiter is
