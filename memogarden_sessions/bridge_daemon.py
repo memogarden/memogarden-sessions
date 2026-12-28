@@ -31,9 +31,11 @@ import signal
 import stat
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
-from memogarden_sessions.trigger import _ts, maybe_trigger_after_close
+from memogarden_sessions.trigger import (_ts, maybe_trigger_after_close,
+                                         staged_files)
 
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
@@ -403,10 +405,16 @@ class BridgeConnection:
 
 class BridgeDaemon:
     def __init__(self) -> None:
+        self.started_at = _ts()
         self.arbiter = Arbiter()
         self.bridges: dict[str, BridgeConnection] = {}
         self._waiters: dict[tuple[str, int], asyncio.Future] = {}
         self._drain_timers: dict[str, asyncio.TimerHandle] = {}
+        # Slice 4 (FG-4/FG-5): recent drain-trigger outcomes, appended at
+        # every fired trigger (triggered | conflict | error | skipped) —
+        # the trigger path used to be fire-and-forget-invisible. Bounded:
+        # the last 64 attempts are the explainable window.
+        self._drain_events: deque = deque(maxlen=64)
         self.arbiter.bind(self._emit_fact)
 
     def bridge_for(self, session: str) -> BridgeConnection:
@@ -439,11 +447,37 @@ class BridgeDaemon:
         self._drain_timers[session] = asyncio.get_running_loop().call_later(delay, _fire)
 
     async def _drain_trigger(self, session: str) -> None:
+        """Fired-timer funnel (slice 4): run the trigger and RECORD the
+        outcome in _drain_events so drain_status can explain bursts —
+        a 409 storm ("conflict" = a run is already active), fires that
+        found nothing staged ("skipped" — files already drained by the
+        heartbeat, or a spurious capture event), and real
+        triggered/error outcomes with run ids. Every fired timer lands
+        here exactly once (debounced). INV-4 unchanged: failures never
+        propagate to the caller."""
         try:
-            await maybe_trigger_after_close(ROOT, [session])
+            result = await maybe_trigger_after_close(ROOT, [session])
         except Exception as e:
             print(f"[{_ts()}] [bridge-daemon] drain trigger failed ({session}): {e}",
                   file=sys.stderr, flush=True)
+            self._drain_events.append({"ts": _ts(), "session": session,
+                                       "outcome": "error", "error": str(e)})
+            return
+        if result is None:
+            self._drain_events.append({"ts": _ts(), "session": session,
+                                       "outcome": "skipped"})
+        elif result.get("ok"):
+            self._drain_events.append({"ts": _ts(), "session": session,
+                                       "outcome": "triggered",
+                                       "run_id": result.get("run_id")})
+        elif result.get("conflict"):
+            self._drain_events.append({"ts": _ts(), "session": session,
+                                       "outcome": "conflict",
+                                       "error": result.get("error")})
+        else:
+            self._drain_events.append({"ts": _ts(), "session": session,
+                                       "outcome": "error",
+                                       "error": result.get("error")})
 
     async def handle(self, req: dict) -> dict:
         verb = req.get("verb")
@@ -493,6 +527,58 @@ class BridgeDaemon:
                     out.append({"session": name, "tabs": [],
                                 "error": str(e)})
             return {"sessions": out}
+        if verb == "drain_status":
+            # Slice 4 (FG-4/FG-5): daemon-local capture/drain truth. The
+            # trigger path was fire-and-forget-invisible (106/231 triggers
+            # 409'd in the 12-28 lanes; timestamp-less logs; no fact-minted
+            # confirmation channel). Introspection class: NOT dispatch-
+            # gated, NO shell hop — answered entirely from daemon memory
+            # (timers, _drain_events) + the sessions root (staged files).
+            # Post-drain run state is the api's (GET /providers/<name>/runs):
+            # the SKILL.md recipe points there; this verb is the LOCAL half.
+            names: set[str] = set(self.bridges) | set(self._drain_timers)
+            for ev in self._drain_events:
+                if ev.get("session"):
+                    names.add(ev["session"])
+            # every ROOT session dir with staged captures answers too — a
+            # dehydrated session waiting on the heartbeat drain has NO
+            # shell.sock and NO bridge, but its staged files are exactly
+            # what the agent came to check
+            if ROOT.is_dir():
+                for child in ROOT.iterdir():
+                    if not child.is_dir():
+                        continue
+                    if any((child / d).is_dir()
+                           and any(p.is_file() for p in (child / d).iterdir())
+                           for d in ("downloads", "screenshots")):
+                        names.add(child.name)
+            if session:
+                # an asked-for session always answers, even with nothing
+                names.add(session)
+            sessions_out = {}
+            for name in sorted(names):
+                sdir = ROOT / name
+                last: dict | None = None
+                for ev in reversed(self._drain_events):
+                    if ev.get("session") == name:
+                        last = {"ts": ev.get("ts"),
+                                "outcome": ev.get("outcome")}
+                        if ev.get("run_id") is not None:
+                            last["run_id"] = ev["run_id"]
+                        if ev.get("error"):
+                            last["error"] = ev["error"]
+                        break
+                sessions_out[name] = {
+                    "staged": staged_files(sdir),
+                    "dirs": [d for d in ("downloads", "screenshots")
+                             if (sdir / d).is_dir()],
+                    "pending_drain_timer": name in self._drain_timers,
+                    "last_trigger": last,
+                }
+            return {"daemon": {"pid": os.getpid(),
+                               "started_at": self.started_at,
+                               "root": str(ROOT)},
+                    "sessions": sessions_out}
         if verb == "tabs":
             return await self.bridge_for(session).request("tabs", {})
         if verb == "new_tab":
