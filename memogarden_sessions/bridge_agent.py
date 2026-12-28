@@ -51,6 +51,9 @@ class BridgeAgent:
         "navigate": 36.0,
         "press_key": 11.0, "set_files": 26.0,
         "annotate_next_download": 11.0,
+        # daemon FAN-OUT (per-session tabs hops of 8s each) — no single
+        # hop counterpart; worst case scales with the estate
+        "sessions": 30.0,
     }
 
     def __init__(self, root: Path | None = None, timeout: float = 10.0) -> None:
@@ -86,6 +89,14 @@ class BridgeAgent:
             s.close()
 
     # ---- introspection (ungated, RFC-013 §12.4) ----
+
+    def sessions(self) -> dict:
+        """Live-session discovery (agent-surface slice #2): every session
+        the daemon holds a shell bridge for, each with its tab rows
+        ({session, tabs:[{id,title,url,control,...}], activeId}); a
+        session whose shell is unreachable lists with `error` instead of
+        vanishing. Replaces guess-and-check / ls of the sessions root."""
+        return self._call("sessions")
 
     def tabs(self, session: str) -> dict:
         return self._call("tabs", session=session)
@@ -343,6 +354,9 @@ def _usage(err: str | None = None) -> None:
     text = (
         "usage: bridge_agent <verb> [session] [args...]\n"
         "\n"
+        "  sessions                                list live sessions + their tabs\n"
+        "                                          (daemon-known; unreachable shells\n"
+        "                                          list with an error, not silently)\n"
         "  tabs <session>                          list tabs + control state (run first)\n"
         "  use <session> <tab> [reason]            exclusive use; CLI form queues without blocking\n"
         "  release <session> <tab>                 let go / withdraw a queued ask\n"
@@ -398,7 +412,9 @@ if __name__ == "__main__":
     args = argv[1:]
     session = args[0] if args else "default"
     try:
-        if verb == "tabs":
+        if verb == "sessions":
+            print(json.dumps(a.sessions(), indent=2))
+        elif verb == "tabs":
             print(json.dumps(a.tabs(session), indent=2))
         elif verb == "use":
             # use <session> <tab> [reason] — CLI form queues WITHOUT blocking

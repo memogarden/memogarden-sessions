@@ -448,6 +448,26 @@ class BridgeDaemon:
 
         if verb == "ping":
             return {"ok": True, "sessions": sorted(self.bridges)}
+        if verb == "sessions":
+            # Live-session discovery (agent-surface slice #2, 2026-12-28):
+            # aggregate the tab rows of every session the daemon holds a
+            # shell bridge for — the router session burned real calls on
+            # guess-and-check (ls of the sessions root). A session whose
+            # shell is unreachable STILL lists, with the error — a
+            # dehydrated/closed session must not vanish silently (the
+            # agent learns the name is known-but-not-open instead of
+            # guessing).
+            out = []
+            for name in sorted(self.bridges):
+                try:
+                    res = await self.bridge_for(name).request("tabs", {})
+                    out.append({"session": name,
+                                "tabs": res.get("tabs", []),
+                                "activeId": res.get("activeId")})
+                except Exception as e:
+                    out.append({"session": name, "tabs": [],
+                                "error": str(e)})
+            return {"sessions": out}
         if verb == "tabs":
             return await self.bridge_for(session).request("tabs", {})
         if verb == "new_tab":

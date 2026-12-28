@@ -268,6 +268,43 @@ def _daemon_with_fake_shell(tmp_path, name="x"):
     return fake, d, conn
 
 
+def test_sessions_verb_aggregates_bridges(tmp_path):
+    """Live-session discovery (agent-surface slice #2): the sessions verb
+    fans out over every bridge the daemon holds — tab rows ride through;
+    a session whose shell is gone lists WITH its error instead of
+    vanishing (dehydrated sessions must not disappear silently)."""
+    fake1, d, _c1 = _daemon_with_fake_shell(tmp_path, "alpha")
+    fake2 = FakeShell(tmp_path / "beta-shell.sock")
+    c2 = BridgeConnection("beta", d.arbiter, daemon=d)
+    c2.sock_path = lambda: tmp_path / "beta-shell.sock"  # type: ignore[method-assign]
+    d.bridges["beta"] = c2
+    # a STALE bridge: created for a session whose shell.sock never existed
+    stale = BridgeConnection("gone", d.arbiter, daemon=d)
+    stale.sock_path = lambda: tmp_path / "no-such.sock"  # type: ignore[method-assign]
+    d.bridges["gone"] = stale
+
+    async def main():
+        await fake1.start()
+        await fake2.start()
+        try:
+            res = await d.handle({"verb": "sessions", "params": {"actor": "agent"}})
+            by_name = {s["session"]: s for s in res["sessions"]}
+            assert set(by_name) == {"alpha", "beta", "gone"}
+            assert by_name["alpha"]["tabs"][0]["id"] == 1
+            assert by_name["alpha"]["activeId"] == 1
+            assert by_name["beta"]["tabs"][0]["control"] == "open"
+            assert by_name["gone"]["tabs"] == []
+            assert "no shell bridge" in by_name["gone"]["error"]
+        finally:
+            await _c1.close()
+            await c2.close()
+            await stale.close()
+            await fake1.stop()
+            await fake2.stop()
+
+    asyncio.run(main())
+
+
 def test_daemon_routes_and_refuses(tmp_path):
     fake, d, conn = _daemon_with_fake_shell(tmp_path)
     facts: list[tuple[str, str, dict]] = []
@@ -644,10 +681,13 @@ def test_budget_layering_each_layer_outwaits_the_one_below():
         assert hop[verb] == shell_budget + HOP_PAD_S, verb
     # agent pads every hop budget it carries by >= the same pad; the
     # daemon routes release through the arbiter + a control request, so
-    # its hop counterpart is control
-    hop_counterpart = {"release": "control"}
+    # its hop counterpart is control; sessions is a daemon FAN-OUT (N
+    # per-session tabs hops) — no single hop to mirror
+    hop_counterpart = {"release": "control", "sessions": None}
     for verb, agent_budget in ba.BridgeAgent.VERB_BUDGETS_S.items():
         h = hop_counterpart.get(verb, verb)
+        if h is None:
+            continue
         assert h in hop, f"agent budget for {verb} has no hop counterpart"
         assert agent_budget >= hop[h] + 3.0, verb
     # the P1 shape itself: screenshot strictly ordered 20 < 23 <= 30
