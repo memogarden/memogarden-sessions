@@ -1556,12 +1556,14 @@ class Tabs {
     const actor = this.controlOf(t.id) === 'agent' ? 'agent' : 'operator';
     const capturedAt = nowIso();
 
+    const saveStartedAtMs = Date.now();
     try {
       await t.view.webContents.savePage(target, modeInfo.savePageMode);
     } catch (e) {
       this._failSave({ url, actor, mode: opts.mode, error: e, target, resourcesGlob });
       throw new Error('save_page failed: ' + String((e && e.message) || e).slice(0, 160));
     }
+    const durationMs = Date.now() - saveStartedAtMs;
 
     // Prepare everything BEFORE the first emit (see the failure contract
     // above): main payload (stat/sha best-effort — custody house style).
@@ -1586,6 +1588,7 @@ class Tabs {
     // html+assets: enumerate the resources dir from the PICKED stem — only
     // after the savePage promise resolved (R3: never assume a fixed path).
     const resourceEvents = [];
+    let totalSize = (typeof size === 'number') ? size : 0; // main + enumerated resources (best-effort custody: null stats contribute 0)
     if (modeInfo.resources) {
       let files;
       try {
@@ -1597,6 +1600,7 @@ class Tabs {
       for (const abs of files) {
         let rsize = null, rsha = null;
         try { rsize = fs.statSync(abs).size; rsha = await sha256File(abs); } catch {}
+        if (typeof rsize === 'number') totalSize += rsize;
         resourceEvents.push({
           actor,
           filename: path.basename(abs), // staged basename — the importer matches events by filename
@@ -1622,7 +1626,18 @@ class Tabs {
       this._emitSaveCapture(ev);
       filenames.push(ev.filename);
     }
-    return { ok: true, mode: opts.mode, filename, filenames, resources: resourceEvents.length };
+    // Slice 3 enrichment (handoff #8, FG-7 — 2026-12-28 lane wrote
+    // 1,655.7 MB blind): the verb result now carries the sizes the
+    // caller already needs to budget disk — size (main file bytes),
+    // total_size (main + all enumerated resources), duration_ms (the
+    // awaited savePage call), path (absolute staging path of the main
+    // file). The download_captured EVENT is unchanged — only the verb
+    // result grew.
+    return {
+      ok: true, mode: opts.mode, filename, filenames,
+      resources: resourceEvents.length,
+      size, total_size: totalSize, duration_ms: durationMs, path: target,
+    };
   }
 
   /** One emitted save capture = one download_captured + one onSaveCaptured
