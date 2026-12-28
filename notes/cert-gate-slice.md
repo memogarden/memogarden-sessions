@@ -1,6 +1,6 @@
 # Cert gate — main-frame TLS certificate errors need a Proceed path
 
-Date: 2026-12-28 · Status: diagnosis live-verified; design pinned; implementation in flight on `feat/cert-gate`
+Date: 2026-12-28 · Status: implemented; smoke PASS 319/319 unit; live outcome below (work branch `feat/cert-gate`)
 Trigger: operator reported the router admin page (https://192.168.1.1/) renders blank white in Terrarium.
 
 ## Diagnosis (live-verified 2026-12-28)
@@ -58,8 +58,13 @@ omnibox and trajectory clean; held.html/pane.cjs precedent).
      SYMANTEC_LEGACY. Explicitly NOT gateable: ERR_SSL_PROTOCOL_ERROR (−106) and
      everything else — an override cannot help those (protocol-level breakage, not
      trust). `certificate-error` events carry the error as a NAME string
-     (`'ERR_CERT_AUTHORITY_INVALID'`, electron.d.ts:347) while `did-fail-load` carries
-     the numeric code (−202), so the predicate accepts both forms.
+     (electron.d.ts:347) while `did-fail-load` carries the numeric code (−202), so the
+     predicate accepts the numeric and bare-name forms. CORRECTION (live 2026-12-28):
+     the OBSERVED app-level string is `net::`-prefixed —
+     `net::ERR_CERT_AUTHORITY_INVALID` — which would NOT match the bare-name table;
+     harmless to gating (the gate keys on did-fail-load numerics only — the string
+     form rides the payload display), but the "accepts both forms" claim holds only
+     for the bare d.ts shape, not the observed wire string.
    - `hostPortFor(url)` → `host:port` storage key, lowercased host, https/wss default
      port 443 (http 80), IPv6 literals kept in Node's bracketed form (`[v6]:port`) —
      one pinned storage form, produced identically on both sides so keys round-trip.
@@ -187,3 +192,42 @@ box — save-modal geometry). `app.on('login')` dispatch (pinned):
   `auth_prompt_decided signin`; wrong creds → re-challenge → pane re-shows →
   Cancel → `auth_prompt_decided cancel`, load never completes. Scratch `--root`
   only — never touches operator sessions.
+
+## Live outcome on the trigger router (2026-12-28)
+
+Live verification against the REAL https://192.168.1.1/ with this branch's
+shell, plus a standalone always-accept Electron probe:
+
+1. **The gate works exactly as designed against the router:** load_failed −202 →
+   cert_gate_shown (subject/issuer = www.routerlogin.net) → Proceed → reload.
+2. **The reload then fails with −181 ERR_SSL_KEY_USAGE_INCOMPATIBLE** — not in the
+   gateable set, and hard in a worse way: a standalone probe whose app-level
+   certificate-error listener unconditionally `preventDefault()`s and
+   `callback(true)`s EVERY error still ended
+   `DID-FAIL-LOAD -181 ERR_SSL_KEY_USAGE_INCOMPATIBLE https://192.168.1.1/`,
+   and the recorded cert-events show ONLY
+   `CERT-EVENTS-SEEN ["net::ERR_CERT_AUTHORITY_INVALID"]` (note the `net::`
+   prefix at app level). **certificate-error never fires for KEY_USAGE at all —
+   the enforcement sits in the cert verifier with no API hook** (HSTS-style
+   deliberately non-overridable).
+3. **Why the cert trips it:** `openssl x509 -ext keyUsage` on the router cert
+   (CN=www.routerlogin.net, notBefore 2021) shows `Key Encipherment, Data
+   Encipherment` — **no Digital Signature**, which modern Chromium requires for
+   TLS server auth. This hits every Chromium-family browser (Terrarium AND stock
+   Chrome); Firefox's stack tolerates it (the operator's Firefox screenshot
+   shows the Basic dialog fine).
+4. **No HTTP escape:** every http:// path (including /unauth.cgi) 301s to https
+   (curl -D- probes).
+
+Net: the gate + auth pane are correct and live-verified for the general case
+(smoke PASS — ordinary self-signed + Basic flows), but the NAMED trigger router
+is unreachable in any Chromium-family browser, full stop. The only theoretical
+hook left is `session.setCertificateVerifyProc` — it replaces verification
+wholesale but must answer synchronously, so pausing it for a user dialog stalls
+every load on the session; deliberately NOT built (named escape hatch only).
+The operator's working path for THIS router today: Firefox.
+
+Post-proceed UX wart, noted for the record: a Proceed into a verifier-fatal
+cert lands on a blank error tab again — one more data point for the
+already-named general non-cert/net-error page-surface follow-up, not new
+scope.

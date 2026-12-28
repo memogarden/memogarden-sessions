@@ -1,5 +1,39 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Cert gate + auth pane: TLS-cert Proceed path + Basic-auth prompt (2026-12-28, feat/cert-gate — shell/src/{certgate,authpane,tabs,main}.cjs + shell/src/chrome/{cert-gate.html,certgate-preload.cjs,auth-pane.html,authpane-preload.cjs} + shell/test/{certgate,authpane}.test.mjs + smoke.cert-gate.e2e.mjs + fixtures/cert-gate; note: notes/cert-gate-slice.md; UI lookover + merge + package-install are the pending gates)
+
+The router-shaped recovery slice: main-frame TLS cert failures on the ACTIVE
+tab get a SaveModal-family overlay (`certgate.cjs`) with an explicit Proceed —
+grant = wcId+host:port, in-memory, minted ONLY by the Proceed click, dropped
+when the registry disposes the webContents; `app.on('certificate-error')`
+honors grant hits (`preventDefault` + `callback(true)`), everything else keeps
+the default rejection. Server Basic/Digest challenges get `authpane.cjs` (the
+login `callback` is held main-process-side only — credentials never enter
+payloads, events, or logs; utility/proxy and background-tab challenges cancel
+as before). Events: cert_gate_shown/decided/closed, auth_prompt_shown/decided/
+closed — diagnostic only, no new fact kinds.
+
+- **Live amendments (both found in smoke/probe runs, pinned in the note).**
+  Chromium caches cert exceptions SESSION-WIDE after one `callback(true)` —
+  a fresh tab to the proceeded host loads without re-failing; our per-wc
+  store stays the gatekeeper but the effective grant is session-wide until
+  shell restart. And `hide()` flips `visible` FIRST: detaching a focused
+  view fires a synchronous artifact blur that re-entered hide (spurious
+  close events; in the remount path it cleared the just-set pending — a
+  ghost gate). Remounts suppress their own blur (`_remounting`);
+  savemodal.cjs carries the same latent pattern (harmless there, untouched).
+- **Status:** smoke PASS (`npm run smoke:cert-gate` — proceed / dismiss /
+  no-grant re-gate / auth signin / re-challenge / cancel over four loopback
+  HTTPS fixtures); unit 319/319.
+- **Trigger-router verdict (live 2026-12-28):** the gate+Proceed flow works,
+  but the reload dies with −181 ERR_SSL_KEY_USAGE_INCOMPATIBLE — verifier-
+  enforced (no certificate-error hook fires; an always-accept probe still
+  fails), cert lacks the Digital Signature keyUsage modern Chromium requires
+  → unreachable in ANY Chromium-family browser; Firefox tolerates it and is
+  the operator's working path for this router. Details + the named
+  `setCertificateVerifyProc` escape hatch (not built): notes/cert-gate-slice.md,
+  tracked as issue #35.
+
 ## Save page: ≡ menu → save modal → three-mode custody capture → agent verb → importer bundle drain (2026-12-17, feat/save-page — shell/src/{keymap,main,tabs,bridge,save-planner,savemodal}.cjs + shell/src/chrome/{index.html,renderer.js,save-modal.html,savemodal-preload.cjs} + memogarden_sessions/{bridge_daemon.py,bridge_agent.py} + tests + README/keymap doc lines; the importer + schemas half landed in the ROOT repo on its own feat/save-page; both pushed — sessions 7d1a23f, root e387326; merge + pkgrel + live E2E are the P5 gates, pending)
 
 The shell's instant Ctrl+S HTMLComplete save became a modal-driven custody
