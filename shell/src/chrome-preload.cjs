@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('terrarium', {
   findOpen: (cb) => ipcRenderer.on('chrome:find-open', (_e, data) => cb(data)),
   findResult: (cb) => ipcRenderer.on('chrome:find-result', (_e, d) => cb(d)),
   findHide: (cb) => ipcRenderer.on('chrome:find-hide', () => cb()),
+  // Blocked-hotkey chip (held-hotkeys slice): main pushes when a blocked
+  // hotkey (shield gate) or an omnibox navigate (agent-held active tab)
+  // is refused — the renderer shows the toolbar pill for ~2.6s.
+  hotkeyBlocked: (cb) => ipcRenderer.on('chrome:hotkey-blocked', (_e, d) => cb(d)),
   invoke: (action, args) => ipcRenderer.invoke('chrome:invoke', action, args),
 });
 

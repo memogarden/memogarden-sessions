@@ -10,6 +10,7 @@ const { nowIso, nowEpoch } = require('./events.cjs');
 const { sha256File, guessMime } = require('./custody.cjs');
 const planner = require('./save-planner.cjs');
 const { isGateableCode } = require('./certgate.cjs');
+const keymap = require('./keymap.cjs');
 const {
   formatWindowTitle, formatPillText, formatPillTooltip, scopeColor, normalizeLabel,
 } = require('./session-meta.cjs');
@@ -35,7 +36,7 @@ function missError(miss) {
 }
 
 class Tabs {
-  constructor({ win, surface, log, sessionName, sessionMeta, machine, downloadsDir, screenshotsDir, ext, backgroundOpen }) {
+  constructor({ win, surface, log, sessionName, sessionMeta, machine, downloadsDir, screenshotsDir, ext, backgroundOpen, keymapMap }) {
     this.win = win;
     this.surface = surface;
     this.log = log;
@@ -51,6 +52,11 @@ class Tabs {
     this.screenshotsDir = screenshotsDir || path.join(path.dirname(downloadsDir || ''), 'screenshots');
     this.views = new Map(); // id -> {id, view, title, favicon, loading, pendingVisit}
     this.ext = ext || null; // extension host — tab tracking (addTab/selectTab/removeTab)
+    // Effective keymap map (held-hotkeys slice): main passes its SINGLE
+    // keymap.loadKeymap() result through this construction seam — never a
+    // second load. Null (a caller that forgot) degrades the shield gate to
+    // the old absolute consume: every key resolves null and is swallowed.
+    this.keymapMap = keymapMap || null;
     this.controls = new Map(); // id -> {state, reason?} (§12.1 mirror; reason = agent's request context)
     this.shield = null; // fencing shield view over the ACTIVE agent-held tab (syncShield)
     this._shieldReason = null;
@@ -564,8 +570,36 @@ class Tabs {
     if (held) {
       if (!this.shield) {
         this.shield = this.surface.view.createShield();
-        this.shield.webContents.on('before-input-event', (_e, input) => {
-          try { input.preventDefault(); } catch {} // nothing here reacts to anything
+        // Registry-driven gate (held-hotkeys slice): resolve the key
+        // against the EFFECTIVE keymap FIRST, then decide. Blocked action
+        // keys are consumed with a chip push; allowed action keys PASS —
+        // no preventDefault, the hidden-menu accelerator takes them (it
+        // intercepts before page input; held.html's DOM guard stays as
+        // belt) — and everything else (keyUp, unknown/unbound keys,
+        // extension-command accelerators) stays consumed silently, the
+        // old absolute-fence behavior as fail-safe. The pass/no-chip
+        // classification lives in keymap.cjs (pure, truth-table tested).
+        // CONSUME = EVENT.preventDefault: before-input-event carries
+        // preventDefault on the EVENT — a call on the input object throws
+        // (found live 2026-12-28: the blanket fence's input.preventDefault()
+        // was a silent no-op inside its try/catch; focus + held.html's DOM
+        // guard carried the old fence). Consuming properly ALSO matters
+        // now: allowed keys must reach the accelerator table instead of
+        // dying in the DOM guard.
+        this.shield.webContents.on('before-input-event', (e, input) => {
+          try {
+            const match = keymap.resolveKeymapMatch(this.keymapMap, input);
+            const decision = keymap.shieldKeyDecision(input, match ? match.action : null);
+            if (decision.verdict === 'pass') return; // accelerator path takes it
+            e.preventDefault();
+            if (decision.indicate) {
+              this.pushHotkeyBlocked({
+                action: match.action,
+                label: keymap.labelFor(match.action),
+                binding: keymap.displayAccelerator(match.binding),
+              });
+            }
+          } catch {}
         });
       }
       const reason = this.controlMeta(t.id).reason;
@@ -1668,6 +1702,16 @@ class Tabs {
       scopeColor: scopeColor(this.sessionMeta.scope),
     });
     if (this._openerBornCount > 0) this.syncOpenerState();
+  }
+
+  /** chrome:hotkey-blocked (held-hotkeys slice): a refused hotkey (shield
+   *  gate) or omnibox navigation (main's agent-held gate) shows the
+   *  toolbar chip for ~2.6s — renderer.js owns the timer. Payload
+   *  {action, label, binding}; binding may be null on the navigation path
+   *  (the chip then shapes the text without a key). Best-effort like
+   *  every chrome push. */
+  pushHotkeyBlocked(payload) {
+    try { this.win.webContents.send('chrome:hotkey-blocked', payload); } catch {}
   }
 
   /** #33: push opener liveness + current URL to every window-open-born tab's

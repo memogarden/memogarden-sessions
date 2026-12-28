@@ -19,7 +19,8 @@
     "start": "electron .",
     "smoke:opener": "node test/smoke.opener.e2e.mjs",
     "smoke:transient-downloads": "node test/smoke.transient-downloads.e2e.mjs",
-    "smoke:fence": "node test/smoke.fence.e2e.mjs"
+    "smoke:fence": "node test/smoke.fence.e2e.mjs",
+    "smoke:held-hotkeys": "node test/smoke.held-hotkeys.e2e.mjs"
   },
   "devDependencies": {
     "playwright": "^1.49.0"

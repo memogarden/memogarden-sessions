@@ -1,5 +1,58 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Held-tab hotkeys: registry-gated fence + blocked-hotkey chip (2026-12-28, feat/agent-held-hotkeys — shell/src/{keymap,tabs,main,find}.cjs + shell/src/chrome/{index.html,renderer.js,chrome-preload.cjs} + shell/test/{keymap.test.mjs,held-hotkeys.test.mjs,smoke.held-hotkeys.e2e.mjs} + docs/keymap.md + README.md; note: notes/held-hotkeys-slice.md; lookover shots: notes/held-hotkeys-chip-toolbar.png + notes/held-hotkeys-held-banner.png; operator lookover + merge + pkgrel are the pending gates)
+
+Operator report: Ctrl+T dead on an agent-held tab — and the blanket fence
+killed ALL operator hotkeys, not just that one. Root cause: the shield's
+before-input-event handler called preventDefault on the INPUT object —
+which throws (preventDefault lives on the EVENT; the call was a silent
+no-op inside try/catch, so the old fence was actually carried by the
+focus move + held.html's DOM guard) — and with the shield holding focus,
+physical keys never reached the hidden-menu accelerator table. The fix
+makes the shield handler registry-driven: resolve the key against the
+EFFECTIVE keymap (single loadKeymap in main, passed through the Tabs
+construction seam — no second load) → `shieldKeyDecision` (pure,
+keymap.cjs): 'allow' keys pass to the accelerator table; 'block' keys are
+consumed with a toolbar chip ("Ctrl+W — Close tab is blocked while the
+agent holds this tab", ~2.6 s, auto-repeat suppressed); unknown keys stay
+consumed silently. `HELD_TAB_POLICY` (keymap.cjs) carries the operator's
+rule — block iff the action mutates/interferes with the held tab: blocked
+= back/forward, reload/hard_reload, close_tab, focus_omnibox (omnibox
+targets the held tab), zoom, devtools trio; allowed = new_tab,
+reopen_closed, tab switching, new/switch session, fullscreen, save_page
+(read-only custody capture), find, print. `heldTabPolicyOf` fails safe to
+block; a coverage pin keeps the policy in lockstep with DEFAULT_KEYMAP
+(future hotkey = binding + runner + one policy line, zero gate wiring).
+The omnibox submit on a held ACTIVE tab is gated the same way at the
+chrome:invoke seam (the unfenced mouse path could steer the held tab
+while the fence claims absolute — coherence fix, flagged for lookover);
+the agent's own bridge navigate is untouched. User rebinding is honored:
+the resolver reads the effective map (the operator's keymap.json
+Ctrl+Alt+N new_tab / Ctrl+Alt+Left back additions resolve correctly both
+ways).
+
+- **Verification:** units 319→331 (policy coverage pin; registry
+  self-consistency — every action × binding resolves, perturbations do
+  not, real-DOM-key tricky pairs incl. zoom's '='/'+/-'; decision truth
+  table; source-scan pins) + NEW `npm run smoke:held-hotkeys`: menu
+  artifact while held; FULL blocked path through the shield's real input
+  handler (sendInputEvent DOES reach before-input-event) — Ctrl+W
+  consumed + chip + auto-hide; allow leg no-chip; omnibox gate refused +
+  chip + URL unchanged; runner-level new_tab-while-held with fence
+  lift/remount; release negative control. fence/find/tabstrip smokes
+  green; scratch lookover shots captured live (chip legible over the
+  toolbar; banner unchanged).
+- **Physical-key caveat (honest):** synthetic input cannot fire menu
+  accelerators (smoke.find header precedent), so the allow leg's
+  accelerator FIRING under shield focus is pinned artifact-level; the
+  physical Ctrl+T confirmation rides the operator lookover (Wayland:
+  agents cannot inject physical keys).
+- **Docs:** keymap.md §4 "On agent-held tabs" (§5/§6 renumbered); §3
+  count corrected 28→31 with the never-documented `new_session`/
+  `switch_session` rows added (pre-existing gap); find row updated;
+  README keymap section line; find.cjs fence comment rewritten (find now
+  opens on fenced tabs — read-only).
+
 ## Cert gate + auth pane: TLS-cert Proceed path + Basic-auth prompt (2026-12-28, feat/cert-gate — shell/src/{certgate,authpane,tabs,main}.cjs + shell/src/chrome/{cert-gate.html,certgate-preload.cjs,auth-pane.html,authpane-preload.cjs} + shell/test/{certgate,authpane}.test.mjs + smoke.cert-gate.e2e.mjs + fixtures/cert-gate; note: notes/cert-gate-slice.md; UI lookover + merge + package-install are the pending gates)
 
 The router-shaped recovery slice: main-frame TLS cert failures on the ACTIVE

@@ -54,7 +54,7 @@ Accelerator syntax = Electron accelerator strings (`CmdOrCtrl+Shift+R`,
 Linux/Windows, Cmd on macOS. Duplicate accelerators across actions are
 not deduplicated — the menu build order wins, so avoid collisions.
 
-## 3. Shipped defaults (28 actions)
+## 3. Shipped defaults (31 actions)
 
 ### Navigation & page
 
@@ -78,6 +78,8 @@ not deduplicated — the menu build order wins, so avoid collisions.
 
 | Action | Default binding(s) | Effect |
 |---|---|---|
+| `new_session` | Ctrl+N | Begin a new session (Chrome's new-window = session-per-task) |
+| `switch_session` | Ctrl+Shift+O | Open the Session Manager |
 | `new_tab` | Ctrl+T | New tab |
 | `close_tab` | Ctrl+W | Close active tab |
 | `reopen_closed` | Ctrl+Shift+T | Reopen last closed tab — in-memory stack
@@ -93,10 +95,40 @@ not deduplicated — the menu build order wins, so avoid collisions.
   find row swaps into the toolbar's omnibox slot; Enter = next,
   Shift+Enter = previous, Esc = close with the match kept as a selection;
   reopening restores the query and re-finds; clicking into the page or the
-  toolbar closes it; re-finds after navigation and tab switches. Inert on
-  an agent-held tab — the shield fence swallows the key; take over first) |
+  toolbar closes it; re-finds after navigation and tab switches. Also opens
+  on an agent-held tab (read-only — highlights are invisible to agent
+  automation, see §4)) |
 
-## 4. What the keymap cannot do
+## 4. On agent-held tabs
+
+While the ACTIVE tab is agent-held (🤖 in the strip), the fencing shield
+resolves operator keys through the keymap registry instead of swallowing
+everything. The classification is `HELD_TAB_POLICY` in `src/keymap.cjs`;
+`heldTabPolicyOf` fails safe to *block* for anything unclassified.
+
+- **Allowed — the accelerator fires normally:** everything that does not
+  mutate or interfere with the held tab. New tab / reopen closed / tab
+  switching (Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+1–9), new session
+  (Ctrl+N), Session Manager (Ctrl+Shift+O), fullscreen (F11), save page
+  (Ctrl+S — read-only custody capture), find (Ctrl+F — highlights are
+  renderer-internal, invisible to agent automation), print (Ctrl+P —
+  native dialog). Switching away un-fences the held tab (the agent keeps
+  working in the background); switching back re-fences it.
+- **Blocked — consumed with a toolbar chip (~2.6s):** everything that
+  steers the held tab. Back/forward, reload / hard reload, close tab,
+  focus omnibox (Ctrl+L / F6 / Alt+D — the omnibox targets the active
+  tab; its submit is gated the same way, so the mouse path cannot steer
+  the held tab either), zoom (Ctrl+= / − / 0 — view state, persisted
+  per-origin), DevTools / console / inspect (a debugger attach blocks the
+  agent's `set_files`/`screenshot`). The chip names the key and the
+  blocked action.
+- **Unknown keys stay consumed silently:** raw typing, unbound actions,
+  extension-command accelerators. The fence only ever opens by explicit
+  classification, never by forgetting. User rebinding is honored — the
+  gate resolves against the effective map, so a rebound action is
+  blocked/allowed wherever its keys now live.
+
+## 5. What the keymap cannot do
 
 - **Bind new functionality.** The config maps *actions that exist* to
   keys. New verbs (e.g. a downloads listing surface) are code changes →
@@ -108,7 +140,7 @@ not deduplicated — the menu build order wins, so avoid collisions.
 - **Per-session maps.** One user config drives every session shell;
   sessions are identity/custody containers, not UI profiles (for now).
 
-## 5. Recipes
+## 6. Recipes
 
 Keep a default and add a personal binding:
 
