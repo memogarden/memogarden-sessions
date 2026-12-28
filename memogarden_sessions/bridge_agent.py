@@ -33,6 +33,26 @@ class BridgeError(RuntimeError):
 class BridgeAgent:
     """Agent-side verb surface. Operator verbs are deliberately absent."""
 
+    # LAYERING (agent-surface slice, 2026-12-28): each layer must outwait
+    # the layer below so the structured error from the layer closest to
+    # the failure reaches the caller. Daemon hop budgets
+    # (bridge_daemon.BridgeConnection.VERB_TIMEOUTS — shell budget + 3s)
+    # + 3s here: the agent's socket wait must never fire before the
+    # daemon's contextual hop-timeout message (the live hit: agent
+    # default 10s vs navigate hop 33s — "timed out but landed" while the
+    # page was still loading). Verbs that shape their own budget
+    # (use/wait_for/screenshot/save_page) pass an explicit _timeout and
+    # skip this table; `_timeout=None` on `use` keeps its blocking
+    # semantics untouched.
+    VERB_BUDGETS_S = {
+        "tabs": 11.0, "release": 11.0, "close_tab": 11.0,
+        "snapshot": 16.0, "content": 16.0, "query": 16.0,
+        "fill": 16.0, "click": 16.0, "scroll": 16.0, "new_tab": 16.0,
+        "navigate": 36.0,
+        "press_key": 11.0, "set_files": 26.0,
+        "annotate_next_download": 11.0,
+    }
+
     def __init__(self, root: Path | None = None, timeout: float = 10.0) -> None:
         self.sock_path = (root or DAEMON_SOCK)
         self.timeout = timeout
@@ -44,7 +64,11 @@ class BridgeAgent:
         # and fall back to the 10s default, killing the call mid-queue
         # (found live 2026-11-30: the demo `use` died at 10s while the
         # daemon kept the queued ask).
-        s.settimeout(self.timeout if _timeout is None else _timeout)
+        # Verbs without an explicit budget use the layering table above
+        # (hop + 3s); unknown verbs fall back to the constructor default.
+        s.settimeout(
+            _timeout if _timeout is not None
+            else self.VERB_BUDGETS_S.get(verb, self.timeout))
         try:
             s.connect(str(self.sock_path))
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())

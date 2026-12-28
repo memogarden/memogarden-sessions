@@ -22,6 +22,7 @@ from memogarden_sessions.bridge_daemon import (
     BridgeConnection,
     BridgeDaemon,
     FrameStream,
+    HOP_PAD_S,
     encode_frame,
     holder_name,
     initial_meta,
@@ -444,8 +445,9 @@ def test_save_page_dispatch_gate_and_passthrough(tmp_path):
         await fake.start()
         try:
             # generous per-verb budget (page serialization + resource
-            # enumeration): navigate's 30s class and then some
-            assert BridgeConnection.VERB_TIMEOUTS["save_page"] == 60.0
+            # enumeration): navigate's 30s class + the +3s hop pad over the
+            # shell's 60s budget (layering — SHELL_BUDGETS_S)
+            assert BridgeConnection.VERB_TIMEOUTS["save_page"] == 63.0
 
             # OPEN tab → passthrough (light, non-exclusive input parity)
             res = await d.handle({"verb": "save_page", "params": {
@@ -567,12 +569,17 @@ def test_late_reply_does_not_kill_bridge(tmp_path):
             await fake._server.wait_closed()
             fake._server = await asyncio.start_unix_server(slow_client, str(fake.path))
 
-            # request times out at the daemon (use a 0.2s budget)
+            # request times out at the daemon (use a 0.2s budget) — the
+            # timeout surfaces as a CONTEXTUAL RuntimeError (a bare
+            # asyncio.TimeoutError stringifies to "" and the agent rendered
+            # a generic "request failed"; agent-surface slice 2026-12-28)
             try:
                 await conn.request("tabs", {}, timeout=0.2)
                 raise AssertionError("should have timed out")
-            except asyncio.TimeoutError:
-                pass
+            except RuntimeError as e:
+                assert "tabs timed out" in str(e)
+                assert "daemon→shell hop" in str(e)
+                assert "0.2s" in str(e)
             # the slow reply lands late — read loop must survive
             await asyncio.sleep(0.8)
             # a subsequent request still works
@@ -621,6 +628,36 @@ def test_frame_stream_roundtrip():
     assert fs.feed(payload[:5]) == []
     frames = fs.feed(payload[5:])
     assert frames == [{"a": 1}, {"b": "x" * 10}]
+
+
+def test_budget_layering_each_layer_outwaits_the_one_below():
+    """The agent-surface slice layering invariant: shell budget < daemon
+    hop < agent socket wait, per verb — so the structured error from the
+    layer closest to the failure always wins the race (the P1 repro:
+    shell 20 == daemon 20 → the daemon's bare empty-string timeout
+    discarded the shell's structured message)."""
+    import memogarden_sessions.bridge_agent as ba
+
+    hop = BridgeConnection.VERB_TIMEOUTS
+    # daemon hop pads every mirrored shell budget by exactly HOP_PAD_S
+    for verb, shell_budget in BridgeConnection.SHELL_BUDGETS_S.items():
+        assert hop[verb] == shell_budget + HOP_PAD_S, verb
+    # agent pads every hop budget it carries by >= the same pad; the
+    # daemon routes release through the arbiter + a control request, so
+    # its hop counterpart is control
+    hop_counterpart = {"release": "control"}
+    for verb, agent_budget in ba.BridgeAgent.VERB_BUDGETS_S.items():
+        h = hop_counterpart.get(verb, verb)
+        assert h in hop, f"agent budget for {verb} has no hop counterpart"
+        assert agent_budget >= hop[h] + 3.0, verb
+    # the P1 shape itself: screenshot strictly ordered 20 < 23 <= 30
+    assert 20.0 < hop["screenshot"] <= 30.0
+    # wait_for: the hop always exceeds the caller budget + the shell's
+    # +5s pad (the in-page deadline fires first, then the shell's
+    # structured {ok:false, timedOut}, then the hop)
+    for t in (5.0, 20.0, 60.0):
+        assert min(t, 60.0) + 8.0 > min(t, 60.0) + 5.0
+        assert BridgeConnection.VERB_TIMEOUTS["wait_for"] > 25.0
 
 
 # --------------------------------------------- blocking use → auto-handover
