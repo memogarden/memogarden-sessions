@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const custody = require('../src/custody.cjs');
-const { attach, safeName, uniqueTarget, sweepStaleParts } = custody;
+const { attach, safeName, uniqueTarget, sweepStaleParts, consumePendingAnnotation } = custody;
 
 // Every suite run used to leak its mkdtemp dir into /tmp (492 swept 12-12).
 const tmpDirs = [];
@@ -221,15 +221,97 @@ test('pre-arm annotation: other tabs are untouched', async () => {
   sess.willDownload(item, { id: 2, getURL: () => 'u', getTitle: () => '' });
   await item.done('completed');
   assert.equal(log.events.find((e) => e.event === 'download_captured').fields.annotations, undefined);
-  // tab 4's slot is still armed and consumable
-  assert.equal(custody.setPendingAnnotation(4, { x: 1 }), true);
+  // tab 4's slot is still armed and consumable (queue semantics: the
+  // earlier entry is still queued — the re-arm stacks on top)
+  const rearm = custody.setPendingAnnotation(4, { x: 1 });
+  assert.equal(rearm.queued, 2, 're-arm stacks (earlier entry still queued)');
 });
 
 test('pre-arm annotation: validation rejects junk', () => {
   assert.equal(custody.setPendingAnnotation('nope', { a: 1 }), false);
   assert.equal(custody.setPendingAnnotation(4, 'not-an-object'), false);
   assert.equal(custody.setPendingAnnotation(4, [1, 2]), false);
-  assert.equal(custody.setPendingAnnotation(4, {}), true);
+  const okEmpty = custody.setPendingAnnotation(99, {});
+  assert.equal(okEmpty.queued, 1, '{} is a valid payload (fresh tab, depth 1)');
+  assert.equal(typeof okEmpty.expires_at, 'number');
+});
+
+// ---- slice 5 (batch-aware, lane #2): the single per-tab slot became a
+// FIFO queue (cap 16, per-entry TTL, head-skip consume) so "Download all"
+// fan-outs attribute per-file when N entries are armed before the click. ----
+
+test('annotation queue: arm result carries queued depth + expires_at (epoch ms, ~TTL out)', () => {
+  const before = Date.now();
+  const r = custody.setPendingAnnotation(24, { wa_chat_jid: '4915111@c.us' });
+  assert.equal(r.queued, 1, 'depth after the first push');
+  assert.equal(typeof r.expires_at, 'number', 'expires_at present');
+  assert.ok(r.expires_at >= before + 88 * 1000 && r.expires_at <= Date.now() + 92 * 1000,
+    'expires_at ≈ now + the 90s TTL');
+  const r2 = custody.setPendingAnnotation(24, { wa_message_id: 'm2' });
+  assert.equal(r2.queued, 2, 'depth grows across arms on the same tab');
+});
+
+test('annotation queue: two rapid consumes serve arm order (unit)', () => {
+  custody.setPendingAnnotation(25, { wa_message_id: 'u1' });
+  custody.setPendingAnnotation(25, { wa_message_id: 'u2' });
+  assert.deepEqual(custody.consumePendingAnnotation(25), { wa_message_id: 'u1' });
+  assert.deepEqual(custody.consumePendingAnnotation(25), { wa_message_id: 'u2' });
+  assert.equal(custody.consumePendingAnnotation(25), null, 'exhausted queue → null');
+});
+
+test('annotation queue: FIFO across a "Download all" fan-out (three rapid downloads, one tab)', async () => {
+  const dir = tmpDir();
+  const sess = fakeSession();
+  const log = fakeLog();
+  attach(sess, dir, log, () => ({ actor: 'agent', tab: 31 }), null);
+
+  custody.setPendingAnnotation(31, { wa_message_id: 'm1' });
+  custody.setPendingAnnotation(31, { wa_message_id: 'm2' });
+  custody.setPendingAnnotation(31, { wa_message_id: 'm3' });
+  for (const name of ['f1.pdf', 'f2.pdf', 'f3.pdf']) {
+    const item = new FakeItem(name);
+    sess.willDownload(item, { id: 1, getURL: () => 'u', getTitle: () => '' });
+    await item.done('completed');
+  }
+  const caps = log.events.filter((e) => e.event === 'download_captured');
+  assert.deepEqual(caps.map((c) => c.fields.annotations.wa_message_id), ['m1', 'm2', 'm3'],
+    'arm order = attribution order (v1 correlation)');
+  const fourth = new FakeItem('f4.pdf');
+  sess.willDownload(fourth, { id: 1, getURL: () => 'u', getTitle: () => '' });
+  await fourth.done('completed');
+  const caps2 = log.events.filter((e) => e.event === 'download_captured');
+  assert.equal(caps2[3].fields.annotations, undefined, 'queue exhausted → later download carries none');
+});
+
+test('annotation queue: TTL-expired head skipped, later live entry still served', async () => {
+  custody.setPendingAnnotation(21, { wa_message_id: 'stale' }, 5); // expires in 5ms
+  custody.setPendingAnnotation(21, { wa_message_id: 'fresh' });    // default ~90s TTL
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(custody.consumePendingAnnotation(21), { wa_message_id: 'fresh' },
+    'expired head dropped silently, first live entry served');
+  assert.equal(custody.consumePendingAnnotation(21), null);
+});
+
+test('annotation queue: fully-expired queue consumes null', async () => {
+  custody.setPendingAnnotation(22, { a: 1 }, 5);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(custody.consumePendingAnnotation(22), null, 'all expired → null');
+  // the tab can arm again cleanly after its queue drained
+  const r = custody.setPendingAnnotation(22, { a: 2 });
+  assert.equal(r.queued, 1, 'fresh queue after full expiry');
+});
+
+test('annotation queue: cap 16 — the 17th arm fails with the structured error', () => {
+  for (let i = 0; i < 16; i++) {
+    const r = custody.setPendingAnnotation(23, { n: i });
+    assert.equal(r.queued, i + 1, 'depth grows to the cap');
+  }
+  assert.throws(() => custody.setPendingAnnotation(23, { n: 16 }),
+    (e) => e instanceof Error && e.message === 'annotation queue full (16)',
+    'queue-full is a structured throw naming the cap');
+  // the refused arm disturbed nothing: the queue still consumes in arm order
+  assert.deepEqual(custody.consumePendingAnnotation(23), { n: 0 });
+  assert.deepEqual(custody.consumePendingAnnotation(23), { n: 1 }, 'arm order intact after a refused arm');
 });
 
 // ---- F2 transient-download-tab seam (ruled 2026-12-11): custody asks the

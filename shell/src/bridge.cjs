@@ -16,7 +16,7 @@ const fs = require('fs');
 const net = require('net');
 const { applyVerb, canDispatch, holderName, initialMeta } = require('./control.cjs');
 const { toURL } = require('./urlnorm.cjs');
-const custody = require('./custody.cjs'); // annotate_next_download slot
+const custody = require('./custody.cjs'); // annotate_next_download queue
 
 // Timeouts are per-verb and page-bound verbs race the clock (a hung
 // renderer must never wedge the bridge; a late result is discarded —
@@ -249,16 +249,23 @@ class Bridge {
       case 'annotate_next_download': {
         // Pre-arm download context (whatsapp-attachment slice): the agent
         // arms wa_chat_jid/wa_message_id BEFORE clicking a message's
-        // download button; custody consumes the slot on the tab's next
-        // download and stamps download_captured.annotations (drain
-        // forwards into File.metadata). Dispatch-gated like input verbs:
+        // download button; custody QUEUES the entry on the tab (per-tab
+        // FIFO, cap 16 — batch-aware slice 5, so "Download all" fan-outs
+        // arm N entries before one click) and the tab's next downloads
+        // consume entries in arm order, stamped into
+        // download_captured.annotations (drain forwards into
+        // File.metadata). The arm result carries queued (depth after the
+        // push) + expires_at (epoch ms) so the agent can see its own
+        // arming state; a queue-full arm throws the structured
+        // `annotation queue full (16)` — surfaced by the handleReq catch
+        // as the plain error line. Dispatch-gated like input verbs:
         // refused on operator-held tabs.
         this.gate(params.tab);
-        const ok = custody.setPendingAnnotation(params.tab, params.annotations);
-        if (!ok) {
+        const armed = custody.setPendingAnnotation(params.tab, params.annotations);
+        if (!armed) {
           throw new Error('annotate_next_download needs an integer tab and a JSON-object annotations payload');
         }
-        return { ok: true, tab: params.tab };
+        return { ok: true, tab: params.tab, queued: armed.queued, expires_at: armed.expires_at };
       }
       case 'save_page': {
         // Save-page custody capture as an agent verb (R5): the same

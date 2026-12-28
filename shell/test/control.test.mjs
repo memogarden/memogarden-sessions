@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { applyVerb, canDispatch, holderName, initialMeta, USE_TABLE, RELEASE_TABLE, OPEN, OPERATOR, AGENT } = require('../src/control.cjs');
 const { Bridge, encodeFrame, createFrameSplitter, FACT_WHITELIST } = require('../src/bridge.cjs');
@@ -362,6 +363,55 @@ test('bridge: save_page — gated like input verbs, delegates {tab,name,mode,ann
   sock.destroy();
   b.close();
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('bridge: annotate_next_download — queue-aware arm result {ok,tab,queued,expires_at}, structured queue-full at cap', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'terr-annot-'));
+  const controls = new Map();
+  const log = new EventLog(tmp, 0, 's', 'm');
+  const b = startBridge(tmp, controls, log);
+  await new Promise((r) => setTimeout(r, 120));
+  const sock = net.connect(path.join(tmp, 'shell.sock'));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // arm result carries the queue depth after the push + the newest entry's
+  // expiry (epoch ms) — the agent sees its own arming state (slice 5)
+  const a1 = await req(sock, 'annotate_next_download', { tab: 1, annotations: { wa_message_id: 'm1' }, actor: 'agent' });
+  assert.equal(a1.ok, true);
+  assert.equal(a1.result.tab, 1);
+  assert.equal(a1.result.queued, 1);
+  assert.equal(typeof a1.result.expires_at, 'number');
+  const a2 = await req(sock, 'annotate_next_download', { tab: 1, annotations: { wa_message_id: 'm2' }, actor: 'agent' });
+  assert.equal(a2.ok, true);
+  assert.equal(a2.result.queued, 2, 'depth grows across arms on one tab');
+
+  // bad payload keeps the plain payload error (not a queue-full)
+  const bad = await req(sock, 'annotate_next_download', { tab: 1, annotations: 'not-an-object', actor: 'agent' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /needs an integer tab and a JSON-object annotations payload/);
+
+  // cap: fill a fresh tab's queue to 16, the 17th arm fails with the
+  // structured error line (the bridge agent sees it verbatim)
+  for (let i = 0; i < 16; i++) {
+    const r = await req(sock, 'annotate_next_download', { tab: 7, annotations: { n: i }, actor: 'agent' });
+    assert.equal(r.ok, true, 'arms 1..16 succeed');
+    assert.equal(r.result.queued, i + 1);
+  }
+  const full = await req(sock, 'annotate_next_download', { tab: 7, annotations: { n: 16 }, actor: 'agent' });
+  assert.equal(full.ok, false);
+  assert.equal(full.error, 'annotation queue full (16)');
+
+  sock.destroy();
+  b.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('annotate_next_download arm result shape (source pin): {ok, tab, queued, expires_at}', () => {
+  const bridgeSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'bridge.cjs'), 'utf8');
+  assert.match(bridgeSrc,
+    /return \{ ok: true, tab: params\.tab, queued: armed\.queued, expires_at: armed\.expires_at \}/,
+    'the annotate_next_download arm result literal must carry queued + expires_at',
+  );
 });
 
 test('agent-actor moves fire the notify hook; operator moves do not', () => {
