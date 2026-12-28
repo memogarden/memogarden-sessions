@@ -1,6 +1,38 @@
-# HANDOVER — browser session host, 2026-11-15/16 night
+# HANDOVER — browser session host (rolling; last updated: agent-surface lane #2, 2026-12-29)
 
-## Constant tab width + post-resize interaction guard (2026-12-28, feat/constant-tab-width — shell/src/chrome/{index.html,renderer.js} + shell/test/{tabstrip.test.mjs,smoke.tabstrip.e2e.mjs}; spec of record: notes/constant-tab-width-spec.md (committed 51ed4af — rulings pinned there); NO git commit — the parent reviews + commits; operator lookover (strip look at boot/after resize + guard feel) + pkgrel bump → build → byte-verify → install + merge are the pending gates)
+## Agent-surface lane #2 (2026-12-29)
+
+Executed the 2026-12-28 surface-analysis handoff
+(~/ngjunsiang/terrarium-surface-analysis-20261228/handoff.md — FG-1..FG-14
+footgun catalog + improvement list; per-slice specs spec-slice{1..7}-*.md
+live beside it) plus the operator's horizontal-drag addendum. Seven slices,
+ALL MERGED to main (da08032):
+
+1. 14ed418 — horizontal-only tab drag (operator addendum; followDrag Y term 0).
+2. e51885e + 3b8f724 — docs-day SKILL.md contract + daemon log hygiene
+   (e51885e missed the docs half; 3b8f724 is the repaired merge — incident
+   recorded in notes/agent-surface-2-slice.md).
+3. 63a2a50 — sessions verb ROOT-scan union (FG-14 listing half) + save_page
+   result enrichment: size/total_size/duration_ms/path (FG-7).
+4. 6c342a8 — drain_status verb + structured trigger_drain return (FG-4+FG-5;
+   staged files = the fact-minted confirmation channel).
+5. da08032 — batch-aware download annotations: per-tab FIFO queue, cap 16,
+   arm-order attribution (FG-2); pattern-matching arm PARKED.
+6. e5ab687 (ROOT repo) — importer auto File→PageVisit originated_from at
+   import (FG-8; resources get the edge too).
+7. f6a5ec1 (api) + 5f43d22 (system) + c10bd8c (client) — /mg query read
+   plane (FG-1): limit/offset aliases canonical-wins, cap 100→500,
+   uuid-DESC tiebreak (entity + fact + delta paths).
+
+Verification: the parent re-ran each slice's gates (py/js suites, smokes)
+before every merge. Go-live: slices 6+7 wait for the api restart; shell JS +
+SKILL arrive at the next natural dehydrate/rehydrate or the -40 install.
+Record of record: notes/agent-surface-2-slice.md (recon re-scopes, ratified
+deviations, missed-commit incident; parked: #9 fetch binary mode, #10 L
+minting surface, #11 lazy-load helpers, trigger-key read-grant widening,
+composite (type,created_at,uuid) index, annotation pattern-matching arm).
+
+## Constant tab width + post-resize interaction guard (2026-12-28, feat/constant-tab-width — shell/src/chrome/{index.html,renderer.js} + shell/test/{tabstrip.test.mjs,smoke.tabstrip.e2e.mjs}; spec of record: notes/constant-tab-width-spec.md (committed 51ed4af — rulings pinned there); MERGED as 17357dd (2026-12-29, agent-surface lane #2 — supersedes this section's original "NO git commit — the parent reviews + commits; operator lookover (strip look at boot/after resize + guard feel) + pkgrel bump → build → byte-verify → install + merge are the pending gates" status; merge done, shell JS install rides the next pkgrel bump)
 
 Operator report: tab sizes are unstable — they resize as tab status changes
 (title arrival, custody flips, hover), shifting × close buttons under a
@@ -77,7 +109,7 @@ instability sources catalogued in the spec. Replaced by ONE uniform width.
   as instant rather than jumpy; 500ms click-dead strip after a resize —
   confirm it reads as protection, not lag.
 
-## Status bubble: Chrome-style link-target preview at the bottom-left of the page area (2026-12-28, feat/tab-reorder SAME branch — bundles with the tab-reorder slice for one pkgrel bump + install — shell/src/statusbubble.cjs + shell/src/chrome/{bubble.html,bubble-preload.cjs} + shell/src/adapter/surface.cjs (createBubble factory) + shell/src/{tabs,main}.cjs wiring + shell/test/{status-bubble.test.mjs,smoke.status-bubble.e2e.mjs} + shell/test/fixtures/status-bubble/{fixture,target}.html + shell/package.json (smoke:status-bubble script) + the save-page-menu.test.mjs onLayout pin extended; spec of record: notes/status-bubble-spec.md; NO git commit — the parent reviews + commits; operator lookover (the bubble look) + merge are the pending gates)
+## Status bubble: Chrome-style link-target preview at the bottom-left of the page area (2026-12-28, feat/tab-reorder SAME branch — bundles with the tab-reorder slice for one pkgrel bump + install — shell/src/statusbubble.cjs + shell/src/chrome/{bubble.html,bubble-preload.cjs} + shell/src/adapter/surface.cjs (createBubble factory) + shell/src/{tabs,main}.cjs wiring + shell/test/{status-bubble.test.mjs,smoke.status-bubble.e2e.mjs} + shell/test/fixtures/status-bubble/{fixture,target}.html + shell/package.json (smoke:status-bubble script) + the save-page-menu.test.mjs onLayout pin extended; spec of record: notes/status-bubble-spec.md; MERGED as 8563e5d (2026-12-28, the tab-reorder bundle — supersedes this section's original "NO git commit — the parent reviews + commits; operator lookover (the bubble look) + merge are the pending gates" status)
 
 Operator request (with a Chrome screenshot): hovering a link shows its
 resolved absolute target URL in a small dark translucent rounded box at the
@@ -168,7 +200,7 @@ when long.
   hidden. Regression smokes green from this worktree: smoke:tab-reorder,
   smoke:tabstrip, smoke:opener, smoke:fence, smoke:background-open.
 
-## Tab reorder: chrome-strip pointer drag + move_tab_left/right hotkeys (2026-12-28, feat/tab-reorder — shell/src/{keymap,tabs,main}.cjs + shell/src/chrome/{index.html,renderer.js} + shell/test/{tab-reorder.test.mjs,smoke.tab-reorder.e2e.mjs} + shell/package.json (smoke:tab-reorder script) + shell/docs/keymap.md; spec of record: notes/tab-reorder-spec.md (rulings pinned there — not relitigated here); NO git commit — the parent reviews + commits; operator lookover (physical Ctrl+Shift+PgUp/PgDn confirmation) + merge are the pending gates)
+## Tab reorder: chrome-strip pointer drag + move_tab_left/right hotkeys (2026-12-28, feat/tab-reorder — shell/src/{keymap,tabs,main}.cjs + shell/src/chrome/{index.html,renderer.js} + shell/test/{tab-reorder.test.mjs,smoke.tab-reorder.e2e.mjs} + shell/package.json (smoke:tab-reorder script) + shell/docs/keymap.md; spec of record: notes/tab-reorder-spec.md (rulings pinned there — not relitigated here); MERGED as 8563e5d (2026-12-28, tab-reorder bundle — supersedes this section's original "NO git commit — the parent reviews + commits; operator lookover (physical Ctrl+Shift+PgUp/PgDn confirmation) + merge are the pending gates" status), horizontal-axis restriction added by 14ed418 (2026-12-29)
 
 Operator request: click-and-drag tab reordering in the chrome strip (Chrome
 parity — the dragged tab follows the pointer, siblings shift live) +
@@ -255,7 +287,7 @@ binding, operator-named). Both surfaces share ONE model seam.
   `window.__smokeState` lives in the chrome PAGE world — read it via
   win.evaluate, never app.evaluate (main has no `window`).
 
-## Held-tab hotkeys: registry-gated fence + blocked-hotkey chip (2026-12-28, feat/agent-held-hotkeys — shell/src/{keymap,tabs,main,find}.cjs + shell/src/chrome/{index.html,renderer.js,chrome-preload.cjs} + shell/test/{keymap.test.mjs,held-hotkeys.test.mjs,smoke.held-hotkeys.e2e.mjs} + docs/keymap.md + README.md; note: notes/held-hotkeys-slice.md; lookover shots: notes/held-hotkeys-chip-toolbar.png + notes/held-hotkeys-held-banner.png; operator lookover + merge + pkgrel are the pending gates)
+## Held-tab hotkeys: registry-gated fence + blocked-hotkey chip (2026-12-28, feat/agent-held-hotkeys — shell/src/{keymap,tabs,main,find}.cjs + shell/src/chrome/{index.html,renderer.js,chrome-preload.cjs} + shell/test/{keymap.test.mjs,held-hotkeys.test.mjs,smoke.held-hotkeys.e2e.mjs} + docs/keymap.md + README.md; note: notes/held-hotkeys-slice.md; lookover shots: notes/held-hotkeys-chip-toolbar.png + notes/held-hotkeys-held-banner.png; MERGED as 8be406b (2026-12-28, agent-surface lane — supersedes this section's original "operator lookover + merge + pkgrel are the pending gates" status)
 
 Operator report: Ctrl+T dead on an agent-held tab — and the blanket fence
 killed ALL operator hotkeys, not just that one. Root cause: the shield's
@@ -308,7 +340,7 @@ ways).
   README keymap section line; find.cjs fence comment rewritten (find now
   opens on fenced tabs — read-only).
 
-## Cert gate + auth pane: TLS-cert Proceed path + Basic-auth prompt (2026-12-28, feat/cert-gate — shell/src/{certgate,authpane,tabs,main}.cjs + shell/src/chrome/{cert-gate.html,certgate-preload.cjs,auth-pane.html,authpane-preload.cjs} + shell/test/{certgate,authpane}.test.mjs + smoke.cert-gate.e2e.mjs + fixtures/cert-gate; note: notes/cert-gate-slice.md; UI lookover + merge + package-install are the pending gates)
+## Cert gate + auth pane: TLS-cert Proceed path + Basic-auth prompt (2026-12-28, feat/cert-gate — shell/src/{certgate,authpane,tabs,main}.cjs + shell/src/chrome/{cert-gate.html,certgate-preload.cjs,auth-pane.html,authpane-preload.cjs} + shell/test/{certgate,authpane}.test.mjs + smoke.cert-gate.e2e.mjs + fixtures/cert-gate; note: notes/cert-gate-slice.md; MERGED as 3995916 (2026-12-28, agent-surface lane — supersedes this section's original "UI lookover + merge + package-install are the pending gates" status)
 
 The router-shaped recovery slice: main-frame TLS cert failures on the ACTIVE
 tab get a SaveModal-family overlay (`certgate.cjs`) with an explicit Proceed —
@@ -444,7 +476,7 @@ drains main + resources with `contained_by` edges.
   sessions.yaml) and this section; both worktrees left UNCOMMITTED for
   parent review per protocol.
 
-## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; merge/push/pkgrel pending in parent)
+## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; MERGED as 1b32c9d (2026-12-16) + installed 0.1.0-34 — supersedes this section's original "merge/push/pkgrel pending in parent" status)
 
 `terrarium open <name> <local-path>` died silently when a desktop launcher
 drove it: Dolphin → KIO `kde-open` → `terrarium.desktop` Exec
@@ -490,7 +522,7 @@ The fix normalizes at the single seam where bare paths can enter:
 - Verified: full unit suite green from this worktree (counts in the slice
   report); no smokes/electron (parent owns live verification).
 
-## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; merge/push/pkgrel pending in parent)
+## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; MERGED as 4e77475 (2026-12-15, the branch-head docs commit of the reservation + rename stack) + installed 0.1.0-33 — supersedes this section's original "merge/push/pkgrel pending in parent" status)
 
 Every external link click targets `terrarium open default %u` (the desktop
 Exec), but nothing in the code treated that name as special: a future
@@ -589,7 +621,7 @@ took the active slot.
 - Open sessions pick the new shell up at their next natural
   dehydrate/rehydrate (shell JS loads at process start).
 
-## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; merge + pkgrel pending quiet-host smokes)
+## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; MERGED as 9a2bbd5 + 718dc03 (2026-12-11 — supersedes this section's original "merge + pkgrel pending quiet-host smokes" status; installed as 0.1.0-31, main ab110f9)
 
 From the 12-11 HRP payroll batch UX review (63 pay advices, operator
 findings F1/F3 + ruling F2):
@@ -665,7 +697,7 @@ drain was saturating the box (load 30, docling ~1 PDF/min).
 Open sessions pick the shell up at their next natural
 dehydrate/rehydrate; operator lookover rides the usual UI gate.
 
-## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; pkgrel 0.1.0-30 pending install)
+## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; MERGED as c932ac9 (2026-12-11) + INSTALLED as 0.1.0-30 — supersedes this section's original "pkgrel 0.1.0-30 pending install" status)
 
 Operator ruling (12-11, from the many-tabs screenshot): the custody pin
 drowned the tab grip at min width, and the strip CLIPPED overflow with no
@@ -1868,14 +1900,14 @@ the how-to lives here.
 
 ```bash
 cd ~/memogarden/wt/memogarden/sessions-spike
-.venv/bin/python -m memogarden_sessions.cli create|open|close|list ...
-.venv/bin/python -m memogarden_sessions.cli open <name> --governed [url]
-.venv/bin/python -m memogarden_sessions.cli tabs|send|grant|commandeer|release ...
-.venv/bin/python -m memogarden_sessions.cli daemon start|stop
-.venv/bin/python -m scenarios.exhibit_a [--auto]     # mock-bank handover
-.venv/bin/python -m scenarios.real_bank --bank dbs|uob
-.venv/bin/python -m scenarios.fetch_extensions       # re-harvest updates
-.venv/bin/python -m pytest tests/ -q
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli create|open|close|list ...
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli open <name> --governed [url]
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli tabs|send|grant|commandeer|release ...
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli daemon start|stop
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.exhibit_a [--auto]     # mock-bank handover
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.real_bank --bank dbs|uob
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.fetch_extensions       # re-harvest updates
+PYTHONPATH=<this-checkout> ~/memogarden/memogarden-api/.venv/bin/python -m pytest tests/ -q
 ```
 
 Env: `MEMOGARDEN_SESSIONS_ROOT` (default `~/.local/share/memogarden/sessions/`),
