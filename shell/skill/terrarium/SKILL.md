@@ -17,7 +17,10 @@ verb set.
 
 - **Bridge daemon running** — listens on
   `~/.local/share/memogarden/sessions/daemon.sock`; log at
-  `~/.local/state/terrarium/bridge-daemon.log`. **The repo has no `.venv`**:
+  `~/.local/state/terrarium/bridge-daemon-stdout.log` (the auto-spawn
+  appends there). Any legacy `bridge-daemon.log` is renamed to
+  `bridge-daemon.log.stale` at daemon startup, and every daemon log line
+  is UTC-timestamped (`[YYYY-MM-DDTHH:MM:SSZ] …`). **The repo has no `.venv`**:
   the daemon runs on the memogarden-api venv's interpreter with this
   checkout importable —
   `~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.bridge_daemon`.
@@ -89,7 +92,7 @@ surface is the complete one).
 | `tabs` | session | no | list tabs (id, `control`: open/operator/agent, `useQueued`, url). **Always run first** — ids renumber across session restarts |
 | `use` | session tab [reason] [wait] | — | exclusive use: open → yours now (operator pinged); operator-held → **queues and BLOCKS until their release** (default `wait=None` = no timeout; `wait=N` withdraws after N s; `wait=0` queue-and-return). Overtaken by their take-over or tab close → error; re-`use` to re-queue |
 | `release` | session tab | — | let go → open. While only queued: withdraws your ask |
-| `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (a `use` at birth); `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https; absolute paths `/x`, `~/x` resolve to `file://`). Run `tabs` after: you need the new id, and ids renumber |
+| `new_tab` | session [url] [reason] | — | open a NEW tab in the session — **born agent-held** (a `use` at birth); `reason` shows on the held banner. `url` optional (omnibox semantics — bare hosts get https; absolute paths `/x`, `~/x` resolve to `file://`). The result CARRIES the new tab (`{tab, control}`) — no `tabs` round-trip for the tab you just made; ids still renumber across session restarts, so `tabs` before touching OTHER tabs remains right |
 | `close_tab` | session tab | — | close a tab YOU hold — the tidy-up half of `new_tab`; scratch tabs don't linger. Refused on open and operator-held tabs (the operator's browsing is theirs) |
 | `snapshot` | session tab | no | interactive elements with refs (`e1`, `e2`, …), values, **selection state** (`checked`/`pressed`/`selected`/`disabled`) + page text. Your targeting map AND your verification channel |
 | `content` | session tab | no | page text. **BLIND to form values** — it reads textContent; JS-set values live in `.value` and verify as "vanished" here. Verify fills via `snapshot`, never `content` |
@@ -97,9 +100,12 @@ surface is the complete one).
 | `wait_for` | session tab --text S \| --text-gone S \| --selector CSS \| --quiet SEC [--timeout N] | no | **Settle before snapshot** — SPAs re-render async after every dispatch; replaces guess-and-re-snapshot loops. Exactly one condition; resolves `{ok, waitedMs}` (expiry: `{ok:false, timedOut}` — re-check with snapshot/query, a timed-out condition may still land later). `--quiet` = no DOM mutations for N s and never settles on live SPAs — prefer `--text`/`--selector` there. Composes: click → wait_for → snapshot |
 | `fill` | session tab ref value | dispatch | set a field via the native value setter (React controlled inputs commit; fires input/change). Allowed on open + agent-held; refused on operator-held |
 | `click` | session tab ref \| sel [--real] | dispatch | click an element (scrolls into view). **Refs dispatch a REAL pointer sequence** (issue #28: trusted mouseMove→mouseDown→mouseUp at the element's center — activates pointer-gated rows like WhatsApp Web chat rows that ignore synthetic `el.click()`); CSS selectors stay synthetic unless `--real`. Results tell the truth: `mode` = `real` \| `synthetic` \| `synthetic-fallback` (auto-fallback when the real path can't deliver), `delivered`/`hit` on real clicks. Works on background (`--background`, never-mapped) sessions too — the shell ships `allow-pre-commit-input` (0.1.0-15, 3fc30d4) because Chromium's paint holding otherwise suppresses input forever on unmapped windows for http(s) tabs; a `synthetic-fallback` result there means an OLD build (<0.1.0-15), not a platform limit. **BUT a real click on a never-mapped window MAPS it** — one operator-visible popup carrying focus, per dispatch (the #27×#28 conflict). Background ticks default to synthetic; opt into `--real` deliberately |
+| `scroll` | session tab [selector] [--top N] [--by N] | dispatch | pure-JS scroll on a container (`selector`) or the page — sets `scrollTop = --top` or `scrollTop += --by` (exactly one). Returns {ok, scrollTop, scrollHeight, clientHeight} so you can compute the next step. NO lazy-load settle guarantee — newly revealed content may still be loading; follow with `wait_for`/`snapshot`. Unmapped-safe in `--background` sessions |
 | `navigate` | session tab url | dispatch | in-place navigation — control persists. Url as in `new_tab`: absolute paths (`/x`, `~/x`) resolve to `file://`. Refs die; re-snapshot after |
 | `press_key` | session tab key [modifiers] [target] | dispatch | real keystrokes: printable chars insert text; special keys (Enter, Tab, Escape, ArrowLeft, …) fire real keydowns — the fix for slider-bound/masked inputs that revert synthetic value-sets. `target` = focus-then-type |
 | `set_files` | session tab paths [target] [index] | dispatch | set files on `<input type=file>` (absolute local paths, comma-separated in CLI) — the upload-handover killer. Change events fire; upload handlers run |
+| `annotate_next_download` | session tab '<json>' | dispatch | arm ONE per-tab context slot consumed by the NEXT download started on that tab (e.g. `{"wa_chat_jid":…, "wa_message_id":…}`) — arm IMMEDIATELY before the triggering click: single slot, ~90s TTL, consumed by the first download whether it matched or not. Refused on operator-held tabs |
+| `save_page` | session tab [--mode mhtml\|html\|html+assets] [--name N] [--annotation '<json>'] | dispatch | capture the WHOLE page into the downloads/ custody stream (drains as File facts). Modes: `mhtml` (default, single file) / `html` / `html+assets` (main + resources). `--annotation` rides the verb DIRECTLY — it does NOT consume annotate_next_download's slot (savePage never fires will-download). ~60s budget (the client waits 70s). Result {ok, mode, filename, filenames, resources}. NO actor param — the actor resolves from tab control state at capture time. Large media pages can be hundreds of MB — check disk budget first |
 | `fetch` | session tab url [--max-bytes N] | dispatch | page-context authenticated fetch from the tab (cookies apply); CORS applies cross-origin; returns {status, ok, contentType, body, bytes, total, truncated}; default cap 100k, hard cap 1M |
 | `screenshot` | session tab [--out F] [--clip x,y,w,h] | no | tab → PNG file. Default lands in the session's `screenshots/` dir — **a custody stream**: it drains as Attachment facts like downloads, so a login-QR capture becomes trajectory. `--out` = absolute override; `--clip` = viewport-relative CSS pixels. Multimodal agents can Read the returned `path` directly. Debugger-free (no DevTools conflict). Captures the session's ACTIVE tab — an inactive tab of a shown window is a detached view with no capture surface and fails fast with `no capture surface` (a `--background` boot's active tab captures fine) |
 
@@ -248,6 +254,26 @@ publish click. Never trust a single post-fill snapshot on such pages.
    use/new_tab into an operator's session without their explicit say-so
    for that session. Daemon restarts are always safe (it owns no browser
    handles).
+
+## Recipes
+
+**SPA artifact export** (claude.ai-style): inventory via the site's own
+API from page context (`fetch` — expect truncation above the 1 MB hard
+cap), then walk docs one by one through the UI path (side panel →
+more-options menu → "Download as MD"). `annotate_next_download`
+IMMEDIATELY before each activation — single slot, ~90s TTL, consumed on
+the first download. "Download all" is only for binary fan-outs (the
+annotation slot cannot attribute per-file there).
+
+**Whole-page capture** (`save_page`): pick the mode deliberately; large
+media pages can be hundreds of MB — check disk budget first; sizes are
+visible in the `download_captured` events (events.jsonl).
+
+**Staging is ephemeral, verify by events**: staging is swept ~12s after
+capture (ack-delete = the File fact committed) — copy files out
+immediately; recovery if you missed the window = AttachmentStore via
+the File fact sha. Verify by counting `download_captured` events in
+events.jsonl, never staging dir listings (files vanish mid-run).
 
 ## Known limitations (tell the operator, don't hide them)
 
