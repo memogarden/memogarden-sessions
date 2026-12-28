@@ -1,5 +1,82 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Constant tab width + post-resize interaction guard (2026-12-28, feat/constant-tab-width — shell/src/chrome/{index.html,renderer.js} + shell/test/{tabstrip.test.mjs,smoke.tabstrip.e2e.mjs}; spec of record: notes/constant-tab-width-spec.md (committed 51ed4af — rulings pinned there); NO git commit — the parent reviews + commits; operator lookover (strip look at boot/after resize + guard feel) + pkgrel bump → build → byte-verify → install + merge are the pending gates)
+
+Operator report: tab sizes are unstable — they resize as tab status changes
+(title arrival, custody flips, hover), shifting × close buttons under a
+stationary cursor. The old CSS sized tabs by TITLE CONTENT (`flex: 0 1
+auto; max-width: 220px; min-width: 64px` + a 96px min-width rule for
+`.active/.agent-held/.op-held/.queued-ask` + a hover-grow rule) — six
+instability sources catalogued in the spec. Replaced by ONE uniform width.
+
+- **Model (renderer.js):** every tab shares `W = clamp(96, 220,
+  floor((tabsEl.clientWidth − (n−1)·2 − 1) / n))` — TAB_W_MIN=96,
+  TAB_W_MAX=220, TAB_GAP=2; a pure function of (tab count, strip width)
+  and NOTHING else. Applied via a `--tab-w` custom property on #tabs; CSS
+  `.tab { width: var(--tab-w, 96px); flex: 0 0 var(--tab-w, 96px); }` (the
+  96px fallback covers first paint). Recompute triggers — the COMPLETE
+  list: render()'s top-of-function `applyTabWidth()` (memo key
+  `'n|clientWidth'` makes state pushes W-neutral: title/custody/loading
+  recompute at the same key and no-op) + a 150ms-debounced window resize
+  listener (applyTabWidth + updateFades — replaces the bare
+  `addEventListener('resize', updateFades)` wiring). Same-W recomputes do
+  nothing. No animation (pinned): width snaps. Past the 96 floor the
+  scroll strip (wheel conversion + edge fades, 0.1.0-30) takes over;
+  reveal-on-switch and the drag code are untouched.
+- **Guard (operator addendum):** any ACTUAL W change engages a 500ms
+  (RESIZE_GUARD_MS) pointer-interaction guard — `#tabs.resize-guard .tab {
+  pointer-events: none; }` kills activation click, ×, ⬅ grab, ⮕ release,
+  📌 (reveal + click) and drag engagement (the drag pointerdown resolves
+  `closest('.tab')`, null under pointer-events:none). Rationale: a click
+  in flight or aimed from muscle memory must not land on a close button
+  that just moved — 500ms ≈ visual-reaction latency (~200-250ms) +
+  in-flight click (~150-250ms). Restart-safe timer (continuous resizes
+  keep the guard fresh until the LAST move). Keyboard accelerators are
+  main-process and NOT affected; the `+` newtab button is deliberately not
+  guarded (creating a tab is recoverable, × is destructive).
+- **SPEC BUG FOUND LIVE — #tabwrap flex-grow 1 is load-bearing:** the spec
+  assumed `tabsEl.clientWidth` is content-independent ("the #tabs
+  viewport"), but `#tabwrap { flex: 0 1 auto }` HUGS CONTENT whenever tabs
+  fit — probe showed clientWidth tracking content exactly (16 tabs at the
+  floor → clientWidth 1566 = 16·96+15·2), so W could NEVER leave the 96px
+  floor, the guard was dead code, and the measure→relayout loop the slice
+  kills came back. Fix: `#tabwrap { flex: 1 1 auto }` (overflow still
+  shrinks it; `min-width: 0` stays) — the viewport is now the AVAILABLE
+  strip width (Chrome's own model: tabs fill the strip, capped at max).
+  Flagged for the parent: the spec's implementation plan does not list
+  this one-word CSS change, but its formula + smoke §6 are unachievable
+  without it.
+- **SECOND LIVE FIND — first application never guards:** the first
+  `applyTabWidth()` at boot is NOT a "move" (no settled layout to aim at
+  yet) and must not freeze the strip — with the naive init the boot
+  application engaged the guard and smoke:tab-reorder's fast post-launch
+  drag was eaten (0 dragging). `tabW` starts null; the first application
+  sets the var without the guard; every LATER actual change guards.
+- **Verification:** units 385→387 (tabstrip.test.mjs: the two obsolete
+  pins rewritten — 'hover grows…' → no-hover-growth + guard-rule present;
+  'state-scoped min-widths…' → `width/flex: var(--tab-w, 96px)` present +
+  `min-width: 64px` and the 4-state rule ABSENT; new renderer pins:
+  constants incl. RESIZE_GUARD_MS=500, pure computeTabWidth, memo key,
+  same-W no-op, first-application exemption, debounced resize wiring,
+  render() top call; the fades pin's resize regex updated to the debounced
+  wiring — the spec's "keep the fades test untouched" cannot coexist with
+  its own "replace the bare resize wiring", intent kept). smoke:tabstrip
+  rewritten: §4 at-rest width == 96 ±0.5 + hover reveals the pin with NO
+  geometry change; §5 custody flip width-identical before/during/after
+  (the old instability trigger) + release never hides; NEW §6: 16th tab at
+  the floor → no guard; widen to 1800 (W>96 with 16 tabs needs clientWidth
+  ≥ 1567 — 1700 left the strip ONE px short, found by probe) → guard live,
+  REAL click on a non-active tab dead (event targets verified #tabs), same
+  click after expiry activates; all-tab width equality ±0.5 throughout.
+  Full smoke corpus green (held-hotkeys / tab-reorder / status-bubble
+  re-verified after the boot-guard fix; the rest ran pre-fix — the fix
+  only REMOVES a boot-time blocking window, so those passes hold).
+- **Operator lookover asks:** tabs now stretch toward 220px on wide
+  windows / few tabs (Chrome-style fill) instead of hugging content —
+  confirm the look; width snaps (no animation, pinned) — confirm it reads
+  as instant rather than jumpy; 500ms click-dead strip after a resize —
+  confirm it reads as protection, not lag.
+
 ## Status bubble: Chrome-style link-target preview at the bottom-left of the page area (2026-12-28, feat/tab-reorder SAME branch — bundles with the tab-reorder slice for one pkgrel bump + install — shell/src/statusbubble.cjs + shell/src/chrome/{bubble.html,bubble-preload.cjs} + shell/src/adapter/surface.cjs (createBubble factory) + shell/src/{tabs,main}.cjs wiring + shell/test/{status-bubble.test.mjs,smoke.status-bubble.e2e.mjs} + shell/test/fixtures/status-bubble/{fixture,target}.html + shell/package.json (smoke:status-bubble script) + the save-page-menu.test.mjs onLayout pin extended; spec of record: notes/status-bubble-spec.md; NO git commit — the parent reviews + commits; operator lookover (the bubble look) + merge are the pending gates)
 
 Operator request (with a Chrome screenshot): hovering a link shows its
