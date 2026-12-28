@@ -445,6 +445,42 @@ test('enumeration error: zero download_captured AT ALL (main included) + cleanup
   assert.equal(calls.length, 1, 'savePage itself succeeded — the failure is enumeration');
 });
 
+// ---- slice 3: save_page result enrichment (handoff #8, FG-7) ----
+
+test('save_page result enrichment: the verb return carries size/total_size/duration_ms/path (source pin)', () => {
+  const tabsSrc = fs.readFileSync(path.join(shellDir, 'src', 'tabs.cjs'), 'utf8');
+  assert.match(tabsSrc,
+    /return \{[^}]*\bsize\b[^}]*total_size: totalSize[^}]*duration_ms: durationMs[^}]*path: target[^}]*\}/,
+    'the savePage return literal must carry size, total_size, duration_ms and path',
+  );
+});
+
+test('save_page result enrichment: sizes and staging path ride the return (FG-7 — the 12-28 lane wrote 1,655.7 MB blind)', async () => {
+  const dir = tmpDir();
+  const log = fakeLog();
+  const tabs = newTabs(dir, log);
+  const resources = [['b.css', 'body { color: red }'], ['img/a.png', 'PNGBYTES']];
+  const { impl } = stubSavePage({ resources });
+  stubTab(tabs, { save: impl });
+
+  const res = await tabs.savePage({ name: 'Sized.html', mode: 'html+assets' });
+
+  const mainBytes = Buffer.byteLength('<html>saved page</html>');
+  assert.equal(res.size, mainBytes, 'size = main file bytes');
+  assert.equal(res.total_size, mainBytes + Buffer.byteLength('body { color: red }') + Buffer.byteLength('PNGBYTES'),
+    'total_size = main + ALL enumerated resource files');
+  assert.equal(res.path, path.join(dir, 'Sized.html'), 'path = absolute staging path of the main file');
+  assert.ok(Number.isInteger(res.duration_ms) && res.duration_ms >= 0,
+    'duration_ms present (wraps the awaited savePage call)');
+
+  // mhtml (nothing enumerated): total_size == size
+  const solo = stubSavePage();
+  stubTab(tabs, { id: 2, save: solo.impl });
+  const res2 = await tabs.savePage({ tab: 2, name: 'Solo.mhtml', mode: 'mhtml' });
+  assert.equal(res2.size, mainBytes);
+  assert.equal(res2.total_size, mainBytes, 'mhtml: total_size == size (zero enumerated resources)');
+});
+
 // ---- pane-tracker parity (the main.cjs wiring shape) ----
 
 test('tracker parity: rows appear via the main-wired feed; re-save of the same bytes marks dup', async () => {
