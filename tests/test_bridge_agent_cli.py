@@ -257,3 +257,159 @@ def test_save_page_flags_and_defaults_reach_the_daemon(tmp_path):
     assert "name" not in p2
     assert "annotation" not in p2
     assert _json.loads(r2.stdout)["ok"] is True
+
+
+# ---- agent-surface slice (2026-12-28): new_tab strict scanning, tabs
+# --compact, BridgeError one-line. The usage-error cases below exit
+# BEFORE any daemon connection; the wire cases run against a fake
+# daemon.sock (test_save_page pattern).
+
+def test_new_tab_unknown_flag_is_usage_not_a_omnibox_search():
+    """`new_tab default --verb X` must error loudly — the old bypass fed the
+    literal --verb to the omnibox (DuckDuckGo searched the flag string)."""
+    r = run_cli("new_tab", "default", "--verb", "x")
+    assert r.returncode == 1
+    assert "unknown flag: --verb" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_new_tab_value_flag_without_value_is_usage():
+    r = run_cli("new_tab", "default", "--url")
+    assert r.returncode == 1
+    assert "--url needs a value" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_new_tab_url_given_twice_is_usage():
+    r = run_cli("new_tab", "default", "https://a.example/", "--url", "https://b.example/")
+    assert r.returncode == 1
+    assert "url given twice" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_new_tab_too_many_positionals_is_usage():
+    r = run_cli("new_tab", "default", "https://a.example/", "reason", "extra")
+    assert r.returncode == 1
+    assert "too many arguments" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def _serve_fake_daemon(sock_path, requests, make_result):
+    """One-connection-at-a-time fake daemon.sock (save_page test pattern):
+    records requests, replies make_result(req) -> full envelope."""
+    import asyncio
+    import json as _json
+    import threading
+
+    ready = threading.Event()
+
+    def serve():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        async def run():
+            async def client(reader, writer):
+                line = await reader.readline()
+                req = _json.loads(line)
+                requests.append(req)
+                writer.write((_json.dumps(make_result(req)) + "\n").encode())
+                await writer.drain()
+                writer.close()
+            server = await asyncio.start_unix_server(client, sock_path)
+            ready.set()
+            async with server:
+                await server.serve_forever()
+
+        loop.run_until_complete(run())
+
+    threading.Thread(target=serve, daemon=True).start()
+    assert ready.wait(timeout=5), "fake daemon did not start"
+
+
+def _cli_with_root(root):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    env["MEMOGARDEN_SESSIONS_ROOT"] = str(root)
+
+    def cli(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "memogarden_sessions.bridge_agent", *args],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+    return cli
+
+
+def test_new_tab_flags_and_positionals_reach_the_daemon(tmp_path):
+    import json as _json
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": {"tab": 7, "control": "agent"}})
+    cli = _cli_with_root(root)
+
+    # flag aliases
+    r = cli("new_tab", "s", "--url", "https://x.example/", "--reason", "for the probe")
+    assert r.returncode == 0, r.stderr
+    p = requests[0]["params"]
+    assert p["session"] == "s" and p["url"] == "https://x.example/"
+    assert p["reason"] == "for the probe"
+    assert _json.loads(r.stdout) == {"tab": 7, "control": "agent"}
+
+    # bare positional form still works (back-compat)
+    r2 = cli("new_tab", "s", "https://y.example/", "another reason")
+    assert r2.returncode == 0, r2.stderr
+    p2 = requests[1]["params"]
+    assert p2["url"] == "https://y.example/" and p2["reason"] == "another reason"
+
+    # flags only, no session positional → default session
+    r3 = cli("new_tab", "--url", "https://z.example/")
+    assert r3.returncode == 0, r3.stderr
+    assert requests[2]["params"]["session"] == "default"
+    assert requests[2]["params"]["url"] == "https://z.example/"
+    assert "reason" not in requests[2]["params"]
+
+
+def test_tabs_compact_renders_id_control_title_url_tsv(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    rows = {"tabs": [
+        {"id": 1, "control": "open", "title": "Docs", "url": "https://docs.example/"},
+        {"id": 2, "control": "agent", "title": "Scratch tab",
+         "url": "file:///tmp/x.html", "loading": True, "active": True},
+    ], "activeId": 2, "session": "s"}
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": rows})
+    cli = _cli_with_root(root)
+
+    r = cli("tabs", "s", "--compact")
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines == [
+        "1\topen\tDocs\thttps://docs.example/",
+        "2\tagent\tScratch tab\tfile:///tmp/x.html",
+    ]
+
+    # default (no --compact) stays full JSON
+    r2 = cli("tabs", "s")
+    assert r2.returncode == 0, r2.stderr
+    import json as _json
+    assert _json.loads(r2.stdout) == rows
+
+
+def test_bridge_error_is_one_line_no_traceback(tmp_path):
+    """The daemon's error message IS the content: one `bridge_agent: …`
+    line on stderr, exit 1 — no agent-side traceback (agent-surface
+    slice; the generic-"request failed" shape is gone with it)."""
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": False, "error": "no such tab 9"})
+    cli = _cli_with_root(root)
+    r = cli("screenshot", "s", "9")
+    assert r.returncode == 1
+    assert r.stderr.strip() == "bridge_agent: no such tab 9"
+    assert "Traceback" not in r.stderr
+    assert "request failed" not in r.stderr

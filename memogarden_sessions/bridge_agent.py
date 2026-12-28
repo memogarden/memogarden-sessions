@@ -347,6 +347,20 @@ def _scan_flags(args: list[str], value_flags: tuple[str, ...],
     return pos, fl
 
 
+def _tabs_compact_lines(res: dict) -> list[str]:
+    """`tabs --compact` renderer (agent-surface slice): id/control/title/url
+    TSV — one row per tab, glanceable on a phone, still paste-able."""
+    lines = []
+    for row in res.get("tabs", []):
+        lines.append("\t".join([
+            str(row.get("id")),
+            str(row.get("control", "open")),
+            str(row.get("title", "") or ""),
+            str(row.get("url") or ""),
+        ]))
+    return lines
+
+
 def _usage(err: str | None = None) -> None:
     """Usage text. With `err`: stderr + exit 1; without: stdout (help).
     Bare invocation is an ERROR — it used to fall through to `tabs`
@@ -357,10 +371,15 @@ def _usage(err: str | None = None) -> None:
         "  sessions                                list live sessions + their tabs\n"
         "                                          (daemon-known; unreachable shells\n"
         "                                          list with an error, not silently)\n"
-        "  tabs <session>                          list tabs + control state (run first)\n"
+        "  tabs <session> [--compact]              list tabs + control state (run first);\n"
+        "                                          --compact prints id/control/title/url TSV\n"
         "  use <session> <tab> [reason]            exclusive use; CLI form queues without blocking\n"
         "  release <session> <tab>                 let go / withdraw a queued ask\n"
-        "  new_tab [session] [url] [reason]        new tab, born agent-held\n"
+        "  new_tab [session] [--url U] [--reason R]\n"
+        "                                          new tab, born agent-held ([url] [reason]\n"
+        "                                          positionals still work — the flags are\n"
+        "                                          strict-scanned aliases: a stray --verb\n"
+        "                                          errors instead of opening a search)\n"
         "  close_tab <session> <tab>               close a tab YOU hold (new_tab's tidy-up half)\n"
         "  snapshot <session> <tab> [--out F]      a11y-ish refs (full JSON; --out writes the file)\n"
         "  content <session> <tab> [--out F]       page text (untruncated; --out writes the file)\n"
@@ -415,7 +434,13 @@ if __name__ == "__main__":
         if verb == "sessions":
             print(json.dumps(a.sessions(), indent=2))
         elif verb == "tabs":
-            print(json.dumps(a.tabs(session), indent=2))
+            pos, fl = _scan_flags(args, (), ("--compact",))
+            res = a.tabs(pos[0] if pos else "default")
+            if "--compact" in fl:
+                for line in _tabs_compact_lines(res):
+                    print(line)
+            else:
+                print(json.dumps(res, indent=2))
         elif verb == "use":
             # use <session> <tab> [reason] — CLI form queues WITHOUT blocking
             # (wait=0): the import surface is the complete one (default there
@@ -425,9 +450,22 @@ if __name__ == "__main__":
         elif verb == "release":
             print(json.dumps(a.release(session, int(args[1]))))
         elif verb == "new_tab":
-            # new_tab [session] [url] [reason]
-            print(json.dumps(a.new_tab(session, args[1] if len(args) > 1 else None,
-                                       args[2] if len(args) > 2 else None)))
+            # new_tab [session] [url] [reason] — --url/--reason are strict-
+            # scanned value-flag aliases for the positionals: `new_tab default
+            # --url X` opens X (the old bypass fed the literal "--url" to the
+            # omnibox and DuckDuckGo searched it), and a stray --flag errors
+            # loudly instead of silently changing meaning.
+            pos, fl = _scan_flags(args, ("--url", "--reason"))
+            if len(pos) > 3:
+                _usage("new_tab: too many arguments (expected [session] [url] [reason])")
+            if "--url" in fl and len(pos) > 1:
+                _usage("new_tab: url given twice (positional and --url)")
+            if "--reason" in fl and len(pos) > 2:
+                _usage("new_tab: reason given twice (positional and --reason)")
+            ntab_session = pos[0] if pos else "default"
+            ntab_url = fl.get("--url", pos[1] if len(pos) > 1 else None)
+            ntab_reason = fl.get("--reason", pos[2] if len(pos) > 2 else None)
+            print(json.dumps(a.new_tab(ntab_session, ntab_url, ntab_reason)))
         elif verb == "close_tab":
             print(json.dumps(a.close_tab(session, int(args[1]))))
         elif verb == "snapshot":
@@ -543,3 +581,9 @@ if __name__ == "__main__":
         _usage(f"{verb}: missing arguments")
     except ValueError as exc:
         _usage(f"{verb}: bad argument ({exc})")
+    except BridgeError as exc:
+        # one line, no traceback (agent-surface slice): the daemon's error
+        # message IS the content — a stack of agent frames is noise on a
+        # CLI surface agents read
+        print(f"bridge_agent: {exc}", file=sys.stderr)
+        sys.exit(1)
