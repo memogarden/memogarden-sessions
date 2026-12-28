@@ -476,7 +476,7 @@ drains main + resources with `contained_by` edges.
   sessions.yaml) and this section; both worktrees left UNCOMMITTED for
   parent review per protocol.
 
-## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; merge/push/pkgrel pending in parent)
+## Local-file open: KIO passes bare paths — toURL gains path support + CLI `--mg-url` normalization (2026-12-16/17, feat/local-file-open — shell/src/urlnorm.cjs + shell/bin/terrarium.js + tests/docs; MERGED as 1b32c9d (2026-12-16) + installed 0.1.0-34 — supersedes this section's original "merge/push/pkgrel pending in parent" status)
 
 `terrarium open <name> <local-path>` died silently when a desktop launcher
 drove it: Dolphin → KIO `kde-open` → `terrarium.desktop` Exec
@@ -522,7 +522,7 @@ The fix normalizes at the single seam where bare paths can enter:
 - Verified: full unit suite green from this worktree (counts in the slice
   report); no smokes/electron (parent owns live verification).
 
-## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; merge/push/pkgrel pending in parent)
+## Reserved `default` session: the link-handoff contract formalized (2026-12-15, feat/default-session-link-handoff — bin/terrarium.js + memogarden_sessions/store.py + packaging/docs; MERGED as 4e77475 (2026-12-15, the branch-head docs commit of the reservation + rename stack) + installed 0.1.0-33 — supersedes this section's original "merge/push/pkgrel pending in parent" status)
 
 Every external link click targets `terrarium open default %u` (the desktop
 Exec), but nothing in the code treated that name as special: a future
@@ -621,7 +621,7 @@ took the active slot.
 - Open sessions pick the new shell up at their next natural
   dehydrate/rehydrate (shell JS loads at process start).
 
-## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; merge + pkgrel pending quiet-host smokes)
+## Transient download-tab auto-close (F2) + fence mount bounds & telemetry (F1) (2026-12-12, feat/transient-download-tabs — custody.cjs + tabs.cjs + main.cjs; MERGED as 9a2bbd5 + 718dc03 (2026-12-11 — supersedes this section's original "merge + pkgrel pending quiet-host smokes" status; installed as 0.1.0-31, main ab110f9)
 
 From the 12-11 HRP payroll batch UX review (63 pay advices, operator
 findings F1/F3 + ruling F2):
@@ -697,7 +697,7 @@ drain was saturating the box (load 30, docling ~1 PDF/min).
 Open sessions pick the shell up at their next natural
 dehydrate/rehydrate; operator lookover rides the usual UI gate.
 
-## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; pkgrel 0.1.0-30 pending install)
+## Tab-strip overflow UX: scrollable strip + edge fades + pin hover-reveal (2026-12-11, feat/tabstrip-scroll-pin — chrome/index.html + chrome/renderer.js; MERGED as c932ac9 (2026-12-11) + INSTALLED as 0.1.0-30 — supersedes this section's original "pkgrel 0.1.0-30 pending install" status)
 
 Operator ruling (12-11, from the many-tabs screenshot): the custody pin
 drowned the tab grip at min width, and the strip CLIPPED overflow with no
@@ -1900,13 +1900,13 @@ the how-to lives here.
 
 ```bash
 cd ~/memogarden/wt/memogarden/sessions-spike
-.venv/bin/python -m memogarden_sessions.cli create|open|close|list ...
-.venv/bin/python -m memogarden_sessions.cli open <name> --governed [url]
-.venv/bin/python -m memogarden_sessions.cli tabs|send|grant|commandeer|release ...
-.venv/bin/python -m memogarden_sessions.cli daemon start|stop
-.venv/bin/python -m scenarios.exhibit_a [--auto]     # mock-bank handover
-.venv/bin/python -m scenarios.real_bank --bank dbs|uob
-.venv/bin/python -m scenarios.fetch_extensions       # re-harvest updates
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli create|open|close|list ...
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli open <name> --governed [url]
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli tabs|send|grant|commandeer|release ...
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m memogarden_sessions.cli daemon start|stop
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.exhibit_a [--auto]     # mock-bank handover
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.real_bank --bank dbs|uob
+PYTHONPATH=~/memogarden/memogarden-sessions ~/memogarden/memogarden-api/.venv/bin/python -m scenarios.fetch_extensions       # re-harvest updates
 PYTHONPATH=<this-checkout> ~/memogarden/memogarden-api/.venv/bin/python -m pytest tests/ -q
 ```
 
