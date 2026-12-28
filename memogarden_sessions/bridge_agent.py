@@ -27,6 +27,15 @@ ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
 DAEMON_SOCK = ROOT / "daemon.sock"
 
+# Sentinel for an EXPLICIT no-timeout call: `use` with wait=None blocks
+# until the operator's release. None cannot carry that meaning — verbs
+# that omit _timeout also arrive as None, so the two collided inside
+# _call and blocking `use` died at the 10s constructor default while the
+# daemon kept the queued ask (the 2026-11-30 `or`-fix and its ternary
+# rewrite were identical no-ops for None; caught by the agent-surface
+# slice, 2026-12-28).
+BLOCKING = object()
+
 
 class BridgeError(RuntimeError):
     pass
@@ -44,8 +53,8 @@ class BridgeAgent:
     # default 10s vs navigate hop 33s — "timed out but landed" while the
     # page was still loading). Verbs that shape their own budget
     # (use/wait_for/screenshot/save_page) pass an explicit _timeout and
-    # skip this table; `_timeout=None` on `use` keeps its blocking
-    # semantics untouched.
+    # skip this table; `use` with wait=None passes the BLOCKING sentinel
+    # (no socket timeout at all).
     VERB_BUDGETS_S = {
         "tabs": 11.0, "release": 11.0, "close_tab": 11.0,
         "snapshot": 16.0, "content": 16.0, "query": 16.0,
@@ -94,11 +103,13 @@ class BridgeAgent:
             time.sleep(0.1)
         return self.sock_path.exists()
 
-    def _connect(self, budget: float) -> "_socket.socket":
+    def _connect(self, budget: float | None) -> "_socket.socket":
         """Connect to daemon.sock; on any connect OSError (absent/REFUSED
         sock, ENOTDIR, EACCES) auto-spawn the daemon ONCE and retry the
         connect (the spawned daemon may still be binding). Raises
-        BridgeError with context when still unreachable."""
+        BridgeError with context when still unreachable. budget=None
+        means a BLOCKING socket (settimeout(None) — the BLOCKING
+        sentinel's wait-for-the-operator's-release `use`)."""
         last_err: Exception | None = None
         for attempt in (0, 1):
             s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
@@ -116,16 +127,26 @@ class BridgeAgent:
             f"bridge daemon unreachable at {self.sock_path} "
             f"(auto-spawn attempted; underlying: {last_err})") from None
 
-    def _call(self, verb: str, _timeout: float | None = None, **params) -> dict:
-        # `_timeout=None` means NO timeout (blocking `use` waits for the
-        # operator's release) — `or` here used to swallow the explicit None
-        # and fall back to the 10s default, killing the call mid-queue
-        # (found live 2026-11-30: the demo `use` died at 10s while the
-        # daemon kept the queued ask).
-        # Verbs without an explicit budget use the layering table above
-        # (hop + 3s); unknown verbs fall back to the constructor default.
-        budget = (_timeout if _timeout is not None
-                  else self.VERB_BUDGETS_S.get(verb, self.timeout))
+    def _call(self, verb: str, _timeout: float | None | object = None, **params) -> dict:
+        # Timeout semantics, three ways (the sentinel disambiguates what
+        # None used to swallow — the 2026-11-30 `or`-fix and its ternary
+        # rewrite were identical no-ops for None, so blocking `use` died
+        # at the 10s constructor default while the daemon kept the queued
+        # ask; agent-surface slice, 2026-12-28):
+        #   _timeout=BLOCKING → settimeout(None): blocks until the daemon
+        #     replies (`use` with wait=None waits for the operator's
+        #     release — the operator ruling: no timeout unless you give
+        #     one);
+        #   _timeout=<number> → honored exactly (verbs that shape their
+        #     own budget: wait_for/screenshot/save_page/use-with-wait);
+        #   _timeout omitted (None) → the layering table above (hop + 3s);
+        #     unknown verbs fall back to the constructor default.
+        if _timeout is BLOCKING:
+            budget = None
+        elif _timeout is not None:
+            budget = _timeout
+        else:
+            budget = self.VERB_BUDGETS_S.get(verb, self.timeout)
         s = self._connect(budget)
         try:
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())
@@ -241,10 +262,12 @@ class BridgeAgent:
         params: dict = {"session": session, "tab": tab, "wait": wait}
         if reason:
             params["reason"] = reason
-        # wait=None → no client timeout at all (block until their release);
+        # wait=None → BLOCKING (the sentinel: settimeout(None) — block
+        # until their release; passing None here would mean "unspecified"
+        # and fall to the layering table, killing the queued ask);
         # wait=0/N → the daemon replies after queueing (or on withdraw),
         # so a small pad over the wait budget suffices
-        timeout = None if wait is None else max(wait, 0) + 30.0
+        timeout = BLOCKING if wait is None else max(wait, 0) + 30.0
         return self._call("use", _timeout=timeout, **params)
 
     def release(self, session: str, tab: int) -> dict:

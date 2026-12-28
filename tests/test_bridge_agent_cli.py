@@ -294,9 +294,11 @@ def test_new_tab_too_many_positionals_is_usage():
     assert "Traceback" not in r.stderr
 
 
-def _serve_fake_daemon(sock_path, requests, make_result):
+def _serve_fake_daemon(sock_path, requests, make_result, delay=0.0):
     """One-connection-at-a-time fake daemon.sock (save_page test pattern):
-    records requests, replies make_result(req) -> full envelope."""
+    records requests, replies make_result(req) -> full envelope after
+    `delay` seconds (a slow reply simulates a daemon whose verb is still
+    working — the socket must outwait it when the caller says BLOCKING)."""
     import asyncio
     import json as _json
     import threading
@@ -312,6 +314,8 @@ def _serve_fake_daemon(sock_path, requests, make_result):
                 line = await reader.readline()
                 req = _json.loads(line)
                 requests.append(req)
+                if delay:
+                    await asyncio.sleep(delay)
                 writer.write((_json.dumps(make_result(req)) + "\n").encode())
                 await writer.drain()
                 writer.close()
@@ -513,3 +517,64 @@ def test_daemon_spawn_failure_is_one_line_bridge_error(tmp_path):
     assert r.returncode == 1
     assert "bridge daemon unreachable" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+# ---- BLOCKING sentinel (agent-surface follow-up, 2026-12-28): the
+# 2026-11-30 "blocking use" fix was a no-op — `_timeout or self.timeout`
+# and its ternary rewrite were identical for None, so a blocking `use`
+# (wait=None) died at the 10s constructor default while the daemon kept
+# the queued ask. None now means "unspecified" (layering table); the
+# sentinel carries "no timeout, wait for the operator's release".
+
+def test_blocking_use_survives_a_slow_daemon(tmp_path):
+    """wait=None `use` must STILL receive its reply when the daemon takes
+    ~12s (the operator's release can be arbitrarily late) — not die at
+    the 10s default with a socket timeout."""
+    import time as _time
+    from memogarden_sessions.bridge_agent import BridgeAgent
+
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": {"control": "operator"}},
+                       delay=12.0)
+    a = BridgeAgent(root=root / "daemon.sock")
+    started = _time.monotonic()
+    res = a.use("s", 1)  # wait=None → BLOCKING → settimeout(None)
+    elapsed = _time.monotonic() - started
+    assert res == {"control": "operator"}, "the 12s-slow reply must arrive"
+    assert elapsed > 10.5, f"call survived past the old 10s default ({elapsed:.1f}s)"
+    assert elapsed < 20.0, f"bounded ({elapsed:.1f}s)"
+    assert requests[0]["verb"] == "use"
+    assert requests[0]["params"]["wait"] is None
+
+
+def test_unspecified_verb_uses_its_budget_table(tmp_path):
+    """A verb that omits _timeout (None) gets its VERB_BUDGETS_S budget —
+    pinned by patching the table to 1.2s against a daemon that never
+    replies in that window: the call must time out at the TABLE value,
+    not the 10s constructor default, and not block forever."""
+    import time as _time
+    from memogarden_sessions.bridge_agent import BridgeAgent
+
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": {}},
+                       delay=30.0)  # reply lands long after the budget
+    a = BridgeAgent(root=root / "daemon.sock")
+    old = BridgeAgent.VERB_BUDGETS_S.get("tabs")
+    BridgeAgent.VERB_BUDGETS_S["tabs"] = 1.2
+    try:
+        started = _time.monotonic()
+        try:
+            a.tabs("s")
+            raise AssertionError("should have timed out at the table budget")
+        except TimeoutError:  # socket.timeout IS TimeoutError (py3.10+)
+            pass
+        elapsed = _time.monotonic() - started
+        assert 1.0 <= elapsed < 3.0, f"timed out at the table budget ({elapsed:.1f}s)"
+    finally:
+        BridgeAgent.VERB_BUDGETS_S["tabs"] = old
