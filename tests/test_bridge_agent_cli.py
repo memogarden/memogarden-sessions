@@ -457,3 +457,59 @@ def test_fetch_unknown_flag_is_usage():
     assert r.returncode == 1
     assert "unknown flag: --frob" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+# ---- daemon ensure (agent-surface slice #5): auto-spawn on first call.
+# These run the REAL daemon (worktree code) against a scratch root —
+# cleanup kills the spawned daemon by its recorded pid.
+
+def test_daemon_auto_spawns_on_first_agent_call(tmp_path):
+    import json as _json
+    import os as _os
+    import signal as _signal
+    import time as _time
+    root = tmp_path / "root"
+    root.mkdir()
+    cli = _cli_with_root(root)
+    spawned_pid = None
+    try:
+        assert not (root / "daemon.sock").exists()
+        r = cli("sessions")
+        assert r.returncode == 0, r.stderr
+        # the call COMPLETED against the auto-spawned daemon
+        assert _json.loads(r.stdout) == {"sessions": []}
+        assert (root / "daemon.sock").exists(), "daemon was auto-spawned"
+        spawned_pid = int((root / "daemon.pid").read_text().strip())
+
+        # a SECOND call reaches the same daemon (no re-spawn)
+        r2 = cli("sessions")
+        assert r2.returncode == 0, r2.stderr
+        assert _json.loads(r2.stdout) == {"sessions": []}
+        assert int((root / "daemon.pid").read_text().strip()) == spawned_pid
+    finally:
+        if spawned_pid is not None:
+            try:
+                _os.kill(spawned_pid, _signal.SIGTERM)
+                for _ in range(50):
+                    try:
+                        _os.kill(spawned_pid, 0)
+                        _time.sleep(0.1)
+                    except ProcessLookupError:
+                        break
+                else:
+                    _os.kill(spawned_pid, _signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_daemon_spawn_failure_is_one_line_bridge_error(tmp_path):
+    """Unspawnable root (a FILE where the sessions root must be a dir): the
+    auto-spawn attempt fails and the verb surfaces a one-line BridgeError
+    — no traceback, exit 1 (the Phase E rendering composes)."""
+    root = tmp_path / "rootfile"
+    root.write_text("not a directory")
+    cli = _cli_with_root(root)
+    r = cli("sessions")
+    assert r.returncode == 1
+    assert "bridge daemon unreachable" in r.stderr
+    assert "Traceback" not in r.stderr

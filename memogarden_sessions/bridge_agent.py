@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 import os
 import socket as _socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
@@ -60,8 +62,61 @@ class BridgeAgent:
         self.sock_path = (root or DAEMON_SOCK)
         self.timeout = timeout
 
+    # ---- daemon ensure (agent-surface slice #5) ----
+
+    DAEMON_SPAWN_WAIT_S = 5.0
+
+    def _ensure_daemon(self, log_path: Path | None = None) -> bool:
+        """Auto-spawn the daemon on first agent call: sock-wait + the
+        venv/PYTHONPATH incantation was the fragilest setup step. Spawns
+        THIS interpreter detached (`sys.executable -m
+        memogarden_sessions.bridge_daemon`, start_new_session so it
+        outlives the agent; inherited env keeps the interpreter/PYTHONPATH
+        pairing), stdout/stderr appended to the state log, then waits for
+        the sock. Returns True when the sock exists."""
+        log = log_path or (Path.home() / ".local" / "state" / "terrarium"
+                           / "bridge-daemon-stdout.log")
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "ab") as out:
+                subprocess.Popen(
+                    [sys.executable, "-m", "memogarden_sessions.bridge_daemon"],
+                    stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        except OSError as e:
+            print(f"bridge_agent: daemon auto-spawn failed: {e}", file=sys.stderr)
+            return False
+        deadline = time.time() + self.DAEMON_SPAWN_WAIT_S
+        while time.time() < deadline:
+            if self.sock_path.exists():
+                return True
+            time.sleep(0.1)
+        return self.sock_path.exists()
+
+    def _connect(self, budget: float) -> "_socket.socket":
+        """Connect to daemon.sock; on any connect OSError (absent/REFUSED
+        sock, ENOTDIR, EACCES) auto-spawn the daemon ONCE and retry the
+        connect (the spawned daemon may still be binding). Raises
+        BridgeError with context when still unreachable."""
+        last_err: Exception | None = None
+        for attempt in (0, 1):
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            s.settimeout(budget)
+            try:
+                s.connect(str(self.sock_path))
+                return s
+            except OSError as e:
+                s.close()
+                last_err = e
+                if attempt == 0 and self._ensure_daemon():
+                    continue
+                break
+        raise BridgeError(
+            f"bridge daemon unreachable at {self.sock_path} "
+            f"(auto-spawn attempted; underlying: {last_err})") from None
+
     def _call(self, verb: str, _timeout: float | None = None, **params) -> dict:
-        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         # `_timeout=None` means NO timeout (blocking `use` waits for the
         # operator's release) — `or` here used to swallow the explicit None
         # and fall back to the 10s default, killing the call mid-queue
@@ -69,11 +124,10 @@ class BridgeAgent:
         # daemon kept the queued ask).
         # Verbs without an explicit budget use the layering table above
         # (hop + 3s); unknown verbs fall back to the constructor default.
-        s.settimeout(
-            _timeout if _timeout is not None
-            else self.VERB_BUDGETS_S.get(verb, self.timeout))
+        budget = (_timeout if _timeout is not None
+                  else self.VERB_BUDGETS_S.get(verb, self.timeout))
+        s = self._connect(budget)
         try:
-            s.connect(str(self.sock_path))
             s.sendall((json.dumps({"verb": verb, "params": {"actor": "agent", **params}}) + "\n").encode())
             buf = b""
             while b"\n" not in buf:
