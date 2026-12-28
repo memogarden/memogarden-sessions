@@ -23,6 +23,7 @@ from memogarden_sessions.bridge_daemon import (
     BridgeDaemon,
     FrameStream,
     HOP_PAD_S,
+    _rename_stale_legacy_log,
     encode_frame,
     holder_name,
     initial_meta,
@@ -1009,3 +1010,40 @@ def test_bridge_loss_schedules_close_drain_trigger(tmp_path, monkeypatch):
         await fake.stop()
 
     asyncio.run(main())
+
+
+# ------------------------------------------------- stale legacy log rename
+
+def test_stale_legacy_log_renamed(tmp_path):
+    """Startup renames a legacy bridge-daemon.log to .stale — a rename,
+    never a delete; a pre-existing .stale is overwritten (newest bytes
+    win); bridge-daemon-stdout.log is NEVER touched."""
+    legacy = tmp_path / "bridge-daemon.log"
+    legacy.write_text("old-generation bytes\n")
+    (tmp_path / "bridge-daemon.log.stale").write_text("previous stale\n")
+    live = tmp_path / "bridge-daemon-stdout.log"
+    live.write_text("live log\n")
+
+    dst = _rename_stale_legacy_log(legacy)
+
+    assert dst == tmp_path / "bridge-daemon.log.stale"
+    assert not legacy.exists()  # moved, not deleted
+    assert dst.read_text() == "old-generation bytes\n"
+    assert live.read_text() == "live log\n"
+
+
+def test_stale_legacy_log_absent_is_noop(tmp_path):
+    """No legacy log → nothing renamed, nothing created."""
+    assert _rename_stale_legacy_log(tmp_path / "bridge-daemon.log") is None
+    assert not (tmp_path / "bridge-daemon.log.stale").exists()
+
+
+def test_stale_legacy_log_failure_never_raises(tmp_path):
+    """Startup never fails on the rename: an unreplaceable .stale (a
+    directory here → EISDIR) is swallowed — no raise, source left put."""
+    legacy = tmp_path / "bridge-daemon.log"
+    legacy.write_text("legacy bytes\n")
+    (tmp_path / "bridge-daemon.log.stale").mkdir()
+
+    assert _rename_stale_legacy_log(legacy) is None
+    assert legacy.exists()

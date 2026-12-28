@@ -16,10 +16,18 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import urllib.request
 from pathlib import Path
 
 DEFAULT_ENV = Path.home() / ".local" / "share" / "memogarden" / "agents" / "sessions-daemon" / "env"
+
+
+def _ts() -> str:
+    """UTC timestamp for daemon log lines (log-hygiene slice): every
+    stdout/stderr print in trigger.py and bridge_daemon.py is prefixed
+    `[<ts>] ` so bridge-daemon-stdout.log lines sort and correlate."""
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
 def _env_path() -> Path:
@@ -82,8 +90,9 @@ async def maybe_trigger_after_close(root: Path, names: list[str]) -> None:
     url = env.get("MEMOGARDEN_URL")
     key = env.get("MEMOGARDEN_API_KEY")
     if not (url and key):
-        print("[daemon] %s staged capture(s) in %s; no trigger env "
-              "(%s) - heartbeat will drain" % (len(pending), ", ".join(pending), _env_path()),
+        print("[%s] [daemon] %s staged capture(s) in %s; no trigger env "
+              "(%s) - heartbeat will drain"
+              % (_ts(), len(pending), ", ".join(pending), _env_path()),
               flush=True)
         return
 
@@ -92,8 +101,8 @@ async def maybe_trigger_after_close(root: Path, names: list[str]) -> None:
 
     try:
         result = await asyncio.to_thread(_post)
-        print("[daemon] drain triggered for %s -> run %s"
-              % (", ".join(pending), result.get("run_id")), flush=True)
+        print("[%s] [daemon] drain triggered for %s -> run %s"
+              % (_ts(), ", ".join(pending), result.get("run_id")), flush=True)
     except Exception as exc:
-        print("[daemon] drain trigger failed (%s) - heartbeat will "
-              "drain %s" % (exc, ", ".join(pending)), flush=True)
+        print("[%s] [daemon] drain trigger failed (%s) - heartbeat will "
+              "drain %s" % (_ts(), exc, ", ".join(pending)), flush=True)
