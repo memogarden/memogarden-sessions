@@ -269,11 +269,16 @@ def _daemon_with_fake_shell(tmp_path, name="x"):
     return fake, d, conn
 
 
-def test_sessions_verb_aggregates_bridges(tmp_path):
+def test_sessions_verb_aggregates_bridges(tmp_path, monkeypatch):
     """Live-session discovery (agent-surface slice #2): the sessions verb
     fans out over every bridge the daemon holds — tab rows ride through;
     a session whose shell is gone lists WITH its error instead of
     vanishing (dehydrated sessions must not disappear silently)."""
+    # Slice 3 union: the handler also scans ROOT for shell.sock dirs —
+    # pin ROOT to the test tmp so the scan never sees (or CONNECTS to)
+    # the operator's real sessions.
+    import memogarden_sessions.bridge_daemon as bd
+    monkeypatch.setattr(bd, "ROOT", tmp_path / "no-such-root")
     fake1, d, _c1 = _daemon_with_fake_shell(tmp_path, "alpha")
     fake2 = FakeShell(tmp_path / "beta-shell.sock")
     c2 = BridgeConnection("beta", d.arbiter, daemon=d)
@@ -300,6 +305,58 @@ def test_sessions_verb_aggregates_bridges(tmp_path):
             await _c1.close()
             await c2.close()
             await stale.close()
+            await fake1.stop()
+            await fake2.stop()
+
+    asyncio.run(main())
+
+
+def test_sessions_verb_root_scan_union(tmp_path, monkeypatch):
+    """Slice 3 union (FG-14): the daemon's bridge map is lazy/in-memory —
+    a live session whose shell.sock exists but which this daemon never
+    served was invisible. The sessions verb must UNION the bridge keys
+    with a ROOT scan (directories containing shell.sock): the scanned-
+    but-unbridged session lists via the lazy-connect attempt (its tabs
+    come from the connect), a dir without shell.sock is not a live
+    session and never lists, and a present-but-unresponsive shell.sock
+    lists with the {session, tabs: [], error} shape — never silently
+    missing."""
+    import memogarden_sessions.bridge_daemon as bd
+    root = tmp_path / "root"
+    (root / "scanned").mkdir(parents=True)
+    (root / "noshell").mkdir()
+    (root / "deadsock").mkdir()
+    # a NON-socket shell.sock: connect fails (OSError family) → the
+    # error shape, same as a stale socket left by a dead shell
+    (root / "deadsock" / "shell.sock").write_text("", encoding="utf-8")
+    monkeypatch.setattr(bd, "ROOT", root)
+    fake1, d, c1 = _daemon_with_fake_shell(tmp_path, "alpha")
+    fake2 = FakeShell(root / "scanned" / "shell.sock")
+
+    async def main():
+        await fake1.start()
+        await fake2.start()
+        try:
+            res = await d.handle({"verb": "sessions", "params": {"actor": "agent"}})
+            by_name = {s["session"]: s for s in res["sessions"]}
+            # BOTH listed: the bridged one AND the scanned-but-unbridged one
+            assert set(by_name) == {"alpha", "scanned", "deadsock"}
+            assert by_name["alpha"]["tabs"][0]["id"] == 1
+            # scanned one: tabs came from the lazy-CONNECT attempt — the
+            # fake shell served the default tabs row through the scan path
+            assert by_name["scanned"]["tabs"][0]["control"] == "open"
+            assert fake2.requests and fake2.requests[0]["verb"] == "tabs"
+            # present-but-unresponsive shell.sock: error shape, still listed
+            assert by_name["deadsock"]["tabs"] == []
+            assert by_name["deadsock"].get("error")
+            # a dir without shell.sock is not a live session: never listed
+            assert "noshell" not in by_name
+            # sorted output order holds across the union
+            assert [s["session"] for s in res["sessions"]] == \
+                ["alpha", "deadsock", "scanned"]
+        finally:
+            await c1.close()
+            await d.bridges["scanned"].close()
             await fake1.stop()
             await fake2.stop()
 

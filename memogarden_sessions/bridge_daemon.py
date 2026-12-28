@@ -463,8 +463,27 @@ class BridgeDaemon:
             # dehydrated/closed session must not vanish silently (the
             # agent learns the name is known-but-not-open instead of
             # guessing).
+            #
+            # Slice 3 union (FG-14, 2026-12-29): self.bridges is an
+            # IN-MEMORY lazy map — a live session whose shell.sock exists
+            # but which this daemon never served (shell started before the
+            # daemon, or served by a previous daemon life) was invisible.
+            # Union the bridge keys with a ROOT scan (directories
+            # containing shell.sock; store.list_sessions precedent).
+            # daemon.sock lives at ROOT itself, not in session dirs — a
+            # ROOT/*/shell.sock scan excludes it naturally. Scanned-but-
+            # unbridged sessions go through the same lazy-connect
+            # bridge_for() path (connect never spawns: an existing
+            # shell.sock means the shell is already alive) with the same
+            # error tolerance — a present-but-unresponsive shell.sock
+            # lists with the {session, tabs: [], error} shape.
+            names = set(self.bridges)
+            if ROOT.is_dir():
+                for child in ROOT.iterdir():
+                    if child.is_dir() and (child / "shell.sock").exists():
+                        names.add(child.name)
             out = []
-            for name in sorted(self.bridges):
+            for name in sorted(names):
                 try:
                     res = await self.bridge_for(name).request("tabs", {})
                     out.append({"session": name,
