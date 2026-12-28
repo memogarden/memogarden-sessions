@@ -240,6 +240,30 @@
     font-size: 14px; padding: 0; line-height: 1;
   }
   #find-btn:hover { background: #eef1f4; color: var(--ink); }
+  /* Blocked-hotkey chip (held-hotkeys slice): floats over the toolbar row
+     (everything below 76px is covered by the page/shield views). Pure
+     announcement — pointer-events:none so it never intercepts clicks or
+     takes focus, aria-live polite for assistive tech; shown/hidden by
+     renderer.js on chrome:hotkey-blocked (style.display, ~2.6s). */
+  #hotkey-chip {
+    position: absolute;
+    left: 50%; top: 44px;
+    transform: translateX(-50%);
+    max-width: 72%;
+    padding: 4px 12px;
+    border-radius: 14px;
+    border: 1px solid #d9b26a;
+    background: #fdf3e0;
+    color: #9a6b16;
+    font: 600 12px -apple-system, "Segoe UI", Roboto, sans-serif;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    user-select: none;
+    z-index: 30;
+    display: none;
+  }
 </style>
 </head>
 <body>
@@ -267,6 +291,7 @@
     </button>
     <button id="page-menu" title="Page menu">≡</button>
   </div>
+  <span id="hotkey-chip" aria-live="polite"></span>
   <script src="renderer.js"></script>
 </body>
 </html>

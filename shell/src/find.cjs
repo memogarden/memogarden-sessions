@@ -10,10 +10,13 @@
 // - Ctrl+F is a hidden-menu accelerator (main.cjs) — it intercepts before
 //   page input, so pages never see it (Chromium parity: the browser's
 //   find wins over the page).
-// - While the active tab is agent-held the shield's before-input-event
-//   preventDefault swallows every key before the menu sees it — find
-//   simply does not open on a fenced tab (take over first). Intentional:
-//   the fence is absolute for operator input.
+// - While the active tab is agent-held the shield gate resolves the key
+//   against the keymap registry (held-hotkeys slice): find is classified
+//   'allow' (read-only — highlights are renderer-internal, invisible to
+//   agent automation), so Ctrl+F passes through and the find row opens
+//   normally on a fenced tab. Blocked classes (reload, close, omnibox,
+//   zoom, devtools…) are consumed with the toolbar chip; raw typing stays
+//   fenced.
 class FindController {
   constructor({ tabs, win, send } = {}) {
     this.tabs = tabs;

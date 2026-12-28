@@ -83,11 +83,18 @@ contract, not a user-choosable label.
 Not wired (deliberate): Esc-as-stop (would steal Esc from pages — forms,
 dialogs), bookmarks/downloads/history surfaces.
 
+**On an agent-held tab (🤖):** shortcuts that don't touch the held tab
+still work — new tab, tab switching, reopen closed, new/switch session,
+fullscreen, save page, find, print. Steering the held tab is blocked with
+a toolbar chip (reload, back/forward, close, omnibox, zoom, DevTools);
+raw typing stays fenced. Classification table: `HELD_TAB_POLICY` in
+`src/keymap.cjs`, documented in [docs/keymap.md §4](docs/keymap.md).
+
 ### Rebinding — no rebuild required
 
 Shortcuts are data, not code: edit
 `~/.config/terrarium/keymap.json`, restart the session — done. Full
-reference (all 29 actions with shipped defaults, semantics, recipes,
+reference (all 31 actions with shipped defaults, semantics, recipes,
 overrides): **[docs/keymap.md](docs/keymap.md)**. Quick example:
 
 ```json

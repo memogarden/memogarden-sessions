@@ -447,6 +447,30 @@ window.terrarium.downloads((d) => {
     : 'Downloads (captured to MemoGarden)';
 });
 
+// Blocked-hotkey chip (held-hotkeys slice): main pushes chrome:hotkey-blocked
+// when a blocked hotkey (shield gate on the agent-held active tab) or an
+// omnibox navigate (main's gate — binding null there) is refused. The pill
+// never takes focus or clicks (pointer-events:none in the CSS); visible
+// ~2.6s with the timer restarted on re-trigger (the downloads has-captured
+// flash pattern). Text shape pinned by the slice note; hide rides
+// style.display inline — no display:none CSS rule, so the tabstrip scanner
+// contract (grab/release/close never hidden) stays untouched.
+const chipEl = document.getElementById('hotkey-chip');
+let chipTimer = null;
+window.terrarium.hotkeyBlocked((d) => {
+  const label = (d && d.label) || '';
+  const binding = d && d.binding;
+  chipEl.textContent = binding
+    ? binding + ' — ' + label + ' is blocked while the agent holds this tab'
+    : label + ' is blocked while the agent holds this tab';
+  chipEl.style.display = 'block';
+  if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
+  chipTimer = setTimeout(() => {
+    chipTimer = null;
+    chipEl.style.display = 'none';
+  }, 2600);
+});
+
 omni.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     let input = omni.value.trim();

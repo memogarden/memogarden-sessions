@@ -230,6 +230,16 @@ async function main() {
     },
   });
 
+  // Accelerators from the USER KEYMAP (~/.config/terrarium/keymap.json —
+  // rebind = edit file + restart the session shell, no rebuild; keymap.cjs
+  // owns defaults/merge). Hidden menu on Linux; accelerators still fire and
+  // intercept before page input, exactly the browser-layer precedence.
+  // SINGLE LOAD: the same effective map feeds the fencing shield's
+  // held-tab gate through the Tabs construction seam below (held-hotkeys
+  // slice) — no second loadKeymap call anywhere.
+  const km = keymap.loadKeymap(process.env.TERRARIUM_KEYMAP);
+  for (const w of km.warnings) console.error('[terrarium] keymap: ' + w);
+
   const extensions = new Extensions({ surface, win, log });
   const tabs = new Tabs({
     win, surface, log, sessionName, sessionMeta, machine: os.hostname(),
@@ -237,6 +247,7 @@ async function main() {
     screenshotsDir: path.join(sessionDir, 'screenshots'), // screenshot verb (#18) default target
     ext: extensions, // tab tracking → chrome.tabs events see our tabs
     backgroundOpen,
+    keymapMap: km.map, // shield gate resolves against the SAME load (held-hotkeys slice)
   });
   extensions.wireTabs(tabs);
   // best-effort loads (§11 M8 — see extensions.cjs). The catch is
@@ -776,15 +787,27 @@ async function main() {
       focusOmni();
       return r;
     }
+    // Omnibox gate (held-hotkeys slice, flagged for operator lookover):
+    // the omnibox targets the ACTIVE tab, and the strip/toolbar is NOT
+    // fenced — without this the operator could focus the omnibox with the
+    // mouse on an agent-held tab and steer the agent's tab, incoherent
+    // with focus_omnibox being blocked on the same state. Refused at the
+    // OPERATOR-initiated seam (chrome:invoke), not inside tabs.navigate:
+    // the agent's own bridge navigate keeps its own gate and may still
+    // steer its held tab.
+    if (action === 'navigate') {
+      const t = tabs.active();
+      if (t && tabs.controlOf(t.id) === 'agent') {
+        tabs.pushHotkeyBlocked({ action: 'navigate', label: 'Navigation', binding: null });
+        return { ok: false, blocked: 'agent-held' };
+      }
+    }
     return tabs.handle(action, args || {});
   });
 
-  // Accelerators from the USER KEYMAP (~/.config/terrarium/keymap.json —
-  // rebind = edit file + restart the session shell, no rebuild; keymap.cjs
-  // owns defaults/merge). Hidden menu on Linux; accelerators still fire and
-  // intercept before page input, exactly the browser-layer precedence.
-  const km = keymap.loadKeymap(process.env.TERRARIUM_KEYMAP);
-  for (const w of km.warnings) console.error('[terrarium] keymap: ' + w);
+  // RUNNERS: action → main-process handler for the hidden command menu,
+  // built from the USER KEYMAP loaded at boot (accelerators intercept
+  // before page input, exactly the browser-layer precedence).
   const RUNNERS = {
     back: () => tabs.back(),
     forward: () => tabs.forward(),
