@@ -70,29 +70,54 @@ function safeName(name) {
 // 2026-12-02): a scraper arms context (wa_chat_jid, wa_message_id, …) for a
 // tab BEFORE clicking a download button; the next download on THAT tab
 // carries it in download_captured.annotations, which the drain forwards
-// into File metadata. One slot per tab, consumed on first use, TTL-guarded
-// (a missed click must not annotate a later, unrelated download).
+// into File metadata. TTL-guarded (a missed click must not annotate a
+// later, unrelated download).
+// Batch-aware (slice 5, lane #2 2026-12-29): the single per-tab slot became
+// a small FIFO QUEUE — "Download all" fan-outs fire N content-disposition
+// downloads against ONE tab from a single click, and a single slot could
+// attribute only the first (12-28 claude.ai lane: 16 unattributable files,
+// 119 download events vs 103 intended exports). Arm N entries before the
+// click; downloads consume them in arm order. Order is the only correlation
+// v1 — filename/url pattern matching is PARKED (spec, do not build).
 const ANNOTATION_TTL_MS = 90 * 1000;
-const pendingAnnotations = new Map(); // tab id -> { annotations, expires }
+const ANNOTATION_QUEUE_CAP = 16;
+const pendingAnnotations = new Map(); // tab id -> [{ annotations, expires }, …] head = oldest
 
-/** Arm the next download on `tab` with `annotations` (opaque JSON object).
- *  Returns false for a non-integer tab or a non-object payload. */
+/** Arm the next download on `tab` with `annotations` (opaque JSON object):
+ *  append to the tab's FIFO queue and return { queued, expires_at } — the
+ *  depth after the push and the newest entry's expiry (epoch ms). Returns
+ *  false for a non-integer tab or a non-object payload; throws the
+ *  structured `annotation queue full (16)` when the tab's queue is at cap
+ *  (the bridge surfaces the line to the agent). */
 function setPendingAnnotation(tab, annotations, ttlMs = ANNOTATION_TTL_MS) {
   const id = Number(tab);
   if (!Number.isInteger(id) || !annotations || typeof annotations !== 'object'
       || Array.isArray(annotations)) {
     return false;
   }
-  pendingAnnotations.set(id, { annotations, expires: Date.now() + ttlMs });
-  return true;
+  const queue = pendingAnnotations.get(id) || [];
+  if (queue.length >= ANNOTATION_QUEUE_CAP) {
+    throw new Error('annotation queue full (' + ANNOTATION_QUEUE_CAP + ')');
+  }
+  const expires = Date.now() + ttlMs;
+  queue.push({ annotations, expires });
+  pendingAnnotations.set(id, queue);
+  return { queued: queue.length, expires_at: expires };
 }
 
+/** FIFO head-skip consume: drop expired entries from the head, then shift
+ *  the first live entry (null when none). Empty queues leave the Map. */
 function consumePendingAnnotation(tab) {
-  const pending = pendingAnnotations.get(tab);
-  if (!pending) return null;
-  pendingAnnotations.delete(tab);
-  if (Date.now() > pending.expires) return null; // expired: drop silently
-  return pending.annotations;
+  const queue = pendingAnnotations.get(tab);
+  if (!queue || queue.length === 0) return null;
+  while (queue.length > 0 && Date.now() > queue[0].expires) queue.shift(); // expired head: drop silently
+  if (queue.length === 0) {
+    pendingAnnotations.delete(tab);
+    return null;
+  }
+  const { annotations } = queue.shift();
+  if (queue.length === 0) pendingAnnotations.delete(tab);
+  return annotations;
 }
 
 function uniqueTarget(dir, name) {
@@ -156,8 +181,8 @@ function attach(partitionSession, downloadsDir, log, resolveCtx, broadcast, hook
     // download fired on (kept post-fix — cheap correlation with shell logs).
     let wcId = null;
     try { wcId = webContents ? webContents.id : null; } catch {}
-    // Pre-arm annotation (whatsapp-attachment slice): consumed by the next
-    // download on the downloading tab, keyed by the resolved tab id.
+    // Pre-arm annotation (whatsapp-attachment slice): the downloading tab's
+    // oldest live queue entry is consumed here, keyed by the resolved tab id.
     const annotations = (tab !== null && tab !== undefined)
       ? consumePendingAnnotation(tab)
       : null;
@@ -266,4 +291,4 @@ function sweepStaleParts(downloadsDir) {
   } catch {}
 }
 
-module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget, sweepStaleParts, setPendingAnnotation };
+module.exports = { attach, guessMime, sha256File, safeName, uniqueTarget, sweepStaleParts, setPendingAnnotation, consumePendingAnnotation };
