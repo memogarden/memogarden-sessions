@@ -44,13 +44,85 @@ function updateFades() {
   fadeR.classList.toggle('on', tabsEl.scrollLeft < max - 1);
 }
 tabsEl.addEventListener('scroll', updateFades, { passive: true });
-window.addEventListener('resize', updateFades);
+// (the resize listener lives in the constant-width block below — it now
+// also drives tab-width recomputation, debounced)
 tabsEl.addEventListener('wheel', (e) => {
   if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // already horizontal
   if (tabsEl.scrollWidth <= tabsEl.clientWidth) return; // nothing to scroll
   e.preventDefault();
   tabsEl.scrollLeft += e.deltaY;
 }, { passive: false });
+
+// ---- constant tab width + post-resize interaction guard
+// (constant-tab-width slice, 2026-12-28) ----
+// Tab width used to track TITLE CONTENT (flex-basis auto, state min-width
+// flips, hover-grow): every async title/favicon arrival, custody flip or
+// hover re-flowed the strip and shifted × close buttons under a stationary
+// cursor — the reported instability. Now every tab shares ONE width, a pure
+// function of (tab count, strip width) and NOTHING else: W recomputes only
+// on tab create/close (via render()'s memo) and on a debounced window
+// resize; state pushes (title, custody, loading) recompute at the same
+// (n, clientWidth) key and land on the memo as no-ops. Any ACTUAL W change
+// engages a short pointer-interaction guard (operator addendum): a click in
+// flight or aimed from muscle memory must not land on a close button that
+// just moved — 500ms ≈ visual-reaction latency (~200-250ms) + in-flight
+// click completion (~150-250ms). No animation: width snaps (pinned).
+const TAB_W_MIN = 96;
+const TAB_W_MAX = 220;
+const TAB_GAP = 2; // the #tabs flex gap
+const RESIZE_GUARD_MS = 500;
+
+/** Pure: uniform width for n tabs in an avail-wide strip. The −1 is
+ *  sub-pixel safety; clamped to the 96..220 window (past the floor the
+ *  scroll strip takes over — wheel conversion + edge fades, 0.1.0-30). */
+function computeTabWidth(n, avail) {
+  if (n <= 0) return TAB_W_MAX;
+  const raw = Math.floor((avail - (n - 1) * TAB_GAP - 1) / n);
+  return Math.max(TAB_W_MIN, Math.min(TAB_W_MAX, raw));
+}
+
+let tabWidthKey = null; // memo: 'n|clientWidth' — same-geometry recomputes stop here
+let tabW = null; // width currently in effect (null = none applied yet; the CSS 96px fallback paints first)
+
+function applyTabWidth() {
+  const avail = tabsEl.clientWidth;
+  const key = state.tabs.length + '|' + avail;
+  if (key === tabWidthKey) return; // nothing that moves W happened (title/custody/loading push)
+  tabWidthKey = key;
+  const w = computeTabWidth(state.tabs.length, avail);
+  if (w === tabW) return; // geometry moved but width didn't (e.g. +1 tab at the floor) — no move, no guard
+  const firstApplication = tabW === null;
+  tabW = w;
+  tabsEl.style.setProperty('--tab-w', w + 'px');
+  // The FIRST application is not a "move" — there is no settled layout the
+  // user could have aimed at yet, so it must not freeze the strip at boot
+  // (a fast click/drag right after launch would otherwise be eaten — found
+  // live by smoke:tab-reorder 2026-12-28).
+  if (!firstApplication) engageResizeGuard();
+}
+
+let resizeGuardTimer = null;
+function engageResizeGuard() {
+  tabsEl.classList.add('resize-guard');
+  if (resizeGuardTimer) clearTimeout(resizeGuardTimer); // restart-safe: the strip stays click-dead until the LAST move + 500ms
+  resizeGuardTimer = setTimeout(() => {
+    resizeGuardTimer = null;
+    tabsEl.classList.remove('resize-guard');
+  }, RESIZE_GUARD_MS);
+}
+
+// Window resize: debounce 150ms (a drag-resize fires dozens of events) then
+// recompute widths from the new strip size and refresh the fades — the old
+// bare updateFades wiring, now behind the same gate as the width it serves.
+let resizeDebounce = null;
+window.addEventListener('resize', () => {
+  if (resizeDebounce) clearTimeout(resizeDebounce);
+  resizeDebounce = setTimeout(() => {
+    resizeDebounce = null;
+    applyTabWidth();
+    updateFades();
+  }, 150);
+});
 
 // ---- tab strip drag reorder (tab-reorder slice, 2026-12-28) ----
 // Pointer-event drag on .tab elements (Chrome parity: the dragged tab
@@ -162,6 +234,9 @@ function followDrag() {
 let lastActiveId = null; // reveal-on-switch guard, see render()
 
 function render() {
+  applyTabWidth(); // FIRST: width is pure f(n, clientWidth) — a state push
+  // recomputes at the same memo key and no-ops, so title/custody/loading
+  // changes can never move W; only create/close (n) and resizes do.
   tabsEl.textContent = '';
   for (const t of state.tabs) {
     const el = document.createElement('div');
@@ -265,7 +340,7 @@ function render() {
   // Strip now scrolls: reveal the tab you switched TO (minimal nudge, only
   // on an actual switch — re-centering on every state push would yank the
   // strip while you're reading an inactive tab), then refresh the fades for
-  // the new widths (tab count / hover growth change scrollWidth).
+  // the new geometry (tab count / width changes alter scrollWidth).
   if (active && active.id !== lastActiveId) {
     lastActiveId = active.id;
     const activeEl = tabsEl.querySelector('.tab.active');

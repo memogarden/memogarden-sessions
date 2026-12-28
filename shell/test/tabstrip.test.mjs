@@ -1,11 +1,13 @@
-// Regression test: tab-strip overflow slice (2026-12-11). Source-scan
-// discipline (same style as electron-env/seam): index.html + renderer.js
-// are chrome UI evaluated only inside Electron, so the contract is pinned
-// textually — the CSS rules that keep the strip usable under tab pressure,
-// and the renderer wiring that makes it scroll:
+// Regression test: tab-strip overflow slice (2026-12-11) + constant-width
+// slice (2026-12-28). Source-scan discipline (same style as
+// electron-env/seam): index.html + renderer.js are chrome UI evaluated only
+// inside Electron, so the contract is pinned textually — the CSS rules that
+// keep the strip usable under tab pressure, and the renderer wiring that
+// makes it scroll:
 //   - pin (custody 📌 use) hidden on inactive tabs, hover-revealed there,
-//     always visible on the active tab; the hovered tab grows so the
-//     revealed button keeps a real hit target;
+//     always visible on the active tab — and the reveal changes NO geometry
+//     (constant-tab-width slice: hover-grow deleted, width is one uniform
+//     --tab-w from (tab count, strip width), post-change clicks guarded);
 //   - negotiation controls (⬅ grab / ⮕ release) and × close are NEVER
 //     hidden — no display:none rule may target them;
 //   - strip scrolls horizontally (hidden scrollbar, wheel converted),
@@ -28,8 +30,16 @@ test('pin hover-reveal: hidden on inactive tabs, hover-revealed there, kept on t
     'hover reveals the pin on inactive tabs');
 });
 
-test('hover grows the inactive tab so the revealed pin has a real hit target', () => {
-  assert.match(html, /\.tab:not\(\.active\):hover \{ min-width: 96px; \}/);
+test('no hover growth; post-resize interaction guard kills tab pointer events', () => {
+  // constant-tab-width slice (2026-12-28): the hover-grow rule is GONE —
+  // hover reveals the pin but must not move a tab's bounds (width changes
+  // shift × buttons under a stationary cursor). In its place, the guard
+  // rule: for RESIZE_GUARD_MS after any actual width change all tab
+  // surfaces are pointer-dead (activation, ×, ⬅/⮕/📌, drag engagement).
+  assert.doesNotMatch(html, /\.tab:not\(\.active\):hover \{ min-width: 96px; \}/,
+    'hover-grow rule must stay deleted');
+  assert.match(html, /#tabs\.resize-guard \.tab \{ pointer-events: none; \}/,
+    'the post-resize pointer guard');
 });
 
 test('negotiation controls and close are never display:none targets', () => {
@@ -47,13 +57,63 @@ test('negotiation controls and close are never display:none targets', () => {
   }
 });
 
-test('state-scoped min-widths: 64px at rest, 96px control-bearing (incl. active tab)', () => {
-  assert.match(html, /min-width: 64px;/, 'rest min-width = favicon + close');
-  assert.match(
+test('constant width: every tab sizes from the --tab-w var, no content-based sizing left', () => {
+  // constant-tab-width slice (2026-12-28): width is one uniform var set by
+  // the renderer from (tab count, strip width) — never title content or
+  // custody state. The old content basis (flex 0 1 auto), the 220px
+  // max-width, and BOTH min-width rules (64px at rest, 96px for
+  // control-bearing states) are deleted — the title span ellipsizes
+  // instead, and hold/release flips cannot move a tab's bounds.
+  assert.match(html, /width: var\(--tab-w, 96px\);/,
+    'width rides the --tab-w custom property (96px first-paint fallback)');
+  assert.match(html, /flex: 0 0 var\(--tab-w, 96px\);/,
+    'no flex-shrink: geometry cannot be redistributed between tabs');
+  assert.doesNotMatch(html, /min-width: 64px;/, 'rest min-width deleted');
+  assert.doesNotMatch(
     html,
     /\.tab\.active, \.tab\.agent-held, \.tab\.op-held, \.tab\.queued-ask \{ min-width: 96px; \}/,
-    'control-bearing states reserve ctl + close + favicon room'
+    'control-bearing state min-width rule deleted'
   );
+});
+
+test('renderer: constant-width constants, pure helper, memoized apply + guard', () => {
+  assert.match(renderer, /const TAB_W_MIN = 96;/);
+  assert.match(renderer, /const TAB_W_MAX = 220;/);
+  assert.match(renderer, /const TAB_GAP = 2;/);
+  assert.match(renderer, /const RESIZE_GUARD_MS = 500;/,
+    'guard window: reaction latency + in-flight click (pinned)');
+  assert.match(renderer, /function computeTabWidth\(n, avail\)/,
+    'pure width helper');
+  assert.match(renderer, /function applyTabWidth\(\)/);
+  assert.match(renderer, /function engageResizeGuard\(\)/);
+  // the memo: (n, clientWidth) key — state pushes recompute at the same key
+  // and no-op, so title/custody/loading changes cannot move W
+  assert.match(renderer, /const avail = tabsEl\.clientWidth;\s*\n\s*const key = state\.tabs\.length \+ '\|' \+ avail;/,
+    'memo key is (tab count, strip width) only');
+  assert.match(renderer, /if \(key === tabWidthKey\) return;/, 'same-geometry recomputes stop at the memo');
+  assert.match(renderer, /if \(w === tabW\) return;/, 'same-W recomputes do nothing (no guard)');
+  // an ACTUAL W change is the only guard trigger — and never the first
+  // application (nothing was settled to move under the cursor at boot)
+  assert.match(renderer, /const firstApplication = tabW === null;/,
+    'first application is distinguished from a change');
+  assert.match(renderer, /tabsEl\.style\.setProperty\('--tab-w', w \+ 'px'\);/,
+    'a width change sets the var');
+  assert.match(renderer, /if \(!firstApplication\) engageResizeGuard\(\);/,
+    '...and engages the guard, except at boot (first application)');
+  // restart-safe timer
+  assert.match(renderer, /if \(resizeGuardTimer\) clearTimeout\(resizeGuardTimer\);/,
+    'continuous resizes restart the guard window');
+});
+
+test('renderer: recompute triggers — render() first line + debounced resize listener', () => {
+  // create/close rides render(); resizes are debounced; NOTHING else
+  // recomputes W.
+  assert.match(renderer, /function render\(\) \{\s*\n\s*applyTabWidth\(\);/,
+    'render() recomputes the width at the very top');
+  assert.match(renderer, /applyTabWidth\(\);\s*\n\s*updateFades\(\);\s*\n\s*\}, 150\);/,
+    'resize is debounced 150ms and refreshes widths + fades together');
+  assert.doesNotMatch(renderer, /addEventListener\('resize', updateFades\)/,
+    'the old bare resize wiring is gone (replaced by the debounced one)');
 });
 
 test('strip scrolls: overflow-x with hidden scrollbar, fades in DOM and CSS', () => {
@@ -68,8 +128,8 @@ test('renderer: wheel→horizontal conversion and fade refresh wiring', () => {
   assert.match(renderer, /getElementById\('fade-l'\)/, 'fade elements referenced');
   assert.match(renderer, /function updateFades\(\)/);
   assert.match(renderer, /addEventListener\('scroll', updateFades/);
-  assert.match(renderer, /addEventListener\('resize', updateFades/,
-    'resize must refresh fades (scrollWidth/clientWidth change without a scroll)');
+  assert.match(renderer, /resizeDebounce = setTimeout\(\(\) => \{[^}]*applyTabWidth\(\);\s*\n\s*updateFades\(\)/,
+    'resize must refresh fades (scrollWidth/clientWidth change without a scroll) — via the debounced constant-width wiring');
   assert.match(renderer, /addEventListener\('wheel'/, 'plain wheel converted to horizontal');
   assert.match(renderer, /updateFades\(\);\s*\n\}/, 'render() ends with a fade refresh');
 });

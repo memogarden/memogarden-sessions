@@ -1,8 +1,11 @@
 // End-to-end Electron smoke for the tab-strip overflow slice (2026-12-11):
 // scrollable strip (plain wheel → horizontal), edge fades, active-tab
-// reveal on switch, pin hover-reveal on inactive tabs (grown hit target),
-// and the state-scoped min-widths with the always-visible negotiation
-// controls. Scratch --root only — never touches operator sessions.
+// reveal on switch, pin hover-reveal on inactive tabs — plus the
+// constant-tab-width slice (2026-12-28): ONE uniform width per strip, pure
+// f(tab count, strip width) — hover and custody flips move no geometry —
+// and the 500ms post-resize interaction guard that dead-zones tab pointer
+// input after an actual width change. Scratch --root only — never touches
+// operator sessions.
 import { _electron } from 'playwright';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -134,29 +137,39 @@ try {
   assert.equal(st.scrollLeft, 0, 'strip nudged back to reveal tab #1');
   console.log('  active-tab reveal ok (scrollLeft back to 0)');
 
-  // 4. Pin (custody use): hidden on inactive tabs, hover-revealed there with
-  //    a grown hit target, always visible on the active tab.
+  // 4. Pin (custody use): hidden on inactive tabs, hover-revealed there,
+  //    always visible on the active tab — and since the constant-width
+  //    slice (2026-12-28) the reveal moves NO geometry: the tab sits at the
+  //    uniform 96px floor at this window size and hover changes nothing
+  //    (the old hover-grow rule shifted × buttons under a stationary
+  //    cursor — that instability is the point of this slice).
   const second = '.tab:nth-child(2)';
   assert.equal(await pinDisplay(win, second), 'none', 'inactive tab hides the pin');
-  assert.ok(await tabWidth(win, second) < 96, 'inactive tab at rest min-width');
+  const restW = await tabWidth(win, second);
+  assert.ok(Math.abs(restW - 96) <= 0.5, 'inactive tab at the uniform 96px floor (got ' + restW + ')');
   await win.hover(second);
   assert.equal(await pinDisplay(win, second), 'flex', 'hover reveals the pin');
-  const w = await tabWidth(win, second);
-  assert.ok(w >= 95.5, 'hovered tab grows to the control-bearing min-width (got ' + w + ')');
+  const hoveredW = await tabWidth(win, second);
+  assert.ok(Math.abs(hoveredW - restW) <= 0.5,
+    'hover changes no geometry (got ' + hoveredW + ' vs rest ' + restW + ')');
   await win.mouse.move(230, 300); // off the strip
   assert.equal(await pinDisplay(win, second), 'none', 'pin hides again after unhover');
   assert.ok(await pinDisplay(win, '.tab.active') !== 'none',
     'active tab keeps the pin visible');
-  console.log('  pin hover-reveal + active visibility ok');
+  console.log('  pin hover-reveal + constant width ok');
 
-  // 5. State-scoped min-widths with the always-visible negotiation control:
-  //    hold the active tab (use_tab → op-held → ⮕ release must stay
-  //    visible) at min 96px, then release back to open.
+  // 5. Custody flip (use_tab → op-held → release) with the always-visible
+  //    negotiation control: this flip used to jump the width 64↔96 (state
+  //    min-widths) and steal room from every other tab via flex-shrink —
+  //    the reported instability trigger. Width must be IDENTICAL before /
+  //    during / after; ⮕ release still never hides.
   const activeId = (await tabIds(win)).find((t) => t.active).id;
+  const openW = await tabWidth(win, '.tab.active');
   await win.evaluate((id) => window.terrarium.invoke('use_tab', { id }), activeId);
   await win.waitForSelector('.tab.op-held', { timeout: 5000 });
   const heldW = await tabWidth(win, '.tab.op-held');
-  assert.ok(heldW >= 95.5, 'op-held tab reserves ctl room (got ' + heldW + ')');
+  assert.ok(Math.abs(heldW - openW) <= 0.5,
+    'hold moves no geometry (got ' + heldW + ' vs open ' + openW + ')');
   const rel = await win.evaluate(() => {
     const b = document.querySelector('.tab.op-held .ctl.release');
     return b ? getComputedStyle(b).display : null;
@@ -164,7 +177,84 @@ try {
   assert.ok(rel !== 'none', 'release button never hides');
   await win.evaluate((id) => window.terrarium.invoke('release_tab', { id }), activeId);
   await win.waitForSelector('.tab.op-held', { state: 'hidden', timeout: 5000 });
-  console.log('  control-bearing min-width + always-visible release ok');
+  const releasedW = await tabWidth(win, '.tab.active');
+  assert.ok(Math.abs(releasedW - openW) <= 0.5,
+    'release moves no geometry either (got ' + releasedW + ' vs open ' + openW + ')');
+  console.log('  custody flip keeps width constant + always-visible release ok');
+
+  // 6. Constant width + post-resize interaction guard (constant-tab-width
+  //    slice, 2026-12-28): +1 tab at the 96px floor recomputes W but lands
+  //    on the SAME 96 — no guard (a create that moves nothing must not
+  //    freeze the strip). Widening the window lifts W off the floor — a
+  //    real width change — so the 500ms guard engages: a REAL click on a
+  //    non-active tab is dead while it holds, and the same click activates
+  //    once it expires.
+  await app.evaluate(({}, fixtureUrl2) => {
+    globalThis.__terrariumTabs.create(fixtureUrl2);
+  }, fixtureUrl);
+  await win.waitForFunction(() => document.querySelectorAll('.tab').length >= 16, null,
+    { timeout: 15000 });
+  await sleep(400); // let renders + geometry settle
+  assert.equal(
+    await win.evaluate(() => document.getElementById('tabs').classList.contains('resize-guard')),
+    false, 'floor-clamped create: W recomputed but unchanged — no guard');
+  const floorWidths = await win.evaluate(() =>
+    [...document.querySelectorAll('.tab')].map((t) => t.getBoundingClientRect().width));
+  assert.equal(floorWidths.length, 16, '16 tabs present');
+  for (const w of floorWidths) {
+    assert.ok(Math.abs(w - 96) <= 0.5, 'every tab at the uniform floor (got ' + w + ')');
+    assert.ok(Math.abs(w - floorWidths[0]) <= 0.5, 'all tabs share ONE width');
+  }
+
+  const nonActive = '.tab:nth-child(2)'; // tab #2 — the ACTIVE tab is the 16th (each create() activates)
+  // W > 96 with 16 tabs needs clientWidth ≥ 96*16 + 31 = 1567 — 1700 left
+  // the strip ONE px short (floor clamped, no guard — found by probe), so
+  // go to 1800: viewport ~1761 → W = 108, a real change on a 1920px screen.
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].setBounds({ width: 1800, height: 600 });
+  });
+  await sleep(250); // past the 150ms resize debounce → applyTabWidth fired, guard live
+  // ONE atomic capture (guard flag + widths + click point): every evaluate
+  // roundtrip here burns guard window (500ms from the W change ~150ms after
+  // setBounds) — the click must land well inside it.
+  const cap = await win.evaluate((sel) => {
+    const el = document.getElementById('tabs');
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return {
+      guard: el.classList.contains('resize-guard'),
+      widths: [...el.querySelectorAll('.tab')].map((t) => t.getBoundingClientRect().width),
+      pt: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+    };
+  }, nonActive);
+  assert.ok(cap.guard, 'a real width change engages the post-resize guard');
+  assert.ok(cap.widths[0] > 96.5,
+    'width lifted off the floor by the wider window (got ' + cap.widths[0] + ')');
+  for (const w of cap.widths) {
+    assert.ok(Math.abs(w - cap.widths[0]) <= 0.5, 'uniform width survives the resize');
+  }
+  const wideW = cap.widths[0];
+  // During the guard: a real (trusted-input) click on tab #2 must be dead.
+  const beforeClick = await tabIds(win);
+  const activeBefore = beforeClick.find((t) => t.active); // the 16th tab — every create() activates
+  await win.mouse.click(cap.pt.x, cap.pt.y);
+  await sleep(300); // an activation push would have landed by now
+  const duringGuard = await tabIds(win);
+  assert.ok(duringGuard && !duringGuard[1].active,
+    'click during the guard does NOT activate');
+  const stillActive = duringGuard.find((t) => t.id === activeBefore.id);
+  assert.ok(stillActive && stillActive.active,
+    'the active tab keeps focus through the guard');
+  // Guard expiry: same click, same coordinates — now it activates.
+  await sleep(700); // generously past RESIZE_GUARD_MS = 500
+  assert.equal(
+    await win.evaluate(() => document.getElementById('tabs').classList.contains('resize-guard')),
+    false, 'guard expires after RESIZE_GUARD_MS');
+  await win.mouse.click(cap.pt.x, cap.pt.y);
+  await win.waitForFunction(() => {
+    const s = window.__smokeState;
+    return !!(s && s.tabs[1] && s.tabs[1].active);
+  }, null, { timeout: 5000 });
+  console.log('  constant width + post-resize guard ok (floor 96 → ' + wideW + 'px, click dead→live)');
 
   ok = true;
 } finally {
