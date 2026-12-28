@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Cert gate (cert-gate slice): the interstitial Electron never paints.
+     Full-page-area overlay standing in for the failed page (CertGate owns
+     the bounds below the chrome strip); contents: "Your connection is not
+     private" headline, the failed URL, the error line (code/desc), the cert
+     subject/issuer when known, Go back / Proceed anyway. Palette mirrors
+     chrome/index.html + save-modal.html so the gate reads as part of the
+     shell. Payload arrives via certgate:init (certgate-preload.cjs); no
+     credentials or grants ride the DOM — Proceed asks main, main holds the
+     grant store. -->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    height: 100vh; display: flex; flex-direction: column; overflow: auto;
+    background: #fff; color: #22272e; user-select: none;
+  }
+  #inner { max-width: 560px; margin: 0 auto; padding: 36px 28px 24px; }
+  h1 { font-size: 20px; margin: 0 0 14px; color: #22272e; }
+  .lock {
+    display: inline-block; width: 34px; height: 34px; line-height: 34px;
+    text-align: center; border-radius: 50%; background: #eceff3;
+    border: 1px solid #d3d8df; margin-bottom: 12px; font-size: 17px;
+  }
+  #url {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
+    color: #22272e; background: #f6f7f9; border: 1px solid #d3d8df;
+    border-radius: 6px; padding: 8px 10px; margin: 0 0 14px;
+    user-select: text; word-break: break-all;
+  }
+  #errline { color: #8a4b08; margin: 0 0 6px; }
+  .meta { color: #6b7280; margin: 4px 0; word-break: break-all; }
+  .meta b { color: #4b5563; font-weight: 600; }
+  #actions { margin-top: 22px; display: flex; gap: 8px; }
+  button {
+    border: 1px solid #d3d8df; border-radius: 6px; cursor: pointer;
+    background: #fff; color: #22272e; padding: 6px 14px;
+    font: 12.5px -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  button:hover { background: #f6f7f9; }
+  #proceed { background: #b3591e; border-color: #b3591e; color: #fff; }
+  #proceed:hover { background: #99491a; }
+</style>
+</head>
+<body>
+  <div id="inner">
+    <div class="lock">⚠</div>
+    <h1>Your connection is not private</h1>
+    <div id="url"></div>
+    <p id="errline"></p>
+    <p class="meta" id="subject" hidden><b>Certificate for:</b> <span></span></p>
+    <p class="meta" id="issuer" hidden><b>Issued by:</b> <span></span></p>
+    <p class="meta">Attackers might be trying to steal your information. Proceed only
+       if you know this host (a self-signed router or appliance cert is the usual
+       honest case).</p>
+    <div id="actions">
+      <button type="button" id="back">Go back</button>
+      <button type="button" id="proceed">Proceed anyway</button>
+    </div>
+  </div>
+  <script>
+    const urlEl = document.getElementById('url');
+    const errEl = document.getElementById('errline');
+    const subjectRow = document.getElementById('subject');
+    const issuerRow = document.getElementById('issuer');
+    function codeLabel(init) {
+      const code = init.errorCode != null ? ' (error code ' + init.errorCode + ')' : '';
+      return (init.desc || 'The certificate could not be verified.') + code;
+    }
+    // Payload rides in after showFor() (and again on did-finish-load — the
+    // load race is harmless: same values, idempotent).
+    window.terrariumCertGate.init((init) => {
+      init = init || {};
+      urlEl.textContent = init.url || '(unknown URL)';
+      errEl.textContent = codeLabel(init) || 'The certificate could not be verified.';
+      const row = (id, value) => {
+        const el = document.getElementById(id);
+        if (value) { el.querySelector('span').textContent = value; el.hidden = false; }
+        else el.hidden = true;
+      };
+      row('subject', init.subject);
+      row('issuer', init.issuer);
+    });
+    document.getElementById('back').onclick = () => window.terrariumCertGate.dismiss();
+    document.getElementById('proceed').onclick = () => window.terrariumCertGate.proceed();
+  </script>
+</body>
+</html>

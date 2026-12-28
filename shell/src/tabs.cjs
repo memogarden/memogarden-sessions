@@ -9,6 +9,7 @@ const { visitable, toURL } = require('./urlnorm.cjs');
 const { nowIso, nowEpoch } = require('./events.cjs');
 const { sha256File, guessMime } = require('./custody.cjs');
 const planner = require('./save-planner.cjs');
+const { isGateableCode } = require('./certgate.cjs');
 const {
   formatWindowTitle, formatPillText, formatPillTooltip, scopeColor, normalizeLabel,
 } = require('./session-meta.cjs');
@@ -69,6 +70,16 @@ class Tabs {
     // closes the save modal (R2 close contract — same close-on-resize
     // parity as the ext popup overlay below), best-effort, never throws.
     this.onWindowResize = null;
+    // Optional hook (main wires it to the cert gate): a MAIN-FRAME TLS
+    // certificate failure on the ACTIVE tab (the gate is operator-only v1 —
+    // background-tab failures just ride load_failed below). Fired with
+    // (t, code, desc, url) after onFail; the overlay module stays decoupled
+    // (same pattern as onPageLoaded/onFoundInPage).
+    this.onCertGate = null;
+    // Optional hook (main wires it to certgate.dropWebContents): a tab's
+    // webContents went away — close() AND the promoteOnscreen recreate —
+    // so its cert-grant entries die with it. Fired with the wc id.
+    this.onWcDisposed = null;
     // Optional hook (main wires it to the download-pane tracker + the
     // bridge daemon broadcast): fired once per emitted save capture (main
     // event + each html+assets resource) with {id, filename, size, sha256,
@@ -124,7 +135,7 @@ class Tabs {
         additionalArguments: ['terrarium-opener-born=1'],
       } : {}),
     });
-    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen, openerId: openerBorn ? openerId : null };
+    const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen, openerId: openerBorn ? openerId : null, certError: null };
     if (openerBorn) this._openerBornCount++;
     this.views.set(id, t);
     const wc = view.webContents;
@@ -136,7 +147,36 @@ class Tabs {
     wc.on('did-navigate', (_e, url) => this.onNav(t, url, false));
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) this.onNav(t, url, true); });
     wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
-    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) this.onFail(t, code, desc, url); });
+    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      if (isMainFrame) this.onFail(t, code, desc, url);
+      // Cert-gate handoff: main-frame TLS failures on the ACTIVE tab go to
+      // the overlay (main wires onCertGate → CertGate.showFor). The stash
+      // (t.certError) rides along; the gate trusts it only when its url's
+      // host:port matches this failure's (certgate.certFor). Default
+      // rejection stands — this never un-fails the load.
+      if (isMainFrame && isGateableCode(code) && t.id === this.activeId
+          && this.onCertGate) {
+        try { this.onCertGate(t, code, desc, url); } catch {}
+      }
+    });
+    // Cert identity stash for the gate payload (cert-gate slice): Electron
+    // hands over the failing certificate here BEFORE did-fail-load fires.
+    // Deliberately NO preventDefault — Electron's default rejection stands;
+    // we only remember what failed. error is the Chromium NAME string
+    // ('ERR_CERT_AUTHORITY_INVALID', electron.d.ts:347); the gate's
+    // isGateableCode accepts both this and did-fail-load's numeric code.
+    // Last-error-wins, subresource errors also stash — the gate checks the
+    // host:port before trusting it.
+    wc.on('certificate-error', (_e, url, error, certificate, _callback) => {
+      let subject = null, issuer = null;
+      try {
+        subject = (certificate && (certificate.subjectName
+          || (certificate.subject && certificate.subject.commonName))) || null;
+        issuer = (certificate && (certificate.issuerName
+          || (certificate.issuer && certificate.issuer.commonName))) || null;
+      } catch {}
+      t.certError = { url, errorCode: error, subject, issuer };
+    });
     wc.on('did-frame-finish-load', (_e, isMainFrame) => { if (!isMainFrame) this.captureSubframes(t); });
     wc.on('found-in-page', (_e, result) => { if (this.onFoundInPage) { try { this.onFoundInPage(t.id, result); } catch {} } });
     if (this.ext) { try { this.ext.addTab(wc, this.win); } catch {} } // extension tab tracking
@@ -372,6 +412,9 @@ class Tabs {
     if (t.openerId != null && this._openerBornCount > 0) this._openerBornCount--;
     if (this.ext) { try { this.ext.removeTab(t.view.webContents); } catch {} } // extension tab tracking
     try { this.win.contentView.removeChildView(t.view); } catch {}
+    // cert-gate grant hygiene: the dying webContents' grants die with it
+    // (capture the id BEFORE close(); the hook is optional/null-safe)
+    try { if (this.onWcDisposed) this.onWcDisposed(t.view.webContents.id); } catch {}
     try { t.view.webContents.close(); } catch {}
     try { if (this.onTabClosed) this.onTabClosed(id); } catch {}
     if (this.activeId === id) {
@@ -407,6 +450,7 @@ class Tabs {
       this.resolveVisit(old);
       if (this.ext) { try { this.ext.removeTab(old.view.webContents); } catch {} }
       try { this.win.contentView.removeChildView(old.view); } catch {}
+      try { if (this.onWcDisposed) this.onWcDisposed(old.view.webContents.id); } catch {} // cert-gate grants: old wc dies
       try { old.view.webContents.close(); } catch {}
       this.views.delete(old.id);
       if (old.openerId != null && this._openerBornCount > 0) this._openerBornCount--; // recreated below

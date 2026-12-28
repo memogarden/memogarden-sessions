@@ -16,6 +16,13 @@ const persist = require('./persist.cjs');
 const { createTracker } = require('./downloads.cjs');
 const { DownloadPane } = require('./pane.cjs');
 const { SaveModal } = require('./savemodal.cjs');
+const {
+  CertGate,
+  hasGrant: hasCertGrant,
+  dropWebContents: dropCertGrants,
+  hostPortFor,
+} = require('./certgate.cjs');
+const { AuthPane } = require('./authpane.cjs');
 const planner = require('./save-planner.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
@@ -120,6 +127,21 @@ surface.electron.app.on('second-instance', (_e, argv) => {
     if (globalThis.__terrariumWin) reveal(globalThis.__terrariumWin);
   } else if (globalThis.__terrariumWin) {
     reveal(globalThis.__terrariumWin);
+  }
+});
+
+// Cert-gate grants (cert-gate slice): CertGate.proceed is the ONLY path that
+// mints a grant (wcId + host:port, in-memory); this handler honors it for the
+// retry AND for same-host:port subresource loads (the Netgear page pulls
+// css/js from the router). Everything else keeps Electron's default
+// rejection — callback(false) is today's no-listener behavior, explicit.
+// The gate overlay itself shows from tabs' did-fail-load wiring (tabs.cjs).
+surface.app.on('certificate-error', (event, wc, url, _error, _certificate, callback) => {
+  if (wc && hasCertGrant(wc.id, hostPortFor(url))) {
+    event.preventDefault();
+    callback(true);
+  } else {
+    callback(false);
   }
 });
 
@@ -355,16 +377,53 @@ async function main() {
   // a TDZ reference here half-boots the shell (cli-close "seq persisted"
   // regression, found live in P5.3).
   globalThis.__terrariumSaveModal = saveModal;
-  tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); };
+  // Cert gate + auth pane (cert-gate slice): same overlay family, created
+  // alongside the save modal; syncBounds rides the same onLayout hook and
+  // the close contract rides the same resize/tab-switch wiring. The gate
+  // shows from tabs' did-fail-load → onCertGate; the auth pane shows from
+  // the app-level login handler below.
+  const certGate = new CertGate({ surface, win, log, tabs });
+  globalThis.__terrariumCertGate = certGate; // test hook (cert-gate smoke)
+  const authPane = new AuthPane({ surface, win, log, tabs });
+  globalThis.__terrariumAuthPane = authPane; // test hook (cert-gate smoke, auth legs)
+  tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); certGate.syncBounds(); authPane.syncBounds(); };
   // Save-modal close contract (R2): window-resize and tab switch close it,
   // the way the ext popup overlay closes on resize (tabs.cjs hook) and tab
   // switch (selectTab). hide() is idempotent, so unconditional wiring is fine.
-  tabs.onWindowResize = () => saveModal.hide({ reason: 'resize' });
+  tabs.onWindowResize = () => {
+    saveModal.hide({ reason: 'resize' });
+    certGate.hide({ reason: 'resize' });
+    authPane.hide({ reason: 'resize' }); // its hide also cancels the unanswered login callback
+  };
   const findOnTabActivated = tabs.onTabActivated; // find's retarget+re-run, wired at boot
   tabs.onTabActivated = (id) => {
     saveModal.hide({ reason: 'tab-switch' });
+    certGate.hide({ reason: 'tab-switch' });
+    authPane.hide({ reason: 'tab-switch' });
     if (findOnTabActivated) findOnTabActivated(id);
   };
+  // Cert-gate handoff (tabs did-fail-load wiring): main-frame TLS failure on
+  // the ACTIVE tab → the gate over that tab, carrying the certificate-error
+  // stash (tabs trusts it only when its host:port matches — certgate.certFor).
+  tabs.onCertGate = (t, code, desc, url) => {
+    certGate.showFor({ tabId: t.id, wc: t.view.webContents, url, code, desc, certError: t.certError });
+  };
+  // Grant hygiene: a disposed webContents (tab close + promoteOnscreen
+  // recreate) drops its cert grants.
+  tabs.onWcDisposed = (wcId) => { try { dropCertGrants(wcId); } catch {} };
+  // Basic-auth pane (cert-gate slice, second wall): Electron's default
+  // cancels ALL authentications — the router's `WWW-Authenticate: Basic
+  // realm="NETGEAR Orbi"` challenge died there even after a cert Proceed.
+  // Dispatch is pinned in authpane.cjs's header (utility/proxy → cancel,
+  // active-tab server challenges → pane); the login callback rides ONLY on
+  // the pane's pending record — credentials never reach events or logs.
+  surface.app.on('login', (event, wc, _details, authInfo, callback) => {
+    if (!AuthPane.shouldPane(wc, authInfo)) { callback(); return; }
+    const tabId = tabs.idOfWc(wc);
+    if (tabId == null || tabId !== tabs.activeId) { callback(); return; } // background tab: cancel (operator-only pane v1)
+    event.preventDefault();
+    authPane.showFor({ wcId: wc.id, tabId, authInfo, callback });
+  });
   let dlPushTimer = null;
   function pushDownloads() {
     if (dlPushTimer) return; // coalesce progress bursts (~5 Hz ticks)
@@ -627,6 +686,30 @@ async function main() {
     }
     if (action === 'save_modal_cancel') {
       saveModal.hide({ reason: 'cancel' });
+      return { ok: true };
+    }
+    // Cert gate buttons (cert-gate slice): same seam family as
+    // save_modal_confirm/cancel — certgate-preload.cjs invokes, the gate
+    // class decides. Proceed is THE only grant path (grant → hide →
+    // loadURL, CertGate.proceed); Go back closes without a grant.
+    if (action === 'cert_gate_proceed') {
+      certGate.proceed();
+      return { ok: true };
+    }
+    if (action === 'cert_gate_dismiss') {
+      certGate.dismiss();
+      return { ok: true };
+    }
+    // Auth pane buttons (second wall): the typed credentials ride the args
+    // (the input path — exactly what the pane's form submits) straight into
+    // the held login callback; they never reach events or logs.
+    if (action === 'auth_pane_signin') {
+      const a = args || {};
+      authPane.signin(a.username, a.password);
+      return { ok: true };
+    }
+    if (action === 'auth_pane_cancel') {
+      authPane.cancel();
       return { ok: true };
     }
     if (action === 'rename_session') {

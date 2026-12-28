@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Auth pane (cert-gate slice, second wall): the Basic-auth dialog Electron
+     never paints. Centered dialog box (SaveModal geometry); contents per the
+     Firefox-native shape: "Sign in" title, host:port line, realm/scheme meta,
+     Username + Password fields, Cancel / Sign in. Payload arrives via
+     authpane:init (authpane-preload.cjs). Credentials NEVER leave this form
+     except through the Sign-in invoke (the input path) — they are not part
+     of any payload push, event, or log. -->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 13px -apple-system, "Segoe UI", Roboto, sans-serif;
+    height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+    background: #fff; color: #22272e; user-select: none;
+    border: 1px solid #d3d8df; border-radius: 10px;
+    box-shadow: 0 4px 16px rgba(34, 39, 46, 0.18);
+  }
+  header {
+    padding: 9px 14px; background: #eceff3;
+    border-bottom: 1px solid #d3d8df; border-radius: 9px 9px 0 0;
+  }
+  header b { font-size: 13px; color: #22272e; }
+  #form {
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    flex: 1;
+  }
+  #site { font-size: 12.5px; color: #22272e; margin: 0; }
+  #realm { font-size: 11.5px; color: #6b7280; margin: 0; }
+  label.field { font-size: 11.5px; color: #6b7280; }
+  input[type=text], input[type=password] {
+    width: 100%; height: 28px; margin-top: 3px; padding: 0 10px;
+    border: 1px solid #d3d8df; border-radius: 6px; background: #f6f7f9;
+    font: 13px -apple-system, "Segoe UI", Roboto, sans-serif; color: #22272e;
+    outline: none; user-select: text;
+  }
+  input:focus { background: #fff; border-color: #4a7dbe; }
+  footer {
+    padding: 10px 14px; display: flex; justify-content: flex-end; gap: 8px;
+    background: #eceff3; border-top: 1px solid #d3d8df;
+    border-radius: 0 0 9px 9px;
+  }
+  button {
+    border: 1px solid #d3d8df; border-radius: 6px; cursor: pointer;
+    background: #fff; color: #22272e; padding: 5px 14px;
+    font: 12.5px -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  button:hover { background: #f6f7f9; }
+  button.primary { background: #2b6e5a; border-color: #2b6e5a; color: #fff; }
+  button.primary:hover { background: #245c4b; }
+</style>
+</head>
+<body>
+  <header><b>Sign in</b></header>
+  <form id="form">
+    <div>
+      <p id="site"></p>
+      <p id="realm"></p>
+    </div>
+    <div>
+      <label class="field" for="auth-user">Username</label>
+      <input id="auth-user" type="text" autocomplete="off" spellcheck="false">
+    </div>
+    <div>
+      <label class="field" for="auth-pass">Password</label>
+      <input id="auth-pass" type="password" autocomplete="off">
+    </div>
+  </form>
+  <footer>
+    <button type="button" id="cancel">Cancel</button>
+    <button type="button" id="signin" class="primary">Sign in</button>
+  </footer>
+  <script>
+    const siteEl = document.getElementById('site');
+    const realmEl = document.getElementById('realm');
+    const userEl = document.getElementById('auth-user');
+    const passEl = document.getElementById('auth-pass');
+    // Payload rides in after showFor() (and again on did-finish-load — the
+    // load race is harmless: same values, idempotent).
+    window.terrariumAuthPane.init((init) => {
+      init = init || {};
+      const hostPort = init.host != null
+        ? (init.host + (init.port != null ? ':' + init.port : '')) : 'this site';
+      siteEl.textContent = hostPort + ' is asking you to sign in.';
+      const bits = [];
+      if (init.realm) bits.push('Realm: ' + init.realm);
+      if (init.scheme) bits.push('Scheme: ' + init.scheme);
+      realmEl.textContent = bits.join(' · ');
+      userEl.focus();
+    });
+    function submit() {
+      // fields read at click time — exactly what a typed form submits
+      window.terrariumAuthPane.signin(userEl.value, passEl.value);
+    }
+    document.getElementById('signin').onclick = submit;
+    document.getElementById('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submit();
+    });
+    document.getElementById('cancel').onclick = () => window.terrariumAuthPane.cancel();
+  </script>
+</body>
+</html>
