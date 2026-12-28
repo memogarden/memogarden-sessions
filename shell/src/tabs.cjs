@@ -94,6 +94,17 @@ class Tabs {
     // Never auto-opens the pane: the modal is the operator's feedback
     // surface (provisional ruling 2026-12-17).
     this.onSaveCaptured = null;
+    // Optional hooks (main wires them to the status bubble, status-bubble
+    // slice): (a) onTargetUrl — the hovered link's resolved target URL on a
+    // tab's webContents changed, '' when the pointer left the link (main
+    // gates on the ACTIVE tab before showing the bubble); (b) onNavStart — a
+    // MAIN-FRAME navigation started on a tab (a stale bubble must never
+    // survive into the next document); (c) onHeldChanged — the ACTIVE tab's
+    // held state flipped (syncShield — the shield owns that surface, the
+    // bubble must hide). Fired best-effort, never throw into the event.
+    this.onTargetUrl = null;
+    this.onNavStart = null;
+    this.onHeldChanged = null;
     this.nextId = 1;
     this.activeId = null;
     this._openerBornCount = 0; // #33: window-open-born tabs awaiting facade state pushes
@@ -152,6 +163,14 @@ class Tabs {
     // failures emit load_failed (ERR_ABORTED filtered — see onFail).
     wc.on('did-navigate', (_e, url) => this.onNav(t, url, false));
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) this.onNav(t, url, true); });
+    // Status bubble hooks (status-bubble slice): navigation starts clear the
+    // bubble; hover target URLs feed it (main gates on the ACTIVE tab).
+    wc.on('did-start-navigation', (_e, url, isMainFrame) => {
+      if (isMainFrame && this.onNavStart) { try { this.onNavStart(t.id, url); } catch {} }
+    });
+    wc.on('update-target-url', (_e, url) => {
+      if (this.onTargetUrl) { try { this.onTargetUrl(t.id, url); } catch {} }
+    });
     wc.on('dom-ready', () => { if (t.pendingVisit && t.pendingVisit.domReadyTs == null) t.pendingVisit.domReadyTs = nowEpoch(); });
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (isMainFrame) this.onFail(t, code, desc, url);
@@ -613,6 +632,9 @@ class Tabs {
   syncShield() {
     const t = this.active();
     const held = !!(t && this.controlOf(t.id) === 'agent');
+    // Status bubble (status-bubble slice): the held flip is ITS hide signal
+    // (the shield owns the surface when held). Optional hook, never throws.
+    if (this.onHeldChanged) { try { this.onHeldChanged(held); } catch {} }
     if (held) {
       if (!this.shield) {
         this.shield = this.surface.view.createShield();

@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>SBLINKS</title></head>
+<body style="margin:0">
+<!-- #free: mid-page link — hover leg (outside the bubble's corner rect) -->
+<div style="position:absolute; left:520px; top:360px;"><a id="free" href="target.html">free link</a></div>
+<!-- #under: bottom-left link the shown bubble covers — click-through leg.
+     Page viewport is the window minus the 76px chrome strip (1280x784 at
+     the shell's 1280x860 default); this sits at page-local ~(20..140, 755),
+     i.e. window (80, ~838) — inside the bubble rect (y 834..860). -->
+<div style="position:absolute; left:20px; top:755px;"><a id="under" href="target.html">under-bubble link</a></div>
+<!-- nowhere zone: plain text, no link — pointer-away leg -->
+<p id="plain" style="position:absolute; left:900px; top:120px;">plain text zone</p>
+</body></html>

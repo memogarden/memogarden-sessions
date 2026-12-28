@@ -23,6 +23,7 @@ const {
   hostPortFor,
 } = require('./certgate.cjs');
 const { AuthPane } = require('./authpane.cjs');
+const { StatusBubble } = require('./statusbubble.cjs');
 const planner = require('./save-planner.cjs');
 const { Tabs } = require('./tabs.cjs');
 const Extensions = require('./extensions.cjs');
@@ -397,7 +398,29 @@ async function main() {
   globalThis.__terrariumCertGate = certGate; // test hook (cert-gate smoke)
   const authPane = new AuthPane({ surface, win, log, tabs });
   globalThis.__terrariumAuthPane = authPane; // test hook (cert-gate smoke, auth legs)
-  tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); certGate.syncBounds(); authPane.syncBounds(); };
+  // Status bubble (status-bubble slice): Chrome-style link-target preview at
+  // the bottom-left of the page area. Source = tabs' update-target-url (a
+  // MAIN-PROCESS event — probed live on E45, zero page-surface cost, the
+  // opener-facade preload slot stays untouched); pass-through = the relay
+  // preload + sendInputEvent mirror (statusbubble.cjs header carries the
+  // probe record). Gates: ACTIVE tab only; hidden on pointer-left /
+  // navigation / tab-switch / window blur / agent-held (the shield owns that
+  // surface). No custody/trajectory events — Chrome logs nothing for hover;
+  // only status_bubble_error reaches the log (family failure hygiene).
+  const statusBubble = new StatusBubble({
+    surface, win, log, tabs,
+    isHeldActive: () => {
+      const t = tabs.active();
+      return !!(t && tabs.controlOf(t.id) === 'agent');
+    },
+    isOverlayOpen: () => pane.visible || saveModal.visible || certGate.visible || authPane.visible,
+  });
+  globalThis.__terrariumStatusBubble = statusBubble; // test hook (playwright smoke)
+  tabs.onTargetUrl = (tabId, url) => { if (tabId === tabs.activeId) statusBubble.targetUrl(tabId, url); };
+  tabs.onNavStart = (tabId) => statusBubble.navStarted(tabId);
+  tabs.onHeldChanged = (held) => statusBubble.heldChanged(held);
+  win.on('blur', () => statusBubble.hide({ reason: 'blur' }));
+  tabs.onLayout = () => { pane.syncBounds(); saveModal.syncBounds(); certGate.syncBounds(); authPane.syncBounds(); statusBubble.syncBounds(); };
   // Save-modal close contract (R2): window-resize and tab switch close it,
   // the way the ext popup overlay closes on resize (tabs.cjs hook) and tab
   // switch (selectTab). hide() is idempotent, so unconditional wiring is fine.
@@ -411,6 +434,7 @@ async function main() {
     saveModal.hide({ reason: 'tab-switch' });
     certGate.hide({ reason: 'tab-switch' });
     authPane.hide({ reason: 'tab-switch' });
+    statusBubble.hide({ reason: 'tab-switch' }); // Chrome parity: the bubble never survives a switch
     if (findOnTabActivated) findOnTabActivated(id);
   };
   // Cert-gate handoff (tabs did-fail-load wiring): main-frame TLS failure on

@@ -1,5 +1,96 @@
 # HANDOVER — browser session host, 2026-11-15/16 night
 
+## Status bubble: Chrome-style link-target preview at the bottom-left of the page area (2026-12-28, feat/tab-reorder SAME branch — bundles with the tab-reorder slice for one pkgrel bump + install — shell/src/statusbubble.cjs + shell/src/chrome/{bubble.html,bubble-preload.cjs} + shell/src/adapter/surface.cjs (createBubble factory) + shell/src/{tabs,main}.cjs wiring + shell/test/{status-bubble.test.mjs,smoke.status-bubble.e2e.mjs} + shell/test/fixtures/status-bubble/{fixture,target}.html + shell/package.json (smoke:status-bubble script) + the save-page-menu.test.mjs onLayout pin extended; spec of record: notes/status-bubble-spec.md; NO git commit — the parent reviews + commits; operator lookover (the bubble look) + merge are the pending gates)
+
+Operator request (with a Chrome screenshot): hovering a link shows its
+resolved absolute target URL in a small dark translucent rounded box at the
+BOTTOM-LEFT of the page area. Overlay family (pane/certgate recipe): an
+in-window WebContentsView via the new `surface.view.createBubble` factory
+(sandboxed, isolated `status-bubble` partition, transparent), bounds =
+bottom-left of `Tabs.pageBoundsFor(...)`, riding tabs.onLayout. Never
+focusable, never a detached window (Wayland ban), width fitted to the text
+(renderer measures, main clamps to [40, min(480, page width)]), ellipsized
+when long.
+
+- **Mechanism was PROBED, not assumed (probe pack: /tmp scratch, live
+  E45.5.0, evidence in this section):** (1) the MAIN-PROCESS
+  `'update-target-url'` event FIRES on E45 page webContents with the
+  resolved absolute URL and with `''` on pointer-leave → chosen (spec
+  option 1, zero page-surface cost — NO preload on page tabs, the
+  opener-facade preload slot #29/#33 untouched, smoke:opener green);
+  (2) `webContents.setIgnoreMouseEvents` does NOT exist at runtime in E45
+  (typings carry it only on BaseWindow — window-wide, unusable — and the
+  deprecated BrowserView) and `before-input-event` is key-only → the
+  spec's "setIgnoreMouseEvents or equivalent" is, of record, the
+  RELAY+MIRROR: bubble-preload.cjs (on the BUBBLE's own view only — no
+  page preloading) reports window-routed mousemove/mousedown/mouseup/wheel
+  to main (`status-bubble:input`, view-local coords) and statusbubble.cjs
+  mirrors them onto the owning tab's webContents via `sendInputEvent`
+  (the SEND_STEPS pipeline), coords mapped view-local → page-local.
+  Probe-found mirror fidelity rule: a press only activates when a
+  mouseMove at the position precedes it (a real pointer always streams
+  moves) — the mirror inserts that move, stationary presses don't
+  duplicate it (unit-pinned). Probe environment notes (honest): mouse
+  PRESSES deliver only to focused windows on this stack (hover delivers
+  unfocused; a bare-probe window could not take KWin focus on the live
+  desktop, so click legs were proven inside the smoke's boot-focused
+  window — the same condition every other smoke's click leg relies on);
+  playwright injects input per-target, so the pass-through proof hands
+  the click to the BUBBLE's webContents — exactly what the window
+  hit-test hands it while topmost — and asserts it lands on the page as
+  a real navigation (held-hotkeys' boundary standard).
+- **Hide contract (Chrome parity, v1):** pointer-left (the `''` event),
+  main-frame navigation on a tab (NEW tabs hook `onNavStart`, wired from
+  `did-start-navigation`), tab switch (main's onTabActivated chain),
+  window blur (win.on('blur')), and agent-held flips (NEW tabs hook
+  `onHeldChanged` fired from syncShield — the shield owns that surface;
+  show is also refused while held or while a family overlay is open,
+  `shouldShowFor` truth-table pinned). Focus is deliberately NOT a show
+  gate — hover drives the bubble, not focus (Chrome parity; probed that
+  hover delivers to unfocused windows) — focus LOSS is a hide signal.
+  The show source rides NEW tabs hook `onTargetUrl` (per-wc
+  update-target-url emission), gated main-side on the ACTIVE tab.
+- **Load-race + measurement gotchas (both found in the smoke, both
+  family-shaped):** the first URL push can land before bubble.html
+  commits → init-resend on did-finish-load (certgate._initPayload
+  pattern); measuring the text in flow is CIRCULAR (the view viewport
+  clamps the flex item, so a 40px view measures ~20px and the bubble
+  can never grow) → the preload measures off-flow (absolute+hidden,
+  unclamped) then restores.
+- **OOPIF limitation (v1, documented per spec):** cross-origin
+  out-of-process subframe link targets don't light the bubble —
+  Chromium emits update-target-url per RenderWidgetHost, so an OOPIF's
+  hover fires on its own webContents, which this slice doesn't observe.
+  Mouse-down preview states, RTL positioning, non-anchor hover — out of
+  scope v1 (spec).
+- **No custody/trajectory events** (Chrome logs nothing for hover —
+  spec): the ONLY EventLog emission is `status_bubble_error` (pane.cjs
+  failure hygiene), pinned by a test that whitelists the emission set.
+- **Verification:** units 362→385 (NEW test/status-bubble.test.mjs, 23
+  tests: bubbleBoundsFor arithmetic incl. degenerate pages + clamp
+  table; shouldShowFor gating truth table incl. the focus-not-a-gate
+  ruling; BEHAVIOR pins over the fake-surface harness — show/attach/
+  paint, gate refusals, `''`-hides + idempotent hide, the mirror's
+  view-local→page-local mapping + move-before-press + no-duplicate
+  stationary move, wheel relay, silent-when-hidden/stale-tab/garbage,
+  heldChanged + navStarted hide sources, syncBounds tracking, channel
+  registration; source-scan pins — no `new BrowserWindow` in the
+  module, relay+mirror pass-through present, never .focus()ed, the
+  four main.cjs hide wirings + ACTIVE-tab gate + test hook, tabs.cjs
+  hook emissions, surface.cjs createBubble family recipe (sandboxed/
+  isolated/transparent/own partition), the preload exposing NOTHING
+  (no contextBridge), the dark-translucent look of record, and the
+  error-only event whitelist; the pre-existing save-page-menu onLayout
+  pin extended to the new five-overlay line — same extension pattern
+  cert-gate used) + NEW `npm run smoke:status-bubble` (boot like
+  smoke:tab-reorder, scratch root): REAL hover → bubble visible
+  bottom-left with the resolved absolute URL (fit > floor proves the
+  measure round-trip); pointer-away → hidden; CLICK THROUGH the shown
+  bubble → the page NAVIGATES and the navigation clears the bubble
+  (one retry for the press-delivery focus condition); tab switch →
+  hidden. Regression smokes green from this worktree: smoke:tab-reorder,
+  smoke:tabstrip, smoke:opener, smoke:fence, smoke:background-open.
+
 ## Tab reorder: chrome-strip pointer drag + move_tab_left/right hotkeys (2026-12-28, feat/tab-reorder — shell/src/{keymap,tabs,main}.cjs + shell/src/chrome/{index.html,renderer.js} + shell/test/{tab-reorder.test.mjs,smoke.tab-reorder.e2e.mjs} + shell/package.json (smoke:tab-reorder script) + shell/docs/keymap.md; spec of record: notes/tab-reorder-spec.md (rulings pinned there — not relitigated here); NO git commit — the parent reviews + commits; operator lookover (physical Ctrl+Shift+PgUp/PgDn confirmation) + merge are the pending gates)
 
 Operator request: click-and-drag tab reordering in the chrome strip (Chrome

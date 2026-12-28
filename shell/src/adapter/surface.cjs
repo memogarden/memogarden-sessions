@@ -95,6 +95,29 @@ module.exports = {
       v.setBackgroundColor('#00000000');
       return v;
     },
+    /**
+     * Status bubble overlay (status-bubble slice, 2026-12-28): createPane
+     * recipe — transparent in-window WebContentsView, isolated non-persistent
+     * partition, its own sandboxed preload. The bubble must NEVER take input:
+     * E45 has NO per-view ignore-mouse API (probed live 2026-12-28 —
+     * webContents.setIgnoreMouseEvents is absent; BaseWindow-level is
+     * window-wide and the deprecated BrowserView one is not this family), so
+     * pass-through rides the relay preload + main-side sendInputEvent mirror
+     * (statusbubble.cjs). Never focus() this view.
+     */
+    createBubble(preloadPath) {
+      const v = new WebContentsView({
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          partition: 'status-bubble', // local file only; isolated
+          preload: preloadPath,
+        },
+      });
+      v.setBackgroundColor('#00000000');
+      return v;
+    },
   },
 
   session: {

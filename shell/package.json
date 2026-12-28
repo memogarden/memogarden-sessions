@@ -21,7 +21,8 @@
     "smoke:transient-downloads": "node test/smoke.transient-downloads.e2e.mjs",
     "smoke:fence": "node test/smoke.fence.e2e.mjs",
     "smoke:held-hotkeys": "node test/smoke.held-hotkeys.e2e.mjs",
-    "smoke:tab-reorder": "node test/smoke.tab-reorder.e2e.mjs"
+    "smoke:tab-reorder": "node test/smoke.tab-reorder.e2e.mjs",
+    "smoke:status-bubble": "node test/smoke.status-bubble.e2e.mjs"
   },
   "devDependencies": {
     "playwright": "^1.49.0"

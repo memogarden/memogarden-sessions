@@ -99,7 +99,7 @@ test('main: close contract wired (window-resize hook + tab-switch chain)', () =>
   assert.match(mainSrc, /saveModal\.hide\(\{ reason: 'tab-switch' \}\)/);
   assert.match(mainSrc, /certGate\.hide\(\{ reason: 'tab-switch' \}\)/);
   assert.match(mainSrc, /authPane\.hide\(\{ reason: 'tab-switch' \}\)/);
-  assert.match(mainSrc, /tabs\.onLayout = \(\) => \{ pane\.syncBounds\(\); saveModal\.syncBounds\(\); certGate\.syncBounds\(\); authPane\.syncBounds\(\); \}/);
+  assert.match(mainSrc, /tabs\.onLayout = \(\) => \{ pane\.syncBounds\(\); saveModal\.syncBounds\(\); certGate\.syncBounds\(\); authPane\.syncBounds\(\); statusBubble\.syncBounds\(\); \}/);
 });
 
 test('tabs: resize hook fires the onWindowResize hook; savePage runs the P1 orchestration (planner target, custody emission, one actor resolver)', () => {
