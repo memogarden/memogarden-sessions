@@ -227,8 +227,12 @@ function followDrag() {
   el.classList.add('dragging');
   el.style.transform = 'none';
   const r = el.getBoundingClientRect();
-  el.style.transform = 'translate(' + (drag.lastX - drag.offsetX - r.left) + 'px,'
-    + (drag.lastY - drag.offsetY - r.top) + 'px)';
+  // Horizontal-only (operator ruling 2026-12-29, Chrome parity): the tab
+  // tracks the pointer on the X axis alone — the Y transform term is a
+  // literal 0, so vertical pointer movement moves the tab vertically by
+  // ZERO. drag.lastY is still tracked above for the engagement gate
+  // (hypot(dx,dy)); the reorder decision is X-driven via elementFromPoint.
+  el.style.transform = 'translate(' + (drag.lastX - drag.offsetX - r.left) + 'px, 0)';
 }
 
 let lastActiveId = null; // reveal-on-switch guard, see render()
