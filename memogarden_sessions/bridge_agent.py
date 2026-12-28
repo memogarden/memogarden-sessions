@@ -50,7 +50,7 @@ class BridgeAgent:
         "fill": 16.0, "click": 16.0, "scroll": 16.0, "new_tab": 16.0,
         "navigate": 36.0,
         "press_key": 11.0, "set_files": 26.0,
-        "annotate_next_download": 11.0,
+        "annotate_next_download": 11.0, "fetch": 36.0,
         # daemon FAN-OUT (per-session tabs hops of 8s each) — no single
         # hop counterpart; worst case scales with the estate
         "sessions": 30.0,
@@ -305,6 +305,23 @@ class BridgeAgent:
         # arriving after the client gave up would be discarded)
         return self._call("save_page", _timeout=70.0, **params)
 
+    def fetch(self, session: str, tab: int, url: str,
+              max_bytes: int | None = None) -> dict:
+        """Page-context authenticated fetch (agent-surface slice #4): runs
+        in the tab's origin via the same execution mechanism content/query
+        use — the session's cookies ride along, NO navigation happens;
+        CORS applies exactly as the page's own fetch would (a cross-origin
+        read needs the server's allow — read the failure honestly, don't
+        blind-retry). DISPATCH-class: in-page JS can mutate page state
+        (service workers, caches) — refused on operator-held tabs.
+        Returns {status, ok, contentType, body, bytes, total, truncated,
+        url} — body capped (max_bytes, default 100k, hard cap 1M),
+        truncation honest."""
+        params: dict = {"session": session, "tab": tab, "url": url}
+        if max_bytes is not None:
+            params["max_bytes"] = int(max_bytes)
+        return self._call("fetch", **params)
+
     def scroll(self, session: str, tab: int, selector: str | None = None,
                *, top: float | None = None, by: float | None = None) -> dict:
         """Pure-JS scroll on a container (or the page when selector is None).
@@ -401,6 +418,10 @@ def _usage(err: str | None = None) -> None:
         "                                   [--name N] [--annotation JSON]  capture the\n"
         "                                   page into downloads/ (drains as File facts)\n"
         "  scroll <session> <tab> [sel] [--top N | --by N]  pure-JS container/page scroll\n"
+        "  fetch <session> <tab> <url> [--max-bytes N]  page-context authenticated\n"
+        "                                   fetch (cookies ride along; CORS applies;\n"
+        "                                   DISPATCH-class — refused on operator-held;\n"
+        "                                   returns {status, body} capped + truncated)\n"
         "\n"
         "help: -h | --help | help.  Import BridgeAgent for the complete surface\n"
         "(blocking use with wait=None, exceptions instead of exit codes).\n"
@@ -575,6 +596,13 @@ if __name__ == "__main__":
             top = float(fl["--top"]) if "--top" in fl else None
             by = float(fl["--by"]) if "--by" in fl else None
             print(json.dumps(a.scroll(pos[0], int(pos[1]), sel, top=top, by=by)))
+        elif verb == "fetch":
+            # fetch <session> <tab> <url> [--max-bytes N]
+            pos, fl = _scan_flags(args, ("--max-bytes",))
+            if len(pos) < 3:
+                _usage("fetch: missing arguments (need session, tab, url)")
+            mb = int(fl["--max-bytes"]) if "--max-bytes" in fl else None
+            print(json.dumps(a.fetch(pos[0], int(pos[1]), pos[2], max_bytes=mb)))
         else:
             _usage("unknown verb: " + str(verb))
     except IndexError:

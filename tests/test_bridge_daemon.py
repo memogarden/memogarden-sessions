@@ -466,6 +466,65 @@ def test_close_tab_agent_held_only(tmp_path):
     assert len(refused) == 2, "both daemon-layer refusals emitted the fact"
 
 
+def test_fetch_is_dispatch_gated(tmp_path):
+    """fetch (agent-surface slice #4) is DISPATCH-class: in-page JS can
+    mutate page state (service workers, caches) — OPEN and agent-held
+    pass through; an OPERATOR-held tab refuses with the
+    dispatch_refused fact, like fill/click/save_page."""
+    fake, d, conn = _daemon_with_fake_shell(tmp_path)
+
+    async def main():
+        await fake.start()
+        try:
+            from memogarden_sessions.bridge_daemon import DISPATCH_VERBS
+            assert "fetch" in DISPATCH_VERBS
+
+            # OPEN tab → passthrough
+            res = await d.handle({"verb": "fetch", "params": {
+                "session": "x", "tab": 1, "url": "https://x.example/a.js",
+                "actor": "agent"}})
+            assert res == {}
+            sent = [r for r in fake.requests if r["verb"] == "fetch"]
+            assert len(sent) == 1
+            assert sent[0]["params"]["url"] == "https://x.example/a.js"
+            assert "max_bytes" not in sent[0]["params"]
+
+            # OPERATOR holds → refused (holder-shaped) + dispatch_refused fact
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            try:
+                await d.handle({"verb": "fetch", "params": {
+                    "session": "x", "tab": 1, "url": "https://x.example/a.js",
+                    "actor": "agent"}})
+                raise AssertionError("operator-held fetch should refuse")
+            except RuntimeError as e:
+                assert "dispatch_refused" in str(e)
+                assert "held by the operator" in str(e)
+            # the refusal is a FACT in the custody log (emit-fact to the
+            # shell — the single custody writer)
+            refused = [r for r in fake.requests if r["verb"] == "emit-fact"
+                       and r["params"]["fields"].get("verb") == "fetch"]
+            assert len(refused) == 1
+            assert refused[0]["params"]["fields"]["reason"] == (
+                "tab 1 is held by the operator")
+
+            # agent-held → passthrough again
+            await d.handle({"verb": "use", "params": {
+                "session": "x", "tab": 1, "actor": "agent", "wait": 0}})
+            await d.handle({"verb": "release", "params": {
+                "session": "x", "tab": 1, "actor": "operator"}})
+            await d.handle({"verb": "fetch", "params": {
+                "session": "x", "tab": 1, "url": "https://x.example/b.js",
+                "actor": "agent"}})
+            sent = [r for r in fake.requests if r["verb"] == "fetch"]
+            assert len(sent) == 2
+        finally:
+            await conn.close()
+            await fake.stop()
+
+    asyncio.run(main())
+
+
 def test_save_page_dispatch_gate_and_passthrough(tmp_path):
     """save_page (save-page slice R5) rides the DISPATCH_VERBS gate as-is:
     OPEN and agent-held tabs pass through with verb+params intact; an

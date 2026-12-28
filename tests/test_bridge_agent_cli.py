@@ -413,3 +413,47 @@ def test_bridge_error_is_one_line_no_traceback(tmp_path):
     assert r.stderr.strip() == "bridge_agent: no such tab 9"
     assert "Traceback" not in r.stderr
     assert "request failed" not in r.stderr
+
+
+def test_fetch_flags_and_positionals_reach_the_daemon(tmp_path):
+    """fetch (agent-surface slice #4): url positional + --max-bytes parse
+    and ride the request; --max-bytes is optional (absent when unset)."""
+    root = tmp_path / "root"
+    root.mkdir()
+    requests: list[dict] = []
+    _serve_fake_daemon(str(root / "daemon.sock"), requests,
+                       lambda req: {"ok": True, "result": {
+                           "status": 200, "ok": True,
+                           "contentType": "application/javascript",
+                           "body": "const a=1;", "bytes": 10, "total": 10,
+                           "truncated": False, "url": "https://x.example/a.js"}})
+    cli = _cli_with_root(root)
+
+    r = cli("fetch", "s", "2", "https://x.example/a.js", "--max-bytes", "4096")
+    assert r.returncode == 0, r.stderr
+    p = requests[0]["params"]
+    assert p["session"] == "s" and p["tab"] == 2
+    assert p["url"] == "https://x.example/a.js"
+    assert p["max_bytes"] == 4096
+    import json as _json
+    out = _json.loads(r.stdout)
+    assert out["status"] == 200 and out["truncated"] is False
+
+    # default: no max_bytes key rides the wire
+    r2 = cli("fetch", "s", "2", "https://x.example/b.js")
+    assert r2.returncode == 0, r2.stderr
+    assert "max_bytes" not in requests[1]["params"]
+
+
+def test_fetch_missing_args_is_usage_not_a_traceback():
+    r = run_cli("fetch", "default", "1")
+    assert r.returncode == 1
+    assert "missing arguments" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_fetch_unknown_flag_is_usage():
+    r = run_cli("fetch", "default", "1", "https://x/", "--frob")
+    assert r.returncode == 1
+    assert "unknown flag: --frob" in r.stderr
+    assert "Traceback" not in r.stderr

@@ -88,7 +88,11 @@ def holder_name(meta: dict) -> str:
 
 
 DISPATCH_VERBS = {"fill", "click", "scroll", "navigate", "press_key", "set_files",
-                  "annotate_next_download", "save_page"}
+                  "annotate_next_download", "save_page",
+                  # fetch (agent-surface slice #4): in-page JS can mutate
+                  # page state (service workers, caches, preflight side
+                  # effects) — DISPATCH-class, not introspection
+                  "fetch"}
 
 
 class Arbiter:
@@ -304,6 +308,8 @@ class BridgeConnection:
         "fill": 10.0, "click": 10.0, "scroll": 10.0,
         "navigate": 30.0,  # loadURL resolves on did-finish-load — slow pages
         "press_key": 5.0, "set_files": 20.0, "screenshot": 20.0,
+        "fetch": 30.0,  # page-context fetch — navigate's class (slow origin
+        # servers); mirrors bridge.cjs VERB_TIMEOUT_MS.fetch
         "save_page": 60.0,  # page serialization + resource enumeration —
         # generous on purpose (navigate's 30s class and then some)
         "new_tab": 10.0,

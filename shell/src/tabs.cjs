@@ -1333,6 +1333,42 @@ class Tabs {
       url: (() => { try { return wc.getURL() || null; } catch { return null; } })() };
   }
 
+  // ---- fetch (agent-surface slice #4): the emergent asset-reader trick
+  // (navigate to a .js and read it as page text) as a designed verb —
+  // page-context fetch via the same execution mechanism content/query
+  // use (executeJavaScript). The session's cookies ride along
+  // (credentials: 'include'), so authenticated reads work WITHOUT
+  // navigation; CORS applies exactly as the page's own fetch would — a
+  // cross-origin read needs the server's allow (CORS honesty goes in the
+  // skill's verb table — pending row, agent-surface slice §3).
+  // DISPATCH-gated: in-page JS can mutate page state
+  // (service workers, caches). Result {status, ok, contentType, body,
+  // bytes, total, truncated, url} — body capped, truncation honest.
+  static FETCH_DEFAULT_MAX = 100000;
+  static FETCH_HARD_MAX = 1000000;
+
+  async fetchPage(tab, url, maxBytes) {
+    const t = this.views.get(tab);
+    if (!t) throw new Error('no such tab ' + tab);
+    if (!url || !String(url).trim()) throw new Error('fetch needs a url');
+    let cap = Tabs.FETCH_DEFAULT_MAX;
+    if (maxBytes != null) {
+      const n = Number(maxBytes);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('max_bytes must be a positive number');
+      cap = Math.min(Math.floor(n), Tabs.FETCH_HARD_MAX);
+    }
+    const js = `(async () => {
+      const r = await fetch(${JSON.stringify(String(url))}, { credentials: 'include' });
+      const text = await r.text();
+      return { status: r.status, ok: r.ok, contentType: r.headers.get('content-type'),
+               body: text.slice(0, ${cap}), total: text.length,
+               url: r.url || ${JSON.stringify(String(url))} };
+    })()`;
+    const res = await t.view.webContents.executeJavaScript(js);
+    return { ...res, truncated: res.total > res.body.length,
+      bytes: res.body.length };
+  }
+
   // ---- Chromium-parity page verbs (zoom/print/save/inspect) ----
 
   activeWc() {

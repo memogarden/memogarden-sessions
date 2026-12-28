@@ -25,6 +25,7 @@ const VERB_TIMEOUT_MS = {
   snapshot: 10000, content: 10000, query: 10000, fill: 10000, click: 10000, scroll: 10000,
   navigate: 30000, // loadURL resolves on did-finish-load — slow pages eat budget
   press_key: 5000, set_files: 20000, screenshot: 20000, // CDP round-trips per file
+  fetch: 30000, // page-context fetch — navigate's class (slow origin servers)
   new_tab: 10000, // create() is sync; loadURL inside it is fire-and-forget
   save_page: 60000, // page serialization + resource enumeration — navigate's class and then some
 };
@@ -201,6 +202,16 @@ class Bridge {
           VERB_TIMEOUT_MS.scroll,
           'scroll',
         );
+      }
+      case 'fetch': {
+        // DISPATCH-gated (agent-surface slice #4): in-page JS can mutate
+        // page state (service workers, caches, preflight side effects).
+        // Page-context fetch — the session's cookies ride along exactly
+        // as the page's own fetch would; CORS applies (cross-origin
+        // reads need the server's allow, honestly documented).
+        this.gate(params.tab);
+        return withTimeout(this.tabs.fetchPage(params.tab, params.url, params.max_bytes),
+          VERB_TIMEOUT_MS.fetch, 'fetch');
       }
       case 'navigate': {
         this.gate(params.tab);
