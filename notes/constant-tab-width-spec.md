@@ -37,7 +37,13 @@ else. It changes only when an input changes.
 - `W = clamp(96, 220, floor((tabsEl.clientWidth − (n−1)·2 − 1) / n))`
   (TAB_W_MIN=96, TAB_W_MAX=220, TAB_GAP=2; the −1 is sub-pixel safety).
   `clientWidth` is content-independent (the #tabs viewport under the + button
-  in #tabstrip), so there is no measure→relayout feedback loop.
+  in #tabstrip), so there is no measure→relayout feedback loop — **and this
+  is load-bearing on `#tabwrap { flex: 1 1 auto }`** (AMENDED 12-28, live
+  probe: the original `flex: 0 1 auto` HUGS tab content whenever tabs fit —
+  clientWidth tracked 16·96+15·2 exactly, W could never leave the 96px
+  floor, the guard was unreachable, and the measure→relayout loop this slice
+  kills came back; grow 1 makes the viewport the AVAILABLE strip width,
+  Chrome's fill-to-max model; overflow still shrinks it, min-width 0 stays).
 - Applied via a `--tab-w` custom property on #tabs; CSS:
   `.tab { width: var(--tab-w, 96px); flex: 0 0 var(--tab-w, 96px); }` (the
   96px fallback covers first paint, before the first state push sets the var)
@@ -70,7 +76,11 @@ change:
   button is NOT guarded (not a tab surface; creating a tab is recoverable,
   × is the destructive one).
 - Engaged ONLY on an actual W change (never on same-W recomputes or state
-  pushes). Continuous resize restarts the timer per W change — the strip is
+  pushes) — **and never on the FIRST application** (AMENDED 12-28, live find
+  via smoke:tab-reorder: at boot there is no settled layout the user could
+  have aimed at, and the naive boot guard ate a fast post-launch drag;
+  `tabW` starts null, the first application sets the var without the
+  guard). Continuous resize restarts the timer per W change — the strip is
   click-dead while bounds move and for the window after the LAST move.
 - **RESIZE_GUARD_MS = 500** (rationale: visual-reaction latency ~200-250ms +
   in-flight click completion ~150-250ms; long enough to cover aim+click after
