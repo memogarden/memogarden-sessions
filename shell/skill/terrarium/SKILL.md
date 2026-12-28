@@ -88,7 +88,7 @@ surface is the complete one).
 
 | Verb | Args | Gated? | Notes |
 |---|---|---|---|
-| `sessions` | — | no | list live sessions with tab titles/urls/control — the discovery verb; run it before guessing session names (daemon-known sessions; a session whose shell is unreachable lists with an error, not silently) |
+| `sessions` | — | no | list live sessions with tab titles/urls/control — the discovery verb; run it before guessing session names (daemon-known + ROOT-scanned sessions — a live session the daemon never served still lists via lazy-connect; a session whose shell is unreachable lists with an error, not silently) |
 | `tabs` | session | no | list tabs (id, `control`: open/operator/agent, `useQueued`, url). **Always run first** — ids renumber across session restarts |
 | `use` | session tab [reason] [wait] | — | exclusive use: open → yours now (operator pinged); operator-held → **queues and BLOCKS until their release** (default `wait=None` = no timeout; `wait=N` withdraws after N s; `wait=0` queue-and-return). Overtaken by their take-over or tab close → error; re-`use` to re-queue |
 | `release` | session tab | — | let go → open. While only queued: withdraws your ask |
@@ -267,8 +267,10 @@ IMMEDIATELY before each activation — per-tab queue (up to 16 entries,
 attribute per-file when you arm N entries before the click.
 
 **Whole-page capture** (`save_page`): pick the mode deliberately; large
-media pages can be hundreds of MB — check disk budget first; sizes are
-visible in the `download_captured` events (events.jsonl).
+media pages can be hundreds of MB — check disk budget first; the result
+carries size/total_size/duration_ms/path (budget disk from the return),
+and sizes are also visible in the `download_captured` events
+(events.jsonl).
 
 **Staging is ephemeral, verify by events**: staging is swept ~12s after
 capture (ack-delete = the File fact committed) — copy files out
@@ -299,15 +301,16 @@ the memogarden CLI once it exposes it — until then treat repeated 409s
   (capturePage) and has no such conflict.
 - **Background `screenshot` needs the capturePage shell build**: the
   old CDP `Page.captureScreenshot` path never returns on this
-  Electron/Wayland stack (no compositor surface frame) — builds up to
-  and including the installed 0.1.0-36 hang there and only surface the
-  structured 20s `screenshot timed out after 20000ms` shell timeout,
-  which the agent DOES receive now that the daemon-side hop outwaits
-  the shell (agent-surface layering fix). The capturePage build
-  (feat/agent-surface-screenshot and later) captures the active tab of
-  a `--background` boot and mapped windows' active tab; an inactive tab
-  of a shown window is a detached view and fails fast with
-  `no capture surface`.
+  Electron/Wayland stack (no compositor surface frame) — builds
+  WITHOUT the capturePage fix (pre feat/agent-surface-screenshot; the
+  fix first shipped in pkgrel 0.1.0-37 and 0.1.0-37+ include it) hang
+  there and only surface the structured 20s `screenshot timed out
+  after 20000ms` shell timeout, which the agent DOES receive now that
+  the daemon-side hop outwaits the shell (agent-surface layering
+  fix). capturePage builds (feat/agent-surface-screenshot and later)
+  capture the active tab of a `--background` boot and mapped windows'
+  active tab; an inactive tab of a shown window is a detached view
+  and fails fast with `no capture surface`.
 - **Actor is client-asserted** (`agent`) — per-agent identity mapping is
   pending (RFC-010); with one agent lane, "the agent" is whoever calls.
 - **Holds and queues don't survive a daemon restart** — the arbiter is

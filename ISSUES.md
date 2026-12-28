@@ -14,6 +14,15 @@ Mapping of the former in-repo sections:
 | 4. URL-drop on non-http(s) schemes | [#13](https://github.com/memogarden/memogarden-sessions/issues/13) | open → fix in flight |
 | 5. Session-lifecycle slice: live-verification findings | [#12](https://github.com/memogarden/memogarden-sessions/issues/12) | fixed 2026-11-29/30 |
 
+Post-drain status note (added 2026-12-29): every issue mapped above is
+CLOSED on GitHub — #9/#10/#11/#12 as archived-fixed, and #13 (the one
+"open → fix in flight" row at drain) closed 2026-11-30T14:49Z the same
+day. The table keeps the historical at-drain snapshot; GitHub remains
+the tracker of record, and later work (the agent-surface lanes and the
+2026-12-28 footgun analysis,
+~/ngjunsiang/terrarium-surface-analysis-20261228/) tracked its findings
+there, not in this file.
+
 The original sections referenced the first cooperative-session field
 review (an internal working note; F = agent-side finding, O = operator
 observation) — that context is summarized inside each migrated issue.

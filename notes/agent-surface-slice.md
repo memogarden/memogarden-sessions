@@ -1,7 +1,11 @@
 # Agent-surface slice — ratified omissions (2026-12-28)
 
-Status: work-in-progress on `feat/agent-surface-screenshot` (worktree
-`~/memogarden/memogarden-sessions-wt-surface`). Operator ratified the
+Status: LANDED — the lane's items shipped (screenshot P1 capturePage fix,
+sessions verb, fetch verb, CLI polish, daemon auto-spawn); HANDOVER.md and
+shell/skill/terrarium/SKILL.md supersede this note for current state; the
+body below is the historical record of the diagnosis, kept as-is. (Original
+status: work-in-progress on `feat/agent-surface-screenshot`, worktree
+`~/memogarden/memogarden-sessions-wt-surface`.) Operator ratified the
 omissions list from the 2026-12-28 router-admin surface review; screenshot
 bridge bug is P1, surface additions follow. Slice tag for commit tails:
 `[agent-surface]`.
