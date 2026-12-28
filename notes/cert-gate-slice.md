@@ -74,6 +74,21 @@ omnibox and trajectory clean; held.html/pane.cjs precedent).
      Tab close drops the tab's grants (onWcDisposed hook — covers close() AND the
      promoteOnscreen recreate); a leak until shell exit would be acceptable but the
      hook makes both `views.delete` sites clean.
+   - LIVE AMENDMENT (smoke probe, 2026-12-28): once a Proceed's `callback(true)`
+     lands, **Chromium caches the cert exception session-wide** (profile network
+     context, in-memory) — a fresh tab to the same host then loads WITHOUT
+     re-failing, outside our store's control. Our store stays load-bearing as the
+     gatekeeper (the exception cache only warms through an accepted verification,
+     which only our handler can mint), but the EFFECTIVE grant after any Proceed is
+     session-wide until shell restart. The smoke pins this (fresh tab → no gate)
+     instead of asserting the unsupportable per-tab re-gate.
+   - LIVE AMENDMENT (smoke, 2026-12-28): the overlays' hide() flips `visible` FIRST
+     — removing a FOCUSED WebContentsView fires a synchronous artifact `blur`
+     (found live: it re-entered hide(), double-emitted close events, and in the
+     remount path cleared the JUST-SET pending — a ghost gate that swallowed the
+     next Proceed). The remount itself suppresses its own artifact blur
+     (`_remounting` guard); savemodal.cjs carries the same latent pattern
+     (harmless there — no pending record to lose — left untouched).
 2. **`CertGate` overlay class** (SaveModal template): deps `{surface, win, log, tabs}`;
    view via `surface.view.createPane(preload)`; `chrome/cert-gate.html` +
    `chrome/certgate-preload.cjs`; bounds cover the page area below the chrome strip
@@ -140,7 +155,11 @@ box — save-modal geometry). `app.on('login')` dispatch (pinned):
   in v1). A second challenge while the pane is visible REPLACES the payload and
   rebinds the pending callback (last-wins). A close-contract hide (Esc/blur/
   tab-switch/resize) cancels the unanswered `callback()` — an unanswered callback
-  would hang the load forever.
+  would hang the load forever. Cancel hands the auth error back to the page:
+  Chromium COMMITS a net-error page for the attempted URL (visit fact fires,
+  omnibox shows the URL) — "the load never completes" honestly means no
+  fixture content ever renders, not "no URL shows" (that is the router's
+  blank-white symptom).
 - `globalThis.__terrariumAuthPane` test hook (savemodal precedent);
   `auth_pane_signin`/`auth_pane_cancel` handlers on the same `chrome:invoke` seam
   family as cert gate proceed/dismiss.

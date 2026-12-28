@@ -91,9 +91,15 @@ test('main: ≡ native menu wired via the pure spec + anchored popup; modal conf
 
 test('main: close contract wired (window-resize hook + tab-switch chain)', () => {
   const mainSrc = src('src/main.cjs');
-  assert.match(mainSrc, /onWindowResize = \(\) => saveModal\.hide\(\{ reason: 'resize' \}\)/);
+  // cert-gate slice: the contract now covers the cert gate + auth pane too —
+  // the save-modal pins stay (same wiring, hide() idempotent, unconditional)
+  assert.match(mainSrc, /onWindowResize = \(\) => \{\n    saveModal\.hide\(\{ reason: 'resize' \}\);/);
+  assert.match(mainSrc, /certGate\.hide\(\{ reason: 'resize' \}\)/);
+  assert.match(mainSrc, /authPane\.hide\(\{ reason: 'resize' \}\)/);
   assert.match(mainSrc, /saveModal\.hide\(\{ reason: 'tab-switch' \}\)/);
-  assert.match(mainSrc, /tabs\.onLayout = \(\) => \{ pane\.syncBounds\(\); saveModal\.syncBounds\(\); \}/);
+  assert.match(mainSrc, /certGate\.hide\(\{ reason: 'tab-switch' \}\)/);
+  assert.match(mainSrc, /authPane\.hide\(\{ reason: 'tab-switch' \}\)/);
+  assert.match(mainSrc, /tabs\.onLayout = \(\) => \{ pane\.syncBounds\(\); saveModal\.syncBounds\(\); certGate\.syncBounds\(\); authPane\.syncBounds\(\); \}/);
 });
 
 test('tabs: resize hook fires the onWindowResize hook; savePage runs the P1 orchestration (planner target, custody emission, one actor resolver)', () => {
