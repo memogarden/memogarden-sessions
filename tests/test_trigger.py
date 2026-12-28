@@ -2,6 +2,8 @@
 key used, failures swallowed (INV-4: never block on Core)."""
 
 import asyncio
+import re
+import time
 from pathlib import Path
 
 import memogarden_sessions.trigger as trigger
@@ -70,3 +72,12 @@ def test_trigger_failure_swallowed(tmp_path, monkeypatch):
     monkeypatch.setattr(trigger, "trigger_drain", boom)
     _session_with_captures(tmp_path)
     asyncio.run(trigger.maybe_trigger_after_close(tmp_path, ["dbs"]))  # no raise
+
+
+def test_ts_format_pinned():
+    """The `_ts()` log stamp: UTC `YYYY-MM-DDTHH:MM:SSZ` (gmtime, fixed
+    format) — the `[<ts>] ` prefix pinned on every daemon log line."""
+    stamp = trigger._ts()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp), stamp
+    assert len(stamp) == 20
+    time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")  # parses back as UTC wall time

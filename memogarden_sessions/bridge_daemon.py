@@ -33,7 +33,7 @@ import sys
 import time
 from pathlib import Path
 
-from memogarden_sessions.trigger import maybe_trigger_after_close
+from memogarden_sessions.trigger import _ts, maybe_trigger_after_close
 
 ROOT = Path(os.environ.get("MEMOGARDEN_SESSIONS_ROOT")
             or Path.home() / ".local" / "share" / "memogarden" / "sessions")
@@ -419,7 +419,7 @@ class BridgeDaemon:
             await self.bridge_for(session).request(
                 "emit-fact", {"event": event, "fields": fields}, timeout=5.0)
         except Exception as e:
-            print(f"[bridge-daemon] fact emission failed ({session}/{event}): {e}",
+            print(f"[{_ts()}] [bridge-daemon] fact emission failed ({session}/{event}): {e}",
                   file=sys.stderr, flush=True)
 
     # ---- near-instant drain trigger (trigger.py D-2, reconnected) ----
@@ -442,7 +442,7 @@ class BridgeDaemon:
         try:
             await maybe_trigger_after_close(ROOT, [session])
         except Exception as e:
-            print(f"[bridge-daemon] drain trigger failed ({session}): {e}",
+            print(f"[{_ts()}] [bridge-daemon] drain trigger failed ({session}): {e}",
                   file=sys.stderr, flush=True)
 
     async def handle(self, req: dict) -> dict:
@@ -668,7 +668,33 @@ class BridgeDaemon:
                 pass
 
 
+def _rename_stale_legacy_log(path: Path | None = None) -> Path | None:
+    """Rename a STALE old-generation daemon log out of the way at startup
+    (docs-day log hygiene): the documented `bridge-daemon.log` is a legacy
+    pre-auto-spawn file; the LIVE log is `bridge-daemon-stdout.log` (the
+    auto-spawn appends there — bridge_agent._ensure_daemon). The rename
+    keeps the old bytes readable while freeing the confusing path — a
+    rename, NEVER a delete, and `bridge-daemon-stdout.log` is never
+    touched. A pre-existing `.stale` is overwritten (os.replace). Startup
+    never fails on the rename: every OSError is swallowed."""
+    src = path or (Path.home() / ".local" / "state" / "terrarium"
+                   / "bridge-daemon.log")
+    try:
+        if src.exists():
+            dst = src.parent / (src.name + ".stale")
+            os.replace(src, dst)
+            print(f"[{_ts()}] [bridge-daemon] legacy log renamed {src} -> {dst}",
+                  flush=True)
+            return dst
+    except OSError:
+        pass
+    return None
+
+
 def main() -> None:
+    print(f"[{_ts()}] bridge-daemon starting pid={os.getpid()} root={ROOT} "
+          f"python={sys.executable}", flush=True)
+    _rename_stale_legacy_log()
     ROOT.mkdir(parents=True, exist_ok=True)
     try:
         DAEMON_SOCK.unlink()
@@ -702,7 +728,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _sigterm)
 
     PID_FILE.write_text(str(os.getpid()))
-    print(f"[bridge-daemon] listening on {DAEMON_SOCK} (pid {os.getpid()})", flush=True)
+    print(f"[{_ts()}] [bridge-daemon] listening on {DAEMON_SOCK} (pid {os.getpid()})", flush=True)
     loop.run_until_complete(daemon.serve())
 
 
