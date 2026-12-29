@@ -5,12 +5,16 @@
 // touches operator sessions.
 //
 // Opening is driven via app.evaluate(find.open) — the RUNNERS.find body —
-// because synthetic input CANNOT fire Electron menu accelerators at all
-// (verified live 2026-12-09 against the pre-existing Ctrl+T: neither
-// win.keyboard nor sendInputEvent creates a tab; physical keys do). The
-// accelerator→runner wiring is data-driven machinery shared by every
-// shortcut and pinned by test/keymap.test.mjs (find: CmdOrCtrl+F + menu
-// item); this smoke covers everything below it.
+// for input-path independence: the accelerator→runner wiring is
+// data-driven machinery shared by every shortcut, pinned by
+// test/keymap.test.mjs (find: CmdOrCtrl+F + menu item) and end-to-end by
+// the held-hotkeys smoke (synthetic Ctrl+T rides the shield glue's
+// dispatch since the #38 fix); this smoke covers everything below it.
+// Doctrine correction 2026-12-30 (issue #38 research): the 12-09 note
+// "synthetic input CANNOT fire menu accelerators at all" was WRONG —
+// sendInputEvent fires accelerators fine on a page that does not consume
+// the key (measured V12, Electron 45.5.0); what eats an accelerator is a
+// page-level keydown preventDefault guard (the held.html shield guard).
 import { _electron } from 'playwright';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

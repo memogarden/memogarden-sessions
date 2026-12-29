@@ -108,8 +108,16 @@ resolves operator keys through the keymap registry instead of swallowing
 everything. The classification is `HELD_TAB_POLICY` in `src/keymap.cjs`;
 `heldTabPolicyOf` fails safe to *block* for anything unclassified.
 
-- **Allowed — the accelerator fires normally:** everything that does not
-  mutate or interfere with the held tab. New tab / reopen closed / tab
+- **Allowed — dispatched by the shield glue itself:** everything that does
+  not mutate or interfere with the held tab. The shield's
+  before-input-event handler consumes the key and invokes the action's own
+  runner (the `shieldDispatch` seam into main.cjs's RUNNERS — the same
+  handler the hidden menu runs). The accelerator path is never relied on
+  here: Linux menu accelerators fire from the renderer-unhandled callback,
+  and the shield page's DOM keydown guard eats exactly those keys, so the
+  original 12-28 "let the accelerator take it" wiring left every allowed
+  hotkey silently dead (issue #38, corrected 2026-12-30). The allowed
+  set: new tab / reopen closed / tab
   switching (Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+1–9), move tab
   (Ctrl+Shift+PgUp/PgDn — strip management: reorders chrome state only, the
   held tab's content, control, and lifecycle are untouched), new session

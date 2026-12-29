@@ -233,11 +233,15 @@ async function main() {
 
   // Accelerators from the USER KEYMAP (~/.config/terrarium/keymap.json —
   // rebind = edit file + restart the session shell, no rebuild; keymap.cjs
-  // owns defaults/merge). Hidden menu on Linux; accelerators still fire and
-  // intercept before page input, exactly the browser-layer precedence.
-  // SINGLE LOAD: the same effective map feeds the fencing shield's
-  // held-tab gate through the Tabs construction seam below (held-hotkeys
-  // slice) — no second loadKeymap call anywhere.
+  // owns defaults/merge). Hidden menu on Linux. On real input accelerators
+  // fire from the renderer-UNHANDLED callback — they do NOT intercept
+  // before page input; a page-level keydown preventDefault guard eats them
+  // (the held.html shield guard did exactly that on fenced tabs, issue
+  // #38). The shield glue therefore dispatches allow-class keys into
+  // RUNNERS itself (shieldDispatch seam below). SINGLE LOAD: the same
+  // effective map feeds the fencing shield's held-tab gate through the
+  // Tabs construction seam below (held-hotkeys slice) — no second
+  // loadKeymap call anywhere.
   const km = keymap.loadKeymap(process.env.TERRARIUM_KEYMAP);
   for (const w of km.warnings) console.error('[terrarium] keymap: ' + w);
 
@@ -840,8 +844,9 @@ async function main() {
   });
 
   // RUNNERS: action → main-process handler for the hidden command menu,
-  // built from the USER KEYMAP loaded at boot (accelerators intercept
-  // before page input, exactly the browser-layer precedence).
+  // built from the USER KEYMAP loaded at boot. (Accelerators do NOT
+  // intercept before page input — they fire from the renderer-UNHANDLED
+  // callback; see the shieldDispatch seam below.)
   const RUNNERS = {
     back: () => tabs.back(),
     forward: () => tabs.forward(),
@@ -892,6 +897,21 @@ async function main() {
     save_page: () => openSaveModal(),
   };
   for (let i = 1; i <= 8; i++) RUNNERS['tab_' + i] = () => tabs.jumpToIndex(i);
+
+  // Shield dispatch seam (issue #38 fix, Option A — operator-ruled
+  // 2026-12-30): the shield glue preventDefaults allow-class keyDowns and
+  // invokes the action's runner HERE — the same handler the hidden menu's
+  // click would run. Before this seam the glue could only "pass" the key
+  // toward the accelerator path, which held.html's DOM guard eats (Linux
+  // accelerators fire from the renderer-unhandled callback), so every
+  // allow hotkey was silently dead on a fenced tab. Defensive lookup: an
+  // action with no runner stays a consumed dead key, never a wrong
+  // handler. This also closes the shield-mount race by construction:
+  // dispatch works from shield-mount time, before held.html loads.
+  tabs.shieldDispatch = (action) => {
+    const run = RUNNERS[action];
+    if (run) run();
+  };
 
   // Hidden menu build: keymap actions + manifest-declared extension
   // commands (extension toolbar slice, M8 — suggested_key only, no

@@ -1,22 +1,26 @@
 // End-to-end Electron smoke for the held-tab hotkey gate (held-hotkeys
 // slice): while the ACTIVE tab is agent-held, hotkeys that mutate/interfere
 // with the held tab are blocked (chip shown), read-only/session-scoped
-// hotkeys pass, and the operator omnibox path is gated the same way.
-// Scratch --root only — never touches operator sessions.
+// hotkeys are dispatched, and the operator omnibox path is gated the same
+// way. Scratch --root only — never touches operator sessions.
 //
 // What each assertion proves (honesty per the slice note):
 // 1. MENU ARTIFACT — the hidden command menu still carries the
 //    accelerators (clickable) while a tab is held. Proves the gate lives
 //    in the shield's input path, not by unbinding the menu.
 // 2. SHIELD-INPUT LEG (probed) — WebContentsView.sendInputEvent on the
-//    shield webContents SHOULD reach its before-input-event handler (the
-//    gate). If the probe sees events, we drive the full blocked path:
-//    Ctrl+W consumed (held tab survives) + chip 'Ctrl+W — Close tab is
-//    blocked…' + auto-hide, and Ctrl+T producing NO chip. Note: even on
-//    the pass leg, synthetic input CANNOT fire menu accelerators (the
-//    browser-process accelerator table is not reachable synthetically —
-//    verified live 2026-12-09, smoke.find header precedent), so Ctrl+T is
-//    asserted no-chip only; the allow leg's real runner proof is #4.
+//    shield webContents reaches its before-input-event handler (the
+//    gate). Since the #38 fix (option A) the glue IS the dispatcher:
+//    allow-class keys are preventDefault'd and dispatched to the action's
+//    RUNNER by the glue itself, so synthetic input proves the FULL allow
+//    path end to end — Ctrl+T on the shield MUST create a tab (the
+//    pre-fix smoke pinned the bug here: it asserted no tab). Doctrine
+//    correction 2026-12-30: synthetic sendInputEvent fires menu
+//    accelerators fine on a non-consuming page — the accelerator path was
+//    never reachable here only because held.html's DOM guard eats the
+//    key; irrelevant now that dispatch no longer rides that path.
+//    Blocked half: Ctrl+W consumed (held tab survives) + chip 'Ctrl+W —
+//    Close tab is blocked…' + auto-hide, no chip on Ctrl+T.
 //    If the probe sees NO events, that leg is skipped with a printed NOTE
 //    and the decision levels stay pinned by test/held-hotkeys.test.mjs.
 // 3. OMNIBOX GATE — chrome:invoke('navigate') refused {ok:false, blocked:
@@ -24,7 +28,7 @@
 //    held; the same invoke navigates fine after release (the gate is
 //    control-state-dependent).
 // 4. RUNNER-LEVEL ALLOW PROOF — tabs.create (the new_tab RUNNER body)
-//    works while held: a second operator tab appears and takes focus, the
+//    works while held: a further operator tab appears and takes focus, the
 //    fence lifts with the switch, and re-activating the held tab remounts
 //    it.
 import { _electron } from 'playwright';
@@ -165,17 +169,52 @@ try {
       'chip text carries binding + label: ' + JSON.stringify(s));
     await waitForChipHidden(win);
     console.log('  blocked leg ok (shield input): consumed + chip shown + auto-hidden');
-    // allow key: no chip (synthetic input cannot fire the accelerator itself
-    // — the tab count is NOT asserted; see header note)
+    // allow key: the glue DISPATCHES it (issue #38 fix) — the new_tab
+    // runner runs and a tab MUST be created (the pre-fix smoke pinned the
+    // bug here: it asserted NO tab). The created tab takes the active
+    // slot, so the fence lifts with the switch; assert that, then restore
+    // the one-tab held state the legs below expect.
     await app.evaluate(`(() => {
       const wc = globalThis.__terrariumTabs.shield.webContents;
       wc.sendInputEvent({ type: 'keyDown', keyCode: 't', modifiers: ['control'] });
       wc.sendInputEvent({ type: 'keyUp', keyCode: 't', modifiers: ['control'] });
     })()`);
     await assertChipStaysHidden(win);
-    assert.equal(await app.evaluate(`(() => globalThis.__terrariumTabs.views.size)()`), 1,
-      'no tab from the synthetic pass key (accelerator table needs physical keys)');
-    console.log('  allow leg ok (shield input): no chip on the pass key');
+    const dispatchDeadline = Date.now() + 6000;
+    let dispatched = null;
+    while (Date.now() < dispatchDeadline) {
+      dispatched = await app.evaluate(`((heldId) => {
+        const t = globalThis.__terrariumTabs;
+        const list = t.list();
+        return {
+          tabs: list.tabs.length,
+          activeId: list.activeId,
+          shieldStacked: t.win.contentView.children.includes(t.shield),
+          createdId: (list.tabs.find((x) => x.id !== heldId) || {}).id || null,
+        };
+      })(${JSON.stringify(tabId)})`);
+      if (dispatched.tabs === 2) break;
+      await sleep(150);
+    }
+    assert.equal(dispatched.tabs, 2,
+      'synthetic Ctrl+T on the shield CREATES a tab (the glue dispatches allow keys)');
+    assert.notEqual(dispatched.activeId, tabId, 'the dispatched new tab took the active slot');
+    assert.equal(dispatched.shieldStacked, false, 'fence lifted with the switch to the dispatched tab');
+    console.log('  allow leg ok (shield input): Ctrl+T dispatched → tab created, fence lifted on switch');
+    // restore: held tab back on top (fence remounts), synthetic tab closed
+    await app.evaluate(`((heldId, createdId) => {
+      const t = globalThis.__terrariumTabs;
+      t.activate(heldId);
+      t.close(createdId);
+    })(${JSON.stringify(tabId)}, ${JSON.stringify(dispatched.createdId)})`);
+    const restored = await app.evaluate(`((heldId) => {
+      const t = globalThis.__terrariumTabs;
+      const list = t.list();
+      return { tabs: list.tabs.length, fenced: list.tabs.find((x) => x.id === heldId).fenced };
+    })(${JSON.stringify(tabId)})`);
+    assert.equal(restored.tabs, 1, 'the synthetic tab closed; one-tab state restored');
+    assert.ok(restored.fenced, 'fence remounts when the held tab is re-activated');
+    console.log('  restored: held tab re-fenced, synthetic tab closed');
   } else {
     console.log('  NOTE: synthetic input did NOT reach the shield before-input-event —'
       + ' shield-input leg skipped; decision levels stay pinned by test/held-hotkeys.test.mjs'

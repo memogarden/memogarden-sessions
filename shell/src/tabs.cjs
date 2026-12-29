@@ -638,27 +638,43 @@ class Tabs {
     if (held) {
       if (!this.shield) {
         this.shield = this.surface.view.createShield();
-        // Registry-driven gate (held-hotkeys slice): resolve the key
-        // against the EFFECTIVE keymap FIRST, then decide. Blocked action
-        // keys are consumed with a chip push; allowed action keys PASS —
-        // no preventDefault, the hidden-menu accelerator takes them (it
-        // intercepts before page input; held.html's DOM guard stays as
-        // belt) — and everything else (keyUp, unknown/unbound keys,
-        // extension-command accelerators) stays consumed silently, the
-        // old absolute-fence behavior as fail-safe. The pass/no-chip
-        // classification lives in keymap.cjs (pure, truth-table tested).
+        // Registry-driven gate (held-hotkeys slice; the glue is the
+        // DISPATCHER since the #38 fix): resolve the key against the
+        // EFFECTIVE keymap FIRST, then decide. Blocked action keys are
+        // consumed with a chip push; ALLOWED action keys are consumed
+        // here and dispatched to the action's own runner via
+        // this.shieldDispatch (main.cjs seam) — Linux menu accelerators
+        // fire from the renderer-UNHANDLED callback and held.html's DOM
+        // guard eats exactly those keys, so the 12-28 "pass to the
+        // accelerator path" wiring let every allow hotkey die silently
+        // (issue #38, root cause measured 2026-12-29/30). held.html's
+        // DOM guard STAYS as the belt: if this glue ever fails to
+        // consume, the guard still fences the key from the page —
+        // fail-safe direction: a dead key, never a stray keystroke into
+        // the held page. The R4 mount race (allow keys firing during the
+        // shield-mount → held.html-load window) is closed by
+        // construction: dispatch works from shield-mount time, with no
+        // held.html involvement. Everything else (keyUp, unknown/unbound
+        // keys, extension-command accelerators) stays consumed silently,
+        // the old absolute-fence behavior as fail-safe. The
+        // dispatch/consume classification lives in keymap.cjs (pure,
+        // truth-table tested).
         // CONSUME = EVENT.preventDefault: before-input-event carries
         // preventDefault on the EVENT — a call on the input object throws
         // (found live 2026-12-28: the blanket fence's input.preventDefault()
         // was a silent no-op inside its try/catch; focus + held.html's DOM
-        // guard carried the old fence). Consuming properly ALSO matters
-        // now: allowed keys must reach the accelerator table instead of
-        // dying in the DOM guard.
+        // guard carried the old fence).
         this.shield.webContents.on('before-input-event', (e, input) => {
           try {
             const match = keymap.resolveKeymapMatch(this.keymapMap, input);
             const decision = keymap.shieldKeyDecision(input, match ? match.action : null);
-            if (decision.verdict === 'pass') return; // accelerator path takes it
+            if (decision.verdict === 'dispatch') {
+              // Consume synchronously FIRST (the before-input-event
+              // contract), then invoke the menu item's own runner.
+              e.preventDefault();
+              if (this.shieldDispatch) this.shieldDispatch(match.action);
+              return;
+            }
             e.preventDefault();
             if (decision.indicate) {
               this.pushHotkeyBlocked({
