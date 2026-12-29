@@ -140,3 +140,9 @@ test('renderer: active-tab reveal happens on an actual switch, not every state p
   assert.match(renderer, /scrollIntoView\(\{ block: 'nearest', inline: 'nearest' \}\)/,
     'minimal nudge only');
 });
+
+test('chrome: active tab carries the elevation accent (operator ask 2026-12-29)', () => {
+  assert.match(html,
+    /\.tab\.active \{[^}]*box-shadow: 0 -1px 0 var\(--line\) inset, 0 1px 4px rgba\(34, 39, 46, 0\.32\)/,
+    'active = white + inset hairline + crisp drop shadow (lighter than .dragging 16px)');
+});
