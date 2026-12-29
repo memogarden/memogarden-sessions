@@ -1,4 +1,40 @@
-# HANDOVER — browser session host (rolling; last updated: agent-surface lane #2, 2026-12-29)
+# HANDOVER — browser session host (rolling; last updated: hotkey shield-dispatch fix, 2026-12-30)
+
+## Issue #38 fix — the shield glue dispatches allow-class hotkeys (2026-12-30, feat/hotkey-shield-dispatch)
+
+The 12-29 physical-key lookover found the hotkey gate's ALLOW class
+silently dead on agent-held tabs (issue #38; only the block class
+worked — every permitted key was a dead key, every blocked key a loud
+chip). Root cause MEASURED (research record
+~/ngjunsiang/terrarium-issue38-probe-20261229/, REPORT.md + REPORT-2.md;
+ruling comment 8192940800 on the issue): Linux menu accelerators fire
+from the renderer-UNHANDLED callback, and held.html's blanket DOM keydown
+guard eats exactly those — so the gate's "allow → pass to the
+accelerator path" design could never execute, and the suite enshrined
+the bug (the held-hotkeys smoke asserted synthetic Ctrl+T creates NO
+tab; the truth table pinned allow → pass).
+
+Fix (operator-ruled Option A, 2026-12-30): the shield's
+before-input-event glue is now the dispatcher — allow-class keyDowns are
+preventDefault'd FIRST, then invoked through a new main.cjs seam
+(`tabs.shieldDispatch` → the same RUNNERS handlers the menu clicks run;
+defensive lookup, a runner-less action stays a dead key);
+`shieldKeyDecision`'s allow verdict renamed 'pass' → 'dispatch';
+held.html's DOM guard STAYS as the fail-safe belt; the shield-mount race
+is closed by construction (dispatch works from shield-mount time, before
+held.html loads). The false "accelerators intercept before page input"
+premise is corrected everywhere it lived (tabs.cjs glue, main.cjs ×2,
+find.cjs, smoke.find header, docs/keymap.md §4,
+notes/held-hotkeys-slice.md).
+
+Verification: unit suite 400/400 (includes the flipped truth table +
+source-scan pins); smokes held-hotkeys / fence / find PASS — the flipped
+smoke assertion proves the allow path END TO END with synthetic input
+(Ctrl+T on the shield creates a tab, fence lifts on the switch, held
+state restored for the later legs). Pending gates: **physical-key
+operator lookover (final gate — same checklist as 12-29: blocked class
+chips, allow class acts)**, then merge + pkgrel build + install. Record
+of record: notes/held-hotkeys-slice.md §"#38 FIX".
 
 ## Agent-surface lane #2 (2026-12-29)
 

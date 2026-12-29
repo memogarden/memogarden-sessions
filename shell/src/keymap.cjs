@@ -166,7 +166,7 @@ function buildPageMenuSpec(accelerators) {
 // Policy + pure resolution for the fencing shield's before-input-event
 // handler (tabs.cjs glue): which actions stay BLOCKED while the ACTIVE
 // tab is agent-held, what a raw key event resolves to against the
-// effective map, and the pass/consume decision. Pure module — no
+// effective map, and the dispatch/consume decision. Pure module — no
 // electron — so tests pin the whole gate table in plain node.
 
 /**
@@ -327,19 +327,23 @@ function resolveKeymapInput(effectiveMap, input) {
 }
 
 /**
- * Pure shield decision (held-hotkeys slice): the resolved action id (null
- * = the key matches no accelerator — extension-command accelerators,
- * unbound keys) + the raw input → {verdict: 'pass'|'consume', indicate}.
- * keyUp always consumed (decisions act on keyDown); unknown keys consumed
- * SILENTLY (fail-safe fence, noted limitation); an allow action passes
- * (do NOT preventDefault — the hidden-menu accelerator fires); a block
- * action consumes and indicates unless isAutoRepeat (a held key would
- * spam the chip).
+ * Pure shield decision (held-hotkeys slice; DISPATCH semantics since the
+ * #38 fix): the resolved action id (null = the key matches no accelerator
+ * — extension-command accelerators, unbound keys) + the raw input →
+ * {verdict: 'dispatch'|'consume', indicate}. keyUp always consumed
+ * (decisions act on keyDown); unknown keys consumed SILENTLY (fail-safe
+ * fence, noted limitation); an allow action → 'dispatch': the shield glue
+ * consumes the key and invokes the action's runner (Linux menu
+ * accelerators fire from the renderer-UNHANDLED callback and held.html's
+ * DOM guard eats exactly those keys, so "pass to the accelerator path"
+ * let every allow hotkey die silently — issue #38); a block action
+ * consumes and indicates unless isAutoRepeat (a held key would spam the
+ * chip).
  */
 function shieldKeyDecision(input, action) {
   if (input && input.type === 'keyUp') return { verdict: 'consume', indicate: false };
   if (action == null) return { verdict: 'consume', indicate: false };
-  if (heldTabPolicyOf(action) === 'allow') return { verdict: 'pass', indicate: false };
+  if (heldTabPolicyOf(action) === 'allow') return { verdict: 'dispatch', indicate: false };
   return { verdict: 'consume', indicate: !(input && input.isAutoRepeat) };
 }
 

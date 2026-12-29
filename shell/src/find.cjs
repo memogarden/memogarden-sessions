@@ -7,16 +7,18 @@
 // call is guarded so a stub harness can pin the contract in plain node.
 //
 // Focus/fence notes:
-// - Ctrl+F is a hidden-menu accelerator (main.cjs) — it intercepts before
-//   page input, so pages never see it (Chromium parity: the browser's
-//   find wins over the page).
+// - Ctrl+F is a hidden-menu accelerator (main.cjs) — on real input it
+//   fires from the renderer-UNHANDLED callback, NOT before page input; a
+//   page-level keydown preventDefault guard eats it (the held.html shield
+//   guard did exactly that on fenced tabs, issue #38 — the old
+//   "intercepts before page input" premise was corrected 2026-12-30).
 // - While the active tab is agent-held the shield gate resolves the key
 //   against the keymap registry (held-hotkeys slice): find is classified
 //   'allow' (read-only — highlights are renderer-internal, invisible to
-//   agent automation), so Ctrl+F passes through and the find row opens
-//   normally on a fenced tab. Blocked classes (reload, close, omnibox,
-//   zoom, devtools…) are consumed with the toolbar chip; raw typing stays
-//   fenced.
+//   agent automation), so Ctrl+F is dispatched by the shield glue itself
+//   (shieldDispatch seam) and the find row opens normally on a fenced
+//   tab. Blocked classes (reload, close, omnibox, zoom, devtools…) are
+//   consumed with the toolbar chip; raw typing stays fenced.
 class FindController {
   constructor({ tabs, win, send } = {}) {
     this.tabs = tabs;

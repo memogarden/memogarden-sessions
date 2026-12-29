@@ -23,8 +23,11 @@ hotkeys.
 - Hotkeys ride the hidden menu built from the keymap registry:
   keymap.cjs (pure) → `buildMenuSpec` → main.cjs `rebuildCommandMenu()`
   (main.cjs:782-858) with per-item accelerators and a `RUNNERS` table
-  (action → main-process handler). Menu accelerators intercept before page
-  input (comment at main.cjs:782-785). There is NO renderer keydown
+  (action → main-process handler). Menu accelerators fire from the
+  renderer-UNHANDLED callback — they do NOT intercept before page input
+  (corrected 2026-12-30, issue #38: the original premise in this bullet
+  was false; a page-level keydown preventDefault guard — held.html's
+  shield guard — eats them). There is NO renderer keydown
   shortcut path and NO other before-input-event on operator input paths.
 - No registry-level gate exists anywhere: keymap.cjs and `RUNNERS` are
   control-blind; the only control-state gates in the shell police AGENT
@@ -96,6 +99,8 @@ shield; not a registry action.
    for the shield handler: keyUp → consume; keyDown + null action →
    consume; keyDown + action + allow → pass; keyDown + action + block →
    consume (+ indicate unless isAutoRepeat). Truth-table unit-tested.
+   (ALLOW → pass was SUPERSEDED 2026-12-30 by the #38 fix below: allow →
+   'dispatch' — preventDefault + invoke the runner.)
 4. **Shield handler becomes thin glue (tabs.cjs)** — resolve → decide →
    pass = do NOT preventDefault (the accelerator fires — menu intercepts
    before page input, held.html's DOM guard stays as belt) | consume |
@@ -104,7 +109,10 @@ shield; not a registry action.
    LABELS, binding = the matched accelerator string). The effective
    keymap map reaches Tabs from main.cjs (which already loads it at :786
    for the menu — single load, pass it through the Tabs construction
-   seam; NO second loadKeymap call).
+   seam; NO second loadKeymap call). (The allow leg was SUPERSEDED
+   2026-12-30 by the #38 fix below: the glue consumes allow keys and
+   dispatches via the `shieldDispatch` seam — the accelerator path is
+   unreachable behind held.html's DOM guard.)
 5. **Toolbar chip (chrome UI)** — preload channel whitelist
    (chrome-preload.cjs) + a small pill element in index.html (absolute,
    pointer-events:none, never steals focus, aria-live polite) + renderer
@@ -188,3 +196,60 @@ fence, find, held-hotkeys, save-page, tabstrip. Scratch-session boot
 sanity from the worktree build. Physical-key confirmation (real Ctrl+T on
 a held tab) + chip copy lookover ride the operator's lookover — agents
 cannot inject physical keys on Wayland; say so plainly in the handoff.
+
+## #38 FIX — the shield glue is the dispatcher (Option A, 2026-12-30)
+
+The 12-29 physical-key lookover found the allow class silently dead on
+fenced tabs (issue #38): only the block class worked. Research
+(~/ngjunsiang/terrarium-issue38-probe-20261229/, REPORT.md + REPORT-2.md,
+all claims recounted from raw JSONL; ruling recorded on the issue,
+comment 8192940800) MEASURED the root cause: **Linux menu accelerators
+fire from the renderer-UNHANDLED callback**, and `held.html:36`
+blanket-`preventDefault`s every keyDown at DOM level — so this file's
+original allow design ("pass = the accelerator takes it; accelerators
+intercept before page input") could never execute. The gate LOOKED
+half-alive because the block leg's main-side preventDefault works (it
+suppresses accelerators AND page delivery for every shape).
+
+Operator-ruled fix (Option A, via AUQ): **the shield's
+before-input-event glue becomes the dispatcher for allow-class keys** —
+
+- `shieldKeyDecision` allow verdict `'pass'` → `'dispatch'` (keymap.cjs);
+- the glue (tabs.cjs) consumes the key synchronously FIRST (the
+  before-input-event contract), then invokes the action's own runner via
+  `tabs.shieldDispatch` — a seam built in main.cjs right after the
+  `RUNNERS` table (`tabs.shieldDispatch = (action) => { const run =
+  RUNNERS[action]; if (run) run(); }`, defensive lookup: a runner-less
+  action stays a dead key);
+- **held.html's DOM guard STAYS as the belt** — fail-safe direction: if
+  the glue ever faults before consuming, the guard still eats the key (a
+  dead key, never a stray keystroke into the held page);
+- **the R4 mount race is closed by construction**: dispatch works from
+  shield-mount time, before held.html loads (the race was the measured
+  explanation for the issue's one-off Ctrl+Alt+N survivor — allow keys
+  fired in the shield-mount → held.html-load window because the DOM guard
+  wasn't loaded yet).
+
+Why A over B (option B = delete the held.html guard, also validated in
+R3): A keeps the fence's fail-safe belt, keeps extension-command
+accelerators consumed on fenced tabs (B would have let them fire), and
+does not depend on renderer load state.
+
+Bug-pinning assertions flipped into effect-asserting tests:
+- `test/held-hotkeys.test.mjs` truth table: allow rows now assert
+  `{verdict: 'dispatch'}`; the source-scan pins now require the dispatch
+  branch (consume BEFORE runner invocation, seam-guarded call) and a new
+  pin requires the main.cjs seam to close over RUNNERS;
+- `test/smoke.held-hotkeys.e2e.mjs`: the synthetic Ctrl+T on the shield
+  MUST create a tab (pre-fix smoke enshrined the bug: asserted no tab);
+  the allow leg also proves the fence-lift-on-switch and restores the
+  one-tab held state for the later legs.
+
+False premise corrected everywhere it lived: tabs.cjs glue comment,
+main.cjs (×2), find.cjs, smoke.find header (the "synthetic input cannot
+fire menu accelerators AT ALL" doctrine — measured false: sendInputEvent
+fires accelerators fine on a non-consuming page), docs/keymap.md §4,
+this file. Verification gates for the fix: unit suite + smokes
+held-hotkeys / fence / find from the worktree; **physical-key operator
+lookover remains the final gate** (same checklist as the 12-29 pass:
+blocked class chips, allow class acts).

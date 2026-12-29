@@ -85,17 +85,17 @@ test('move_tab: labels correct + grouped with the switch commands in MENU_SECTIO
   assert.deepEqual(right[0].accelerators, ['Ctrl+Shift+PageDown']);
 });
 
-test('held-tab policy: move_tab_* classified allow (strip management, view-level); shield gate passes the physical keys', () => {
+test('held-tab policy: move_tab_* classified allow (strip management, view-level); shield gate dispatches the physical keys', () => {
   assert.equal(HELD_TAB_POLICY.move_tab_left, 'allow');
   assert.equal(HELD_TAB_POLICY.move_tab_right, 'allow');
   assert.equal(heldTabPolicyOf('move_tab_left'), 'allow');
   assert.equal(heldTabPolicyOf('move_tab_right'), 'allow');
   assert.deepEqual(
     shieldKeyDecision(dom('PageUp', { ctrl: true, shift: true }), 'move_tab_left'),
-    { verdict: 'pass', indicate: false });
+    { verdict: 'dispatch', indicate: false });
   assert.deepEqual(
     shieldKeyDecision(dom('PageDown', { ctrl: true, shift: true }), 'move_tab_right'),
-    { verdict: 'pass', indicate: false });
+    { verdict: 'dispatch', indicate: false });
 });
 
 // ---- 2. reorder-model pins (background-open.test.mjs harness shape) ----
