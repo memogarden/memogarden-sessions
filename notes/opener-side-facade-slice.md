@@ -265,3 +265,122 @@ resources):
   review), touching the daemon (memogarden_sessions python), touching
   the child-side facade semantics, any live operator session, the
   primary checkout, or deleting anything.
+
+## Landed — 2026-12-30
+
+All deliverables are on `feat/opener-side-facade` (worktree
+`/home/kureshii/.wt/sessions-opener-facade`), committed as coherent
+chunks, **not pushed** (parent pushes after review).
+
+### Per-file changes
+
+- `shell/src/opener-facade.preload.cjs` — two-sided facade. CHILD half
+  byte-identical (installOpenerFacade / applyOpenerState / argv gate /
+  chrome:opener-relay envelopes). NEW always-on OPENER half:
+  `installOpenerOpenShim` (marker-guarded, plain-function shim, native-call
+  FIRST, synchronous facade `{closed, location, postMessage, focus, close,
+  name}` under a fresh token in `window.__terrariumOpenerChildren`),
+  `openerChildSameOrigin` (access-time origin check; about:blank/never-pushed
+  inherits the opener origin), `applyOpenerChildState` (registry applier,
+  unknown tokens ignored), `__terrariumOpenerCall` envelope listener
+  (marker disjoint from the child half's `__terrariumOpener`) → ipc
+  `chrome:opener-open`, and the `chrome:opener-child-state` push listener.
+  Location: same-origin reads answer from the last pushed URL; cross-origin
+  reads/assign/reload/sub-property-writes throw SecurityError (CrossOriginProperties
+  parity), href-set + replace relay; sub-property writes throw in BOTH modes
+  (v1 limit, documented).
+- `shell/src/tabs.cjs` — `create()` loads the facade preload on EVERY birth
+  (argv birth flag still opener-born-only); setWindowOpenHandler birth
+  behavior unchanged + `recordOpenerOpen` (FIFO, cap 8 / TTL 5s, claimed +
+  expired pruned at write time); pure static `Tabs.matchOpenerOpenRecord`;
+  async `Tabs.handleOpenerOpen` (open/post/location/reload/focus/close;
+  sender-identity, NOT opener-born-gated) + `matchOpenerToken`
+  (claim-and-link, immediate already-closed reconcile, dead-token
+  closed:true push on no match); `sendOpenerChildState` /
+  `pushOpenerChildUrls` (child nav, behind the empty-map fast path);
+  close() purges/pushes in either role. `syncOpenerState` untouched.
+- `shell/src/main.cjs` — `chrome:opener-open` wired exactly like
+  `chrome:opener-relay` (e.sender identity).
+- `shell/test/fixtures/opener-relay/parent-closed-poll.html` +
+  `child-close-store.html` — the DBS regression pattern (features-string
+  open, 250ms closed-poll, head-inline localStorage store, ~800ms
+  self-close, no opener use).
+- `shell/test/smoke.opener-side.e2e.mjs` — structure-copy of
+  smoke.opener.e2e.mjs; asserts RETURNED-OBJECT, CODE:TEST-CODE-42,
+  mid-flight openerId wiring, child self-close leaves the opener active.
+- `shell/package.json` — `smoke:opener-side` script.
+- `shell/test/opener-side.test.mjs` — 24 plain-node tests: pure matcher
+  pins, write-time cap/TTL pruning through a real Tabs instance,
+  handleOpenerOpen routing (incl. the already-closed race and listener-
+  capturing fakes driving did-navigate), and the shim/facade MAIN-WORLD
+  surface eval-shape tests (functions lifted from the preload source onto a
+  stub window).
+- `shell/test/opener-facade.test.mjs` — ONE structural test updated (see
+  deviations).
+
+### Test counts
+
+- `cd shell && npm test` → **424/424 pass** (400 baseline + 24 new; 0 fail).
+- `npm run smoke:opener` → **PASS** (child half untouched).
+- `npm run smoke:opener-side` → **PASS** (RETURNED-OBJECT + CODE:TEST-CODE-42
+  + birth wiring + self-close, first run).
+
+### Deviations from spec (with reasons)
+
+1. `opener-facade.test.mjs`'s 'window.open-born tabs are marked
+   opener-born' test asserted normal tabs load NO facade preload — that
+   contradicts the #39 design (preload on EVERY tab). Updated to pin the new
+   structure: preload everywhere, `additionalArguments` birth flag
+   opener-born-only (the child-half gating invariant survives as the flag
+   assertion). The spec's "existing tests must keep passing untouched"
+   holds for the child-half BEHAVIOR tests (all 14 opener-facade tests
+   still pass; one was structurally superseded).
+2. `shell/test/fixtures/opener-relay/parent.html`'s message filter now
+   ignores BOTH shell envelope markers — the shim's `__terrariumOpenerCall`
+   envelopes are new noise on the old smoke's parent, which broke its poll
+   on the first GOT (test plumbing only; child-half semantics untouched).
+3. `node_modules` was missing in the worktree (two library-provenance tests
+   ENOENT'd at baseline); `npm install` run — additive only.
+4. Sub-property location WRITES throw in BOTH modes (impl aligned to its
+   own documented v1 limit — an earlier draft silently no-op'd same-origin).
+   The spec pins same-origin only for href/replace/assign/reload, so this
+   is inside the documented-v1-limit latitude.
+5. Open-record field name `senderWcId` stores the TAB id `idOfWc` resolves
+   for the sender (the tabs-model identity; spec's field name kept, meaning
+   documented in code).
+
+### Live verification (§3.3, scratch session)
+
+- Scratch root `/tmp/opener-side-live/root` (mkdtemp-style scratch — left in
+  place; no deletions per §0), session `s-opener-live` created with the
+  REPO CLI (`node bin/terrarium.js begin --no-open --root …`), window booted
+  as the REPO build: from `<wt>/shell/`,
+  `node_modules/.bin/electron . --mg-session s-opener-live --mg-root
+  /tmp/opener-side-live/root --class=terrarium --mg-url
+  file://…/shell/test/fixtures/opener-relay/parent-closed-poll.html`
+  (argv shape per the 12-30 shell-argv.log). Verdicts driven via a
+  `bridge_direct.py`-modeled driver over shell.sock (`bridge_live.py` in
+  /tmp/opener-side-live/ — the original driver untouched), `query` verb on
+  the parent tab + `tabs` verb:
+
+  ```
+  #open-ret   → RETURNED-OBJECT
+  #result     → CODE:TEST-CODE-42
+  #last-local → LAST-LOCAL:TEST-CODE-42   (partition-sharing parity)
+  tabs        → 1 tab (the opener), id 1, active: true   (child self-closed)
+  ```
+
+  All four §3.3 assertions hold in the live repo build. Scratch electron
+  killed by explicit pid (verify-by-separate-grep clean); session parked
+  ("not open" on close — already down).
+
+### Notes for review
+
+- The `chrome:opener-open` post lane swaps checkTargetOrigin's parameter
+  roles (calling script = OPENER, receiving = CHILD) — mirrored from the
+  child→opener lane; '/' means caller-origin, unit-pinned.
+- Dead-token behavior is the documented divergence: a token that matches no
+  birth record gets ONE closed:true push so its facade's poll terminates
+  (Chrome would have thrown at window.open; we return a facade that closes).
+- `/tmp/opener-side-live/` (scratch root + driver + electron.log) is
+  disposable; sweep at leisure.
