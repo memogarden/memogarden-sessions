@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!-- Issue #39 fixture: the OPENER side of the DBS renovation-loan
+     Authentication pattern (window.open WITH features — a popup in Chrome,
+     disposition 'new-popup' — then poll the RETURNED HANDLE for .closed; when
+     closed, read the auth code the child left in shared-origin localStorage).
+     Before the opener-side facade this page got null from window.open and
+     died with ERR-POLL:TypeError — the live hang. Verdicts render into the
+     DOM so smoke/live-verify can assert them:
+       #open-ret = RETURNED-NULL | RETURNED-UNDEFINED | RETURNED-OBJECT
+                   (the facade must make this RETURNED-OBJECT)
+       #result   = POLLING → CODE:<value|MISSING> (or ERR-POLL:…)
+       #last-local = LAST-LOCAL:<value|MISSING> (partition-sharing parity,
+                   runs forever, additive)
+     file:// — open via the shell; auto-opens at 400ms (Electron has no
+     popup blocker; the click button stays for manual drives). -->
+<html lang="en">
+<head><meta charset="utf-8"><title>opener-relay parent (closed-poll)</title></head>
+<body>
+<h2>parent (closed-poll)</h2>
+<button id="go" onclick="openChild()">open popup (click)</button>
+<div id="open-ret">not-opened-yet</div>
+<div id="result">PENDING</div>
+<div id="last-local">LAST-LOCAL:?</div>
+<script>
+  function openChild() {
+    const childUrl = new URL('child-close-store.html', location.href).href;
+    let w = null;
+    try {
+      w = window.open(childUrl, 'dbsdiag-child', 'width=480,height=640');
+    } catch (e) {
+      document.getElementById('open-ret').textContent = 'open-threw:' + e.message;
+      return;
+    }
+    document.getElementById('open-ret').textContent =
+      w === null ? 'RETURNED-NULL' : (w === undefined ? 'RETURNED-UNDEFINED' : 'RETURNED-OBJECT');
+    document.getElementById('result').textContent = 'POLLING';
+
+    const tick = () => {
+      let closed;
+      try { closed = w.closed; }
+      catch (e) {
+        document.getElementById('result').textContent = 'ERR-POLL:' + e.name + ':' + e.message;
+        clearInterval(timer);
+        return;
+      }
+      if (closed) {
+        clearInterval(timer);
+        const code = localStorage.getItem('LAST_AUTH_CODE');
+        document.getElementById('result').textContent =
+          'CODE:' + (code === null ? 'MISSING' : code);
+      }
+    };
+    const timer = setInterval(tick, 250);
+  }
+  // Independent last-mile check (runs forever, additive): does the child's
+  // localStorage write land in THIS document's storage partition?
+  setInterval(() => {
+    const code = localStorage.getItem('LAST_AUTH_CODE');
+    document.getElementById('last-local').textContent =
+      'LAST-LOCAL:' + (code === null ? 'MISSING' : code);
+  }, 500);
+  setTimeout(openChild, 400);
+</script>
+</body>
+</html>

@@ -96,11 +96,13 @@ function openPair(tabs, wcs) {
   return { openerId, childId };
 }
 
-test('window.open-born tabs are marked opener-born: facade preload + argv flag + openerId', () => {
+test('window.open-born tabs are marked opener-born: facade preload on EVERY tab (#39), argv flag + openerId only on born', () => {
   const { tabs, wcs, createdOpts } = makeTabs();
   const openerId = tabs.create('https://opener.example/form');
-  assert.equal(createdOpts[0].opts.preload, undefined, 'normal tab: no facade preload');
-  assert.equal(createdOpts[0].opts.additionalArguments, undefined);
+  // #39: the preload loads on EVERY birth (the opener half is always-on);
+  // the CHILD half's argv birth flag rides ONLY for opener-born tabs.
+  assert.match(createdOpts[0].opts.preload, /opener-facade\.preload\.cjs$/, 'every tab: facade preload');
+  assert.equal(createdOpts[0].opts.additionalArguments, undefined, 'normal tab: NO birth flag (child half off)');
 
   wcs[0].openHandlers[0]({ url: 'https://child.example/relay' });
   const childId = [...tabs.views.keys()].find((i) => i !== openerId);

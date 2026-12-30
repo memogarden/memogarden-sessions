@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Issue #39 fixture: the CHILD side of the DBS login-redirection.html
+     pattern — store the auth code into shared-origin localStorage, then
+     window.close() after ~800ms. NO opener use at all (no postMessage, no
+     window.opener read): the parent MUST poll the popup handle, which is
+     exactly the surface the deny+create window-open path severed. The store
+     runs at parse time (head-inline), mirroring the real relay page. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>opener-relay child (close-store)</title>
+<script>
+  window.__relay = { status: 'pending', errors: [] };
+  try {
+    localStorage.setItem('LAST_AUTH_CODE', 'TEST-CODE-42');
+    window.__relay.status = 'stored';
+  } catch (e) {
+    window.__relay.status = 'store-failed';
+    window.__relay.errors.push('store:' + (e.name || e.message));
+  }
+  setTimeout(() => {
+    try { window.close(); }
+    catch (e) { window.__relay.errors.push('close:' + (e.name || e.message)); }
+  }, 800);
+</script>
+</head>
+<body>
+<h2>child relay (close-store)</h2>
+<script>
+  document.body.insertAdjacentHTML('beforeend',
+    '<div id="state">' + window.__relay.status + '</div>' +
+    '<div id="detail">' + JSON.stringify(window.__relay) + '</div>');
+</script>
+</body>
+</html>
