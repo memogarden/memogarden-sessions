@@ -220,7 +220,10 @@ function installOpenerOpenShim() {
             if (!openerChildSameOrigin(st)) throw secErr('property');
             try { return new URL(st.url || 'about:blank')[prop]; } catch (e) { return ''; }
           },
-          set: function () { if (!openerChildSameOrigin(st)) throw secErr('property'); },
+          // Writes throw in BOTH modes — a documented v1 limit (Chrome
+          // navigates on a same-origin location.search=…; nothing in the
+          // target flows uses it, same honesty as the child-side close()).
+          set: function () { throw secErr('property'); },
           configurable: true,
         });
       })(FORBIDDEN[i]);
