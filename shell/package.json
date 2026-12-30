@@ -18,6 +18,7 @@
     "smoke:sessions-manager": "node test/smoke.sessions-manager.e2e.mjs",
     "start": "electron .",
     "smoke:opener": "node test/smoke.opener.e2e.mjs",
+    "smoke:opener-side": "node test/smoke.opener-side.e2e.mjs",
     "smoke:transient-downloads": "node test/smoke.transient-downloads.e2e.mjs",
     "smoke:fence": "node test/smoke.fence.e2e.mjs",
     "smoke:held-hotkeys": "node test/smoke.held-hotkeys.e2e.mjs",
