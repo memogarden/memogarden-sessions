@@ -308,6 +308,15 @@ async function main() {
     try { tabs.handleOpenerRelay(e.sender, env); } catch {}
   });
 
+  // Opener-side window.open facade (issue #39): the shim on ANY tab returns
+  // a synchronous facade and posts its token envelope here — wired exactly
+  // like chrome:opener-relay above (sender webContents = the identity).
+  // tabs.handleOpenerOpen token-matches the envelope to the window-open
+  // birth record and links token → child tab for the child-state pushes.
+  surface.ipc.on('chrome:opener-open', (e, env) => {
+    try { tabs.handleOpenerOpen(e.sender, env); } catch {}
+  });
+
   custody.attach(
     surface.session.partition('persist:main'),
     path.join(sessionDir, 'downloads'),

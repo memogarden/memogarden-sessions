@@ -23,6 +23,12 @@ const HEADER_H = 76; // tabstrip (38) + toolbar (38) — keep in sync with chrom
 const TITLE_BUDGET_MS = 3000; // daemon parity: _emit_visit waited up to 3s for title
 const FRAME_SETTLE_MS = 1000; // subframes often START after did-stop-loading — visit emission waits this long past the first resolve trigger so frame_hosts means something (TITLE_BUDGET_MS still caps the wait)
 const FRAME_HOST_CAP = 24; // frame_hosts folded per visit — beyond this, frame_hosts_total still tells the truth
+// Opener-side open records (issue #39): per-tabs-instance FIFO of recent
+// window-open births, matched by the facade shim's token envelope arriving a
+// beat later. Cap + TTL bound the leak (a page that opens popups whose
+// envelopes never match); only unclaimed entries are matchable.
+const OPENER_OPEN_CAP = 8;
+const OPENER_OPEN_TTL_MS = 5000;
 
 // Dead-target Error for the thrown-path verbs (press_key/set_files): the
 // bridge transports errors as strings, so the MISS_JS orientation rides
@@ -108,6 +114,11 @@ class Tabs {
     this.nextId = 1;
     this.activeId = null;
     this._openerBornCount = 0; // #33: window-open-born tabs awaiting facade state pushes
+    // #39 opener-side facade: window-open birth records awaiting their token
+    // envelope (FIFO, capped/TTL'd), and the matched token → child links
+    // that carry child liveness/URL pushes back to opener facades.
+    this._openerOpens = [];
+    this._openerChildren = new Map(); // token → {openerTabId, childTabId, lastUrl}
     win.on('resize', () => {
       // Popup-anchor slice: an open action overlay would hold stale bounds
       // after a resize — Chrome parity is close-on-move/resize (simpler and
@@ -144,13 +155,15 @@ class Tabs {
     const id = forcedId != null ? forcedId : this.nextId++;
     const useOffscreen = this.backgroundOpen && !this._revealed;
     const openerBorn = openerId != null;
+    // Facade preload on EVERY birth since #39: the OPENER half (window.open
+    // shim + child-state channel) is always-on — any page may open popups —
+    // while the CHILD half stays gated on the argv birth flag, which rides
+    // ONLY for opener-born tabs (the child facade's hard OFF switch).
     const view = this.surface.view.create('persist:main', {
       backgroundThrottling: !this.backgroundOpen,
       offscreen: useOffscreen,
-      ...(openerBorn ? {
-        preload: path.join(__dirname, 'opener-facade.preload.cjs'),
-        additionalArguments: ['terrarium-opener-born=1'],
-      } : {}),
+      preload: path.join(__dirname, 'opener-facade.preload.cjs'),
+      ...(openerBorn ? { additionalArguments: ['terrarium-opener-born=1'] } : {}),
     });
     const t = { id, view, title: '', favicon: null, loading: false, pendingVisit: null, nextNavActor: actor || null, frames: null, offscreen: useOffscreen, openerId: openerBorn ? openerId : null, certError: null };
     if (openerBorn) this._openerBornCount++;
@@ -218,7 +231,12 @@ class Tabs {
     // births inactive. The opener id still rides (#33): the born tab is
     // opener-born either way — the facade preload is disposition-agnostic.
     wc.setWindowOpenHandler(({ url: openUrl, disposition }) => {
-      try { this.create(openUrl || null, null, null, null, id, disposition === 'background-tab'); } catch {}
+      let bornTabId = null;
+      try { bornTabId = this.create(openUrl || null, null, null, null, id, disposition === 'background-tab'); } catch {}
+      // #39: record the birth so the opener-side facade's token envelope
+      // (chrome:opener-open, arrives a beat later from the shim) can link
+      // token → born tab. FIFO + TTL + cap; only unclaimed entries match.
+      try { this.recordOpenerOpen(id, openUrl || '', disposition, bornTabId); } catch {}
       return { action: 'deny' };
     });
     wc.on('page-title-updated', (_e, title) => { t.title = title; this.scheduleResolve(t, FRAME_SETTLE_MS); this.push(); this.syncTitle(); });
@@ -269,6 +287,12 @@ class Tabs {
   }
 
   onNav(t, url, inPage) {
+    // #39: a linked CHILD tab navigated → push its new URL to the opener
+    // facade tokens mapped to it (the facade's same-origin location reads
+    // answer from this). Before the visitable early-return: an about:blank
+    // commit is child state too. Empty-map fast path keeps this free on
+    // every main-frame nav of every tab.
+    if (this._openerChildren.size > 0) this.pushOpenerChildUrls(t.id, url);
     t.lastMainUrl = url;
     // Fresh per-navigation frame window: frames landing after resolve but
     // before the next main nav are discarded (documented undercount —
@@ -432,6 +456,17 @@ class Tabs {
       if (this.views.size === 1) this._lastTabs = [snapshot];
     } catch {}
     this.resolveVisit(t);
+    // #39: opener-facade bookkeeping for the dying tab in EITHER role —
+    // as a child: closed push to its opener facade + token purge; as an
+    // opener: silent token purge (the opener page is gone; children keep
+    // their child-side facade, whose opener.closed reflects via
+    // syncOpenerState). Empty-map fast path.
+    if (this._openerChildren.size > 0) {
+      for (const [token, link] of [...this._openerChildren]) {
+        if (link.childTabId === id) { this.sendOpenerChildState(token, true, null); this._openerChildren.delete(token); }
+        else if (link.openerTabId === id) this._openerChildren.delete(token);
+      }
+    }
     this.views.delete(id);
     this.controls.delete(id);
     if (t.openerId != null && this._openerBornCount > 0) this._openerBornCount--;
@@ -1915,6 +1950,166 @@ class Tabs {
       return { ok: true, closed: true };
     }
     return { ok: false, refused: 'unknown-kind' };
+  }
+
+  // ---- opener-side window.open facade routing (issue #39) ----
+  // The OPENER page's shim (opener-facade.preload.cjs installOpenerOpenShim)
+  // returns a synchronous facade and posts a token envelope over
+  // chrome:opener-open; the sender's IDENTITY is the webContents — same
+  // posture as the child-side relay (envelope claims carry no authority),
+  // but NOT opener-born-gated: any page may open popups.
+
+  /** Record one window-open birth for later token matching (issue #39).
+   *  FIFO with a cap and a TTL — prunes claimed + expired entries at write
+   *  time so the array can never grow unbounded, and returns the new record
+   *  (bornTabId may be null when create() threw). */
+  recordOpenerOpen(senderTabId, url, disposition, bornTabId, now) {
+    const ts = Number.isFinite(now) ? now : Date.now();
+    this._openerOpens = this._openerOpens
+      .filter((r) => !r.claimed && ts - r.ts <= OPENER_OPEN_TTL_MS)
+      .concat([{ senderWcId: senderTabId, url: String(url || ''), disposition: disposition || '', bornTabId, ts, claimed: false }]);
+    if (this._openerOpens.length > OPENER_OPEN_CAP) this._openerOpens = this._openerOpens.slice(-OPENER_OPEN_CAP);
+    return this._openerOpens[this._openerOpens.length - 1];
+  }
+
+  /** Pure matcher for open records (issue #39) — static so plain-node tests
+   *  pin it without Electron. Returns the OLDEST unclaimed record for this
+   *  sender that is inside the TTL and URL-matches: equality when BOTH urls
+   *  are non-blank; about:blank / empty match anything (a blank popup or an
+   *  unresolvable shim URL must not strand the envelope). Never mutates —
+   *  claiming is the caller's job. */
+  static matchOpenerOpenRecord(records, { senderWcId, url, now, ttlMs } = {}) {
+    const ttl = Number.isFinite(ttlMs) ? ttlMs : OPENER_OPEN_TTL_MS;
+    const ts = Number.isFinite(now) ? now : Date.now();
+    const envUrl = String(url || '');
+    const envBlank = !envUrl || envUrl === 'about:blank';
+    for (const r of records || []) {
+      if (r.claimed) continue;
+      if (r.senderWcId !== senderWcId) continue;
+      if (ts - r.ts > ttl) continue;
+      const recUrl = String(r.url || '');
+      const recBlank = !recUrl || recUrl === 'about:blank';
+      if (!envBlank && !recBlank && recUrl !== envUrl) continue;
+      return r;
+    }
+    return null;
+  }
+
+  /** Best-effort push of one child-state fact ({token, closed, url}) at the
+   *  OPENER tab that owns `token` — its preload's applyOpenerChildState
+   *  folds it into the main-world registry. Never throws: the opener may be
+   *  gone or mid-teardown. */
+  sendOpenerChildState(token, closed, url) {
+    const link = this._openerChildren.get(token);
+    const t = link && this.views.get(link.openerTabId);
+    if (!t) return;
+    try { t.view.webContents.send('chrome:opener-child-state', { token, closed: !!closed, url: url == null ? null : String(url) }); } catch {}
+  }
+
+  /** A tab mapped as a CHILD navigated → refresh every opener facade token
+   *  linked to it with the new URL (called from onNav, behind the empty-map
+   *  fast path). */
+  pushOpenerChildUrls(childTabId, url) {
+    for (const [token, link] of this._openerChildren) {
+      if (link.childTabId !== childTabId) continue;
+      link.lastUrl = url;
+      this.sendOpenerChildState(token, false, url);
+    }
+  }
+
+  /** Token-match for the shim's 'open' envelope: claim the birth record and
+   *  link token → child tab, reconciling IMMEDIATELY — the envelope can
+   *  arrive after an already-dead child (the ~800 ms DBS relay self-closes
+   *  before a slow envelope lands; race observed live 2026-12-30), in which
+   *  case the opener's facade learns closed:true right here instead of
+   *  polling forever. No record match at all → the token is marked dead
+   *  (closed:true push) so its facade terminates: a documented divergence
+   *  from Chrome's null+throw, traded so polls ALWAYS terminate. */
+  matchOpenerToken(senderId, token, envUrl) {
+    const rec = Tabs.matchOpenerOpenRecord(this._openerOpens, { senderWcId: senderId, url: envUrl });
+    if (!rec) {
+      const t = this.views.get(senderId);
+      try { if (t) t.view.webContents.send('chrome:opener-child-state', { token, closed: true, url: null }); } catch {}
+      return { ok: true, matched: false };
+    }
+    rec.claimed = true;
+    const child = rec.bornTabId != null ? this.views.get(rec.bornTabId) : null;
+    this._openerChildren.set(token, {
+      openerTabId: senderId,
+      childTabId: child ? rec.bornTabId : null,
+      lastUrl: child ? (this.currentUrl(child) || rec.url || null) : (rec.url || null),
+    });
+    if (!child) {
+      this.sendOpenerChildState(token, true, null);
+      this._openerChildren.delete(token);
+      return { ok: true, matched: true, closed: true };
+    }
+    this.sendOpenerChildState(token, false, this.currentUrl(child));
+    return { ok: true, matched: true, closed: false };
+  }
+
+  /** ipc entrypoint — main.cjs wires 'chrome:opener-open' here with
+   *  event.sender. Any live tab qualifies (the opener half is not
+   *  opener-born-gated). Never throws into the ipc layer; results are
+   *  facts, not exceptions — same posture as handleOpenerRelay. */
+  async handleOpenerOpen(senderWc, env) {
+    const senderId = this.idOfWc(senderWc);
+    if (senderId == null) return { ok: false, refused: 'unknown-sender' };
+    if (!env || typeof env !== 'object' || typeof env.token !== 'string' || !env.token) {
+      return { ok: false, refused: 'bad-envelope' };
+    }
+    const token = env.token;
+    if (env.call === 'open') return this.matchOpenerToken(senderId, token, env.url);
+    const link = this._openerChildren.get(token);
+    if (!link) return { ok: true, delivered: false, reason: 'unknown-token' };
+    const child = link.childTabId != null ? this.views.get(link.childTabId) : null;
+    if (env.call === 'post') {
+      if (!child) return { ok: true, delivered: false, reason: 'child-gone' };
+      const opener = this.views.get(link.openerTabId);
+      const childOrigin = Tabs.originOf(this.currentUrl(child) || '');
+      const openerOrigin = Tabs.originOf((opener && this.currentUrl(opener)) || '');
+      // Calling script is the OPENER, receiving document the CHILD — the
+      // existing checkTargetOrigin's parameters are (targetOrigin, calling
+      // origin, receiving origin); the child-side call passes them in the
+      // child/opener roles, swapped here.
+      if (!Tabs.checkTargetOrigin(env.targetOrigin, openerOrigin, childOrigin)) {
+        return { ok: true, delivered: false, reason: 'target-origin' };
+      }
+      let json;
+      try { json = JSON.stringify(env.message); } catch { return { ok: true, delivered: false, reason: 'non-json' }; }
+      // buildOpenerDeliverJs in reverse: delivery into the CHILD's main
+      // world with the OPENER's origin stamped in event.origin (source
+      // stays null — same v1 fidelity limit as the child→opener lane).
+      try { await child.view.webContents.executeJavaScript(Tabs.buildOpenerDeliverJs(json, openerOrigin)); } catch {}
+      return { ok: true, delivered: true };
+    }
+    if (env.call === 'location') {
+      if (!child) return { ok: false, refused: 'child-gone' };
+      const url = toURL(String(env.url || ''));
+      if (!url) return { ok: false, refused: 'bad-url' };
+      child.view.webContents.loadURL(url).catch(() => {}); // did-fail-load owns the event
+      return { ok: true, navigated: true, url };
+    }
+    if (env.call === 'reload') {
+      if (!child) return { ok: false, refused: 'child-gone' };
+      try { child.view.webContents.reload(); } catch {}
+      return { ok: true, reloaded: true };
+    }
+    if (env.call === 'focus') {
+      // Mirror of the child-side focus branch, targeting the CHILD tab;
+      // same never-map contract for background sessions.
+      if (!child) return { ok: false, refused: 'child-gone' };
+      this.activate(child.id);
+      if (!this.backgroundOpen || this._revealed) { try { this.win.focus(); } catch {} }
+      return { ok: true, focused: true };
+    }
+    if (env.call === 'close') {
+      // Script-opened parity: the opener may close a window it script-opened.
+      if (!child) return { ok: true, closed: true }; // already gone — fact, not error
+      this.close(child.id);
+      return { ok: true, closed: true };
+    }
+    return { ok: false, refused: 'unknown-call' };
   }
 
   syncTitle() {
